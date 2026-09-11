@@ -37,6 +37,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/manga_translator/utils/panel/lib/
+!/manga_translator/utils/panel/lib/*.py
 lib64/
 parts/
 sdist/
