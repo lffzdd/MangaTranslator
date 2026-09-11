@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Manga Translator",
+  "version": "0.2.0",
+  "identifier": "com.mangatranslate.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix front run dev -- --host 127.0.0.1",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm --prefix front run build",
+    "frontendDist": "../front/build/client"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Manga Translator",
+        "width": 1280,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 680,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: tauri:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; connect-src 'self' ipc: tauri: http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' asset: http://127.0.0.1:* blob: data:; font-src 'self' https://fonts.gstatic.com data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.ico"],
+    "resources": [
+      "../server",
+      "../manga_translator",
+      "../fonts",
+      "../requirements-uv.txt",
+      "../README.md",
+      "../pyproject.toml",
+      "../uv.lock"
+    ],
+    "shortDescription": "Local manga translation GUI"
+  }
+}

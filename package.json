@@ -1,0 +1,10 @@
+{
+  "name": "manga-translator",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix front run dev",
+    "build": "npm --prefix front run build",
+    "tauri:dev": "front/node_modules/.bin/tauri dev --config src-tauri/tauri.conf.json",
+    "tauri:build": "front/node_modules/.bin/tauri build --config src-tauri/tauri.conf.json"
+  }
+}

@@ -1,0 +1,218 @@
+import React, { useState, useEffect, useMemo } from "react";
+import { Icon } from "@iconify/react";
+import type { ComicProject, FinishedImage, OutputFormat } from "@/types";
+import { exportPages } from "@/utils/exportUtils";
+import type { ArchivedBook, ArchivedVolume, ArchivedPage } from "./ResultGallery/types";
+import { buildArchivedBooks } from "./ResultGallery/types";
+import { BookCard } from "./ResultGallery/BookCard";
+import { BookDetailModal } from "./ResultGallery/BookDetailModal";
+import { GalleryReaderModal } from "./ResultGallery/GalleryReaderModal";
+
+export interface ResultGalleryProps {
+  projects?: ComicProject[];
+  finishedImages: FinishedImage[];
+  onClearGallery: () => void;
+  defaultFormat: OutputFormat;
+  onGoToWorkspace?: (projectId?: string) => void;
+}
+
+export const ResultGallery: React.FC<ResultGalleryProps> = ({
+  projects = [],
+  finishedImages = [],
+  onClearGallery,
+  defaultFormat,
+  onGoToWorkspace,
+}) => {
+  const [books, setBooks] = useState<ArchivedBook[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [filterMode, setFilterMode] = useState<"all" | "completed" | "in_progress">("all");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [selectedBook, setSelectedBook] = useState<ArchivedBook | null>(null);
+  const [readerState, setReaderState] = useState<{
+    bookTitle: string;
+    pages: ArchivedPage[];
+    initialIndex: number;
+  } | null>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    void buildArchivedBooks(projects, finishedImages).then((res) => {
+      if (isMounted) {
+        setBooks(res);
+        setLoading(false);
+      }
+    });
+    return () => { isMounted = false; };
+  }, [projects, finishedImages]);
+
+  const totalFinishedPages = useMemo(
+    () => books.reduce((acc, b) => acc + (b.finishedPages || 0), 0),
+    [books]
+  );
+
+  const filteredBooks = useMemo(() => {
+    return books.filter((b) => {
+      if (search.trim() && !b.title.toLowerCase().includes(search.toLowerCase())) return false;
+      const isComplete = b.finishedPages >= b.totalPages && b.totalPages > 0;
+      if (filterMode === "completed" && !isComplete) return false;
+      if (filterMode === "in_progress" && isComplete) return false;
+      return true;
+    });
+  }, [books, search, filterMode]);
+
+  const handleExportBook = async (book: ArchivedBook, format: OutputFormat) => {
+    const pages = book.volumes.flatMap((v) => v.pages);
+    if (!pages.length) return;
+    await exportPages(format, pages.map((p, i) => ({ name: p.name, blob: p.resultBlob, pageIndex: p.pageIndex ?? i })), book.title);
+  };
+
+  const handleExportVolume = async (volume: ArchivedVolume, format: OutputFormat) => {
+    if (!volume.pages.length) return;
+    await exportPages(format, volume.pages.map((p, i) => ({ name: p.name, blob: p.resultBlob, pageIndex: p.pageIndex ?? i })), volume.name);
+  };
+
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-100/60 select-none">
+      {/* Top Header & Shelf Stats */}
+      <div className="h-13 px-5 border-b border-slate-200 bg-white flex items-center justify-between gap-3 text-xs shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <Icon icon="carbon:book" className="w-5 h-5 text-indigo-600" />
+            <span className="font-bold text-sm text-slate-800">汉化书架与成果库</span>
+          </div>
+          <span className="text-slate-500 font-mono text-[11px] bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200/60">
+            {books.length} 部作品 · {totalFinishedPages} 页汉化成果
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {/* Search Input */}
+          <div className="relative w-44 sm:w-56">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="按作品名快速筛选..."
+              className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-700 placeholder:text-slate-400 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-indigo-500"
+            />
+          </div>
+
+          {/* Filter Pills */}
+          <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-semibold">
+            {(["all", "completed", "in_progress"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setFilterMode(mode)}
+                className={`px-2 py-0.5 rounded transition ${filterMode === mode ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"}`}
+              >
+                {mode === "all" ? "全部" : mode === "completed" ? "已完结" : "连载中"}
+              </button>
+            ))}
+          </div>
+
+          {/* View Mode */}
+          <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setViewMode("grid")}
+              className={`p-1 rounded ${viewMode === "grid" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-400"}`}
+              title="书架卡片网格"
+            >
+              <Icon icon="carbon:grid" className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("list")}
+              className={`p-1 rounded ${viewMode === "list" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-400"}`}
+              title="紧凑列表"
+            >
+              <Icon icon="carbon:list" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Bookshelf Canvas */}
+      <div className="flex-1 overflow-y-auto p-6 studio-canvas">
+        {loading ? (
+          <div className="h-full flex items-center justify-center text-slate-400 text-xs">正在装载书架与成果...</div>
+        ) : filteredBooks.length === 0 ? (
+          <div className="h-full min-h-[360px] flex flex-col items-center justify-center text-center p-8 bg-white/70 rounded-2xl border border-slate-200">
+            <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-500 mb-3">
+              <Icon icon="carbon:book" className="w-7 h-7" />
+            </div>
+            <h4 className="text-sm font-bold text-slate-800">{search ? "未找到匹配的已归档作品" : "书架暂无汉化作品"}</h4>
+            <p className="text-xs text-slate-400 mt-1 max-w-sm">在【工作区】完成翻译的漫画将自动归档收纳至此，支持全卷审阅与一键打包分发。</p>
+            {onGoToWorkspace && !search && (
+              <button
+                type="button"
+                onClick={() => onGoToWorkspace()}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+              >
+                <Icon icon="carbon:workspace" className="w-4 h-4" />
+                前往工作区开始汉化
+              </button>
+            )}
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5">
+            {filteredBooks.map((book) => (
+              <BookCard
+                key={book.id}
+                book={book}
+                onInspectBook={(b) => setSelectedBook(b)}
+                onExportBook={handleExportBook}
+                onOpenInWorkspace={(id) => onGoToWorkspace?.(id)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-xs">
+            {filteredBooks.map((b) => (
+              <div key={b.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer" onClick={() => setSelectedBook(b)}>
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                    <Icon icon="carbon:book" className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold text-xs text-slate-800">{b.title}</h4>
+                    <span className="text-[11px] text-slate-400 font-mono">{b.volumes.length} 卷 · {b.finishedPages}/{b.totalPages} 页</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                  <button type="button" onClick={() => handleExportBook(b, b.outputFormat)} className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-semibold">
+                    打包 {b.outputFormat.toUpperCase()}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Book Detail & Chapters Drawer Modal */}
+      {selectedBook && (
+        <BookDetailModal
+          book={selectedBook}
+          onClose={() => setSelectedBook(null)}
+          onOpenReader={(pages, idx) => setReaderState({ bookTitle: selectedBook.title, pages, initialIndex: idx })}
+          onExportVolume={handleExportVolume}
+          onExportBook={handleExportBook}
+        />
+      )}
+
+      {/* Fullscreen Proofreading Reader Modal */}
+      {readerState && (
+        <GalleryReaderModal
+          bookTitle={readerState.bookTitle}
+          pages={readerState.pages}
+          initialIndex={readerState.initialIndex}
+          onClose={() => setReaderState(null)}
+        />
+      )}
+    </div>
+  );
+};
+export default ResultGallery;

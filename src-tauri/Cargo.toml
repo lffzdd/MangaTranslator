@@ -1,0 +1,24 @@
+[package]
+name = "manga-translator"
+version = "0.2.0"
+description = "Local desktop interface for Manga Image Translator"
+authors = ["MangaTranslate"]
+edition = "2021"
+
+[lib]
+name = "manga_translator_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
+keyring = { version = "3", features = ["apple-native"] }
+reqwest = { version = "0.13.5", features = ["json"] }
+libc = "0.2"
