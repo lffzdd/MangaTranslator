@@ -1,17 +1,17 @@
 [project]
 name = "manga-image-translator"
-version = "0.3.0.dev0"
+version = "0.3.0-dev"
 description = ""
 authors = []
 readme = "README.md"
-requires-python = ">=3.10, <3.12"
+requires-python = ">=3.11, <3.12"
 license = "GPL-3.0-only"
 
 [tool.isort]
 profile = 'black'
 multi_line_output = 3
 line_length = 100
-py_version = 310
+py_version = 311
 
 
 [tool.pylint]

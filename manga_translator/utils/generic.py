@@ -163,10 +163,11 @@ def download_url_with_progressbar(
         headers['Range'] = 'bytes=%d-' % downloaded_size
         headers['Accept-Encoding'] = 'deflate'
 
-    r = requests.get(url, stream=True, allow_redirects=True, headers=headers)
-    if downloaded_size and r.headers.get('Accept-Ranges') != 'bytes':
+    r = requests.get(url, stream=True, allow_redirects=True, headers=headers, timeout=(10, 60))
+    if downloaded_size and r.status_code != 206 and r.headers.get('Accept-Ranges') != 'bytes':
         print('Error: Webserver does not support partial downloads. Restarting from the beginning.')
-        r = requests.get(url, stream=True, allow_redirects=True)
+        r.close()
+        r = requests.get(url, stream=True, allow_redirects=True, timeout=(10, 60))
         downloaded_size = 0
     total = int(r.headers.get('content-length', 0))
     chunk_size = 1024

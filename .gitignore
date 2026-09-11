@@ -20,6 +20,8 @@ test/testdata
 .idea
 pyvenv.cfg
 Scripts
+!/scripts/
+!/scripts/build_python_runtime.py
 Lib
 include
 share

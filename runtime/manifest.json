@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "python": "3.11.16",
+  "pythonBuildStandaloneRelease": "20260901",
+  "targets": {
+    "macos-arm64": "aarch64-apple-darwin",
+    "windows-x64": "x86_64-pc-windows-msvc",
+    "linux-x64": "x86_64-unknown-linux-gnu"
+  },
+  "pytorch": {
+    "macos-arm64": { "version": "2.11.0", "accelerator": "mps" },
+    "windows-x64": { "version": "2.11.0", "accelerator": "cu128", "fallback": "cpu" },
+    "linux-x64": { "version": "2.11.0", "accelerator": "cu128", "fallback": "cpu" }
+  }
+}
