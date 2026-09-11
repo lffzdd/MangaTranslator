@@ -1,0 +1,229 @@
+import type { BackendState } from "@/utils/backend";
+import type { ComicProject, ComicProjectPage, ProjectVolume } from "@/types";
+
+export type ReadyBackend = Extract<BackendState, { status: "ready" }>;
+
+export type JobState =
+  | "queued"
+  | "running"
+  | "pausing"
+  | "paused"
+  | "canceling"
+  | "canceled"
+  | "completed"
+  | "failed"
+  | "interrupted";
+
+export interface JobEvent {
+  seq: number;
+  jobId: string;
+  pageId: string | null;
+  phase: string;
+  progress: number | null;
+  error: string | null;
+}
+
+export interface TranslationJob {
+  id: string;
+  projectId: string | null;
+  state: JobState;
+  pages: Array<{ pageId: string; position: number; state: string; error: string | null }>;
+}
+
+function headers(backend: ReadyBackend, json = false): HeadersInit {
+  return {
+    ...(backend.nonce ? { "X-Manga-Translator-Nonce": backend.nonce } : {}),
+    ...(json ? { "Content-Type": "application/json" } : {}),
+  };
+}
+
+async function checked(response: Response): Promise<Response> {
+  if (response.ok) return response;
+  const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+  throw new Error(typeof payload?.detail === "string" ? payload.detail : `HTTP ${response.status}`);
+}
+
+export async function createTranslationJob(
+  backend: ReadyBackend,
+  input: { projectId: string | null; pageIds: string[]; config: Record<string, unknown>; credentialHandle?: string },
+): Promise<TranslationJob> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs`, {
+    method: "POST",
+    headers: headers(backend, true),
+    body: JSON.stringify(input),
+  }));
+  return response.json();
+}
+
+export async function commandJob(
+  backend: ReadyBackend,
+  jobId: string,
+  command: "pause" | "resume" | "cancel" | "retry-failed",
+): Promise<TranslationJob> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs/${jobId}/${command}`, {
+    method: "POST",
+    headers: headers(backend),
+  }));
+  return response.json();
+}
+
+export async function fetchPageBlob(
+  backend: ReadyBackend,
+  pageId: string,
+  variant: "original" | "result",
+): Promise<Blob> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/${variant}`, {
+    headers: headers(backend),
+  }));
+  return response.blob();
+}
+
+export async function streamJobEvents(
+  backend: ReadyBackend,
+  jobId: string,
+  onEvent: (event: JobEvent) => void | Promise<void>,
+  signal: AbortSignal,
+): Promise<void> {
+  let lastEventId = 0;
+  let attempts = 0;
+  while (!signal.aborted) {
+    const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs/${jobId}/events`, {
+      headers: { ...headers(backend), ...(lastEventId ? { "Last-Event-ID": String(lastEventId) } : {}) },
+      signal,
+    }));
+    if (!response.body) throw new Error("任务事件流不可读");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const records = buffer.split("\n\n");
+        buffer = records.pop() || "";
+        for (const record of records) {
+          const data = record.split("\n").find((line) => line.startsWith("data: "))?.slice(6);
+          if (!data) continue;
+          const event = JSON.parse(data) as JobEvent;
+          if (event.phase === "heartbeat") continue;
+          lastEventId = Math.max(lastEventId, event.seq);
+          await onEvent(event);
+          if (["completed", "failed", "canceled", "interrupted"].includes(event.phase) && event.pageId === null) return;
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    attempts += 1;
+    if (attempts > 4) throw new Error("任务事件流多次断开");
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 250 * attempts));
+  }
+}
+
+export async function uploadPage(
+  backend: ReadyBackend,
+  metadata: Record<string, unknown>,
+  original: Blob,
+  result?: Blob | null,
+): Promise<void> {
+  const form = new FormData();
+  form.append("metadata", JSON.stringify(metadata));
+  form.append("original", original, String(metadata.name || "page.png"));
+  if (result) form.append("result", result, `${metadata.id}.png`);
+  await checked(await fetch(`${backend.baseUrl}/v1/pages`, { method: "POST", headers: headers(backend), body: form }));
+}
+
+export async function listProjects(backend: ReadyBackend): Promise<ComicProject[]> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/projects`, { headers: headers(backend) }));
+  return ((await response.json()) as { projects: ComicProject[] }).projects;
+}
+
+export async function getProject(backend: ReadyBackend, id: string): Promise<ComicProject | null> {
+  const response = await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(id)}`, { headers: headers(backend) });
+  if (response.status === 404) return null;
+  return (await checked(response)).json();
+}
+
+export async function putProject(backend: ReadyBackend, project: ComicProject): Promise<void> {
+  await checked(await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(project.id)}`, {
+    method: "PUT", headers: headers(backend, true), body: JSON.stringify(project),
+  }));
+}
+
+export async function removeProject(backend: ReadyBackend, id: string): Promise<void> {
+  await checked(await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE", headers: headers(backend) }));
+}
+
+export async function listVolumes(backend: ReadyBackend, projectId: string): Promise<ProjectVolume[]> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/volumes`, { headers: headers(backend) }));
+  return ((await response.json()) as { volumes: ProjectVolume[] }).volumes;
+}
+
+export async function putVolume(backend: ReadyBackend, volume: ProjectVolume): Promise<void> {
+  await checked(await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(volume.projectId)}/volumes`, {
+    method: "POST", headers: headers(backend, true), body: JSON.stringify(volume),
+  }));
+}
+
+export async function removeVolume(backend: ReadyBackend, id: string): Promise<void> {
+  await checked(await fetch(`${backend.baseUrl}/v1/volumes/${encodeURIComponent(id)}`, { method: "DELETE", headers: headers(backend) }));
+}
+
+interface StoredPage extends Omit<ComicProjectPage, "originalBlob" | "resultBlob"> {
+  resultPath?: string | null;
+}
+
+export async function listProjectPages(backend: ReadyBackend, projectId: string, volumeId?: string): Promise<ComicProjectPage[]> {
+  const url = new URL(`${backend.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/pages`);
+  if (volumeId) url.searchParams.set("volumeId", volumeId);
+  const response = await checked(await fetch(url, { headers: headers(backend) }));
+  const pages = ((await response.json()) as { pages: StoredPage[] }).pages;
+  return Promise.all(pages.map(async (page) => ({
+    ...page,
+    originalBlob: await fetchPageBlob(backend, page.id, "original"),
+    resultBlob: page.resultPath ? await fetchPageBlob(backend, page.id, "result") : null,
+  })));
+}
+
+export async function removePage(backend: ReadyBackend, id: string): Promise<void> {
+  await checked(await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(id)}`, { method: "DELETE", headers: headers(backend) }));
+}
+
+export async function patchPage(
+  backend: ReadyBackend,
+  id: string,
+  fields: Record<string, unknown>,
+  result?: Blob | null,
+): Promise<void> {
+  const form = new FormData();
+  form.append("metadata", JSON.stringify(fields));
+  if (result) form.append("result", result, `${id}.png`);
+  await checked(await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(id)}`, {
+    method: "PATCH", headers: headers(backend), body: form,
+  }));
+}
+
+export async function migrationStatus(backend: ReadyBackend): Promise<boolean> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/migrations/indexeddb-v4`, { headers: headers(backend) }));
+  return Boolean(((await response.json()) as { completed?: boolean }).completed);
+}
+
+export async function uploadMigrationBatch(
+  backend: ReadyBackend,
+  manifest: Record<string, unknown>,
+  originals: Blob[],
+  results: Blob[],
+): Promise<void> {
+  const form = new FormData();
+  form.append("manifest", JSON.stringify(manifest));
+  originals.forEach((blob, index) => form.append("originals", blob, `original-${index}`));
+  results.forEach((blob, index) => form.append("results", blob, `result-${index}.png`));
+  await checked(await fetch(`${backend.baseUrl}/v1/migrations/indexeddb-v4/batches`, { method: "POST", headers: headers(backend), body: form }));
+}
+
+export async function completeMigration(backend: ReadyBackend, payload: Record<string, unknown>): Promise<void> {
+  await checked(await fetch(`${backend.baseUrl}/v1/migrations/indexeddb-v4/complete`, {
+    method: "POST", headers: headers(backend, true), body: JSON.stringify(payload),
+  }));
+}

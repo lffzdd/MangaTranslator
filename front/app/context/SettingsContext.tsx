@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { TranslatorKey, TranslationSettings, PipelineMode, DictionaryEntry, VramProfile, InpaintPrecision } from "@/types";
 import { loadSettings, saveSettings } from "@/utils/localStorage";
-import { loadKeyProfile } from "@/utils/backend";
+import { activateKeyProfile } from "@/utils/backend";
 import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
 
 const MANAGED_KEY_TRANSLATORS = new Set<TranslatorKey>([
@@ -325,9 +325,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     if (activeKeyProfileId) {
       let active = true;
-      void loadKeyProfile(activeKeyProfileId)
-        .then((secret) => {
-          if (active) setLlmApiKey(secret);
+      void activateKeyProfile(activeKeyProfileId)
+        .then((handle) => {
+          if (active) setLlmApiKey(handle);
         })
         .catch(() => {
           if (!active) return;
@@ -350,8 +350,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setActiveKeyProfileId(null);
   }, [translator]);
 
-  const onUseKey = useCallback((secret: string, profileId: string | null) => {
-    setLlmApiKey(secret);
+  const onUseKey = useCallback((credentialHandle: string, profileId: string | null) => {
+    setLlmApiKey(credentialHandle);
     setActiveKeyProfileId(profileId);
   }, []);
 
@@ -449,7 +449,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       translator: {
         translator: translator,
         target_lang: targetLanguage,
-        api_key: llmApiKey || undefined,
         model: llmModel || undefined,
         temperature: temperature,
         system_prompt: systemPrompt.trim() ? systemPrompt : undefined,
@@ -503,7 +502,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     fontColor,
     translator,
     targetLanguage,
-    llmApiKey,
     llmModel,
     temperature,
     systemPrompt,

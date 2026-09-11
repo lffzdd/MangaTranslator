@@ -130,6 +130,9 @@ export function useProjectManager(
   // Initial load
   useEffect(() => {
     void refreshProjects();
+    const refresh = () => void refreshProjects();
+    window.addEventListener("manga-engine-repository-ready", refresh);
+    return () => window.removeEventListener("manga-engine-repository-ready", refresh);
   }, [refreshProjects]);
 
   const loadProjectStudio = useCallback(

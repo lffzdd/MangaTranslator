@@ -23,8 +23,12 @@ export async function saveKeyProfile(input: { id?: string; provider: string; lab
   return invokeDesktop<KeyProfile>("save_key_profile", { input });
 }
 
-export async function loadKeyProfile(id: string): Promise<string> {
-  return invokeDesktop<string>("load_key_profile", { id });
+export async function activateKeyProfile(id: string): Promise<string> {
+  return invokeDesktop<string>("activate_key_profile", { id });
+}
+
+export async function testSavedCredential(id: string): Promise<{ ok: boolean; message: string }> {
+  return invokeDesktop<{ ok: boolean; message: string }>("test_saved_credential", { id });
 }
 
 export async function deleteKeyProfile(id: string): Promise<void> {
@@ -135,7 +139,7 @@ export async function fetchLocalModelStatus(
   backend: Extract<BackendState, { status: "ready" }>,
   selection: LocalModelSelection,
 ): Promise<LocalModelStatus[]> {
-  const response = await fetch(`${backend.baseUrl}/models/status`, {
+  const response = await fetch(`${backend.baseUrl}/v1/models/status`, {
     method: "POST",
     headers: { ...backendHeaders(backend), "Content-Type": "application/json" },
     body: JSON.stringify(selection),
@@ -154,7 +158,7 @@ export async function downloadLocalModel(
   key: string,
   onProgress?: (progress: string) => void,
 ): Promise<LocalModelStatus> {
-  const response = await fetch(`${backend.baseUrl}/models/download`, {
+  const response = await fetch(`${backend.baseUrl}/v1/models/download`, {
     method: "POST",
     headers: { ...backendHeaders(backend), "Content-Type": "application/json" },
     body: JSON.stringify({ component, key }),
@@ -211,17 +215,7 @@ export async function testCredential(
     // 2. Web fallback: If running in pure web browser mode and local backend is connected
     if (backend && backend.status === "ready") {
       try {
-        const response = await fetch(`${backend.baseUrl}/settings/test-credential`, {
-          method: "POST",
-          headers: { ...backendHeaders(backend), "Content-Type": "application/json" },
-          body: JSON.stringify({ translator, api_key: secret }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        const payload = (await response.json()) as { ok?: boolean; message?: string; detail?: string };
-        return {
-          ok: Boolean(payload.ok && response.ok),
-          message: payload.message || payload.detail || "无法完成 Key 测试",
-        };
+        return { ok: false, message: "浏览器开发模式不接收 API Key 明文，请在桌面应用中测试" };
       } catch (err) {
         return { ok: false, message: `测试请求失败: ${err instanceof Error ? err.message : "请检查网络"}` };
       }
@@ -240,7 +234,7 @@ export async function fetchLogs(
   level = ""
 ): Promise<import("@/types").LogEntry[]> {
   try {
-    const url = new URL(`${backend.baseUrl}/logs`);
+    const url = new URL(`${backend.baseUrl}/v1/logs`);
     if (since > 0) url.searchParams.set("since", since.toString());
     if (level) url.searchParams.set("level", level);
     const res = await fetch(url.toString(), {
@@ -259,7 +253,7 @@ export async function clearLogs(
   backend: Extract<BackendState, { status: "ready" }>
 ): Promise<boolean> {
   try {
-    const res = await fetch(`${backend.baseUrl}/logs`, {
+    const res = await fetch(`${backend.baseUrl}/v1/logs`, {
       method: "DELETE",
       headers: backendHeaders(backend),
       signal: AbortSignal.timeout(4000),
@@ -278,4 +272,3 @@ export async function openStandaloneLogsWindow(): Promise<void> {
     window.open("/?view=logs-standalone", "logs-standalone", "width=880,height=540,resizable=yes");
   }
 }
-

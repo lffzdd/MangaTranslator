@@ -1,4 +1,26 @@
 import type { FinishedImage, ComicProject, ProjectVolume, ComicProjectPage } from "@/types";
+import type { ReadyBackend } from "@/api/client";
+import {
+  fetchPageBlob,
+  getProject as getEngineProject,
+  listProjectPages as listEnginePages,
+  listProjects as listEngineProjects,
+  listVolumes as listEngineVolumes,
+  patchPage as patchEnginePage,
+  putProject as putEngineProject,
+  putVolume as putEngineVolume,
+  removePage as removeEnginePage,
+  removeProject as removeEngineProject,
+  removeVolume as removeEngineVolume,
+  uploadPage as uploadEnginePage,
+} from "@/api/client";
+
+let engineBackend: ReadyBackend | null = null;
+
+export function configureEngineRepository(backend: ReadyBackend): void {
+  engineBackend = backend;
+  window.dispatchEvent(new Event("manga-engine-repository-ready"));
+}
 
 const DB_NAME = "manga_translator_db";
 const DB_VERSION = 4;
@@ -98,6 +120,7 @@ function openDB(): Promise<IDBDatabase> {
 // ==========================================
 
 export async function saveProjectDB(project: ComicProject): Promise<void> {
+  if (engineBackend) return putEngineProject(engineBackend, project);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -113,6 +136,7 @@ export async function saveProjectDB(project: ComicProject): Promise<void> {
 }
 
 export async function loadAllProjectsDB(): Promise<ComicProject[]> {
+  if (engineBackend) return listEngineProjects(engineBackend);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -134,6 +158,7 @@ export async function loadAllProjectsDB(): Promise<ComicProject[]> {
 }
 
 export async function loadProjectByIdDB(projectId: string): Promise<ComicProject | null> {
+  if (engineBackend) return getEngineProject(engineBackend, projectId);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -150,6 +175,7 @@ export async function loadProjectByIdDB(projectId: string): Promise<ComicProject
 }
 
 export async function deleteProjectDB(projectId: string): Promise<void> {
+  if (engineBackend) return removeEngineProject(engineBackend, projectId);
   try {
     const db = await openDB();
     // 1. Delete project metadata
@@ -174,6 +200,7 @@ export async function deleteProjectDB(projectId: string): Promise<void> {
 // ==========================================
 
 export async function saveVolumeDB(volume: ProjectVolume): Promise<void> {
+  if (engineBackend) return putEngineVolume(engineBackend, volume);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -190,6 +217,10 @@ export async function saveVolumeDB(volume: ProjectVolume): Promise<void> {
 
 export async function saveVolumesBatchDB(volumes: ProjectVolume[]): Promise<void> {
   if (!volumes.length) return;
+  if (engineBackend) {
+    await Promise.all(volumes.map((volume) => putEngineVolume(engineBackend!, volume)));
+    return;
+  }
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -207,6 +238,7 @@ export async function saveVolumesBatchDB(volumes: ProjectVolume[]): Promise<void
 }
 
 export async function loadVolumesByProjectDB(projectId: string): Promise<ProjectVolume[]> {
+  if (engineBackend) return listEngineVolumes(engineBackend, projectId);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -229,6 +261,7 @@ export async function loadVolumesByProjectDB(projectId: string): Promise<Project
 }
 
 export async function deleteVolumeDB(volumeId: string): Promise<void> {
+  if (engineBackend) return removeEngineVolume(engineBackend, volumeId);
   try {
     const db = await openDB();
     // 1. Delete volume record
@@ -277,6 +310,13 @@ export async function deleteVolumesByProjectDB(projectId: string): Promise<void>
 
 export async function saveProjectPagesBatchDB(pages: ComicProjectPage[]): Promise<void> {
   if (!pages.length) return;
+  if (engineBackend) {
+    await Promise.all(pages.map((page) => {
+      const { originalBlob, resultBlob, ...metadata } = page;
+      return uploadEnginePage(engineBackend!, metadata, originalBlob, resultBlob);
+    }));
+    return;
+  }
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -300,6 +340,9 @@ export async function saveProjectPagesBatchDB(pages: ComicProjectPage[]): Promis
 }
 
 export async function loadProjectPageOriginalBlobDB(pageId: string): Promise<Blob | null> {
+  if (engineBackend) {
+    try { return await fetchPageBlob(engineBackend, pageId, "original"); } catch { return null; }
+  }
   try {
     const db = await openDB();
     return new Promise((resolve) => {
@@ -330,6 +373,7 @@ export async function loadProjectPagesDB(
   projectId: string,
   volumeId?: string
 ): Promise<ComicProjectPage[]> {
+  if (engineBackend) return listEnginePages(engineBackend, projectId, volumeId);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -390,6 +434,7 @@ export async function loadProjectPagesDB(
  * interrupted import or by multiple translations finishing at the same time.
  */
 export async function syncProjectStatsDB(projectId: string): Promise<ComicProject | null> {
+  if (engineBackend) return getEngineProject(engineBackend, projectId);
   const project = await loadProjectByIdDB(projectId);
   if (!project) return null;
 
@@ -447,6 +492,11 @@ export async function updateProjectPageDB(
   pageId: string,
   patch: Partial<ComicProjectPage>
 ): Promise<void> {
+  if (engineBackend) {
+    const { resultBlob, originalBlob: _originalBlob, ...fields } = patch;
+    await patchEnginePage(engineBackend, pageId, fields, resultBlob);
+    return;
+  }
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {
@@ -494,6 +544,7 @@ export async function updateProjectPageDB(
 }
 
 export async function deleteProjectPageDB(pageId: string): Promise<void> {
+  if (engineBackend) return removeEnginePage(engineBackend, pageId);
   try {
     const db = await openDB();
     return new Promise((resolve, reject) => {

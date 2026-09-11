@@ -12,6 +12,7 @@ export type StatusKey =
   | "translating"
   | "rendering"
   | "finished"
+  | "interrupted"
   | "error"
   | "error-upload"
   | "error-lang"

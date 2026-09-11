@@ -11,8 +11,9 @@ import type { KeyProfile } from "@/utils/backend";
 import {
   deleteKeyProfile,
   listKeyProfiles,
-  loadKeyProfile,
+  activateKeyProfile,
   saveKeyProfile,
+  testSavedCredential,
   testCredential,
 } from "@/utils/backend";
 import {
@@ -76,8 +77,8 @@ export function KeyManagerModal({
   const handleUse = async (profile: KeyProfile) => {
     setLoadingId(profile.id);
     try {
-      const secret = await loadKeyProfile(profile.id);
-      onUse(secret, profile.id);
+      const handle = await activateKeyProfile(profile.id);
+      onUse(handle, profile.id);
       setNotice({ text: `已选择"${profile.label}"作为当前翻译密钥`, ok: true });
       // Clear failure banner on successful use
       setTestResults((prev) => {
@@ -107,8 +108,7 @@ export function KeyManagerModal({
     setTestingId(profile.id);
     setNotice(null);
     try {
-      const secret = await loadKeyProfile(profile.id);
-      const result = await testCredential(backend, provider, secret);
+      const result = await testSavedCredential(profile.id);
       setTestResults((prev) => ({
         ...prev,
         [profile.id]: { ok: result.ok, message: result.message },
@@ -167,7 +167,7 @@ export function KeyManagerModal({
       });
       // If the currently active key's secret was modified, update memory
       if (editorMode.profile.id === activeProfileId && secret) {
-        onUse(secret, editorMode.profile.id);
+        onUse(await activateKeyProfile(editorMode.profile.id), editorMode.profile.id);
       }
       setNotice({ text: `已更新"${saved.label}"到系统钥匙串`, ok: true });
     } else {
@@ -179,7 +179,7 @@ export function KeyManagerModal({
       setNotice({ text: `已添加"${saved.label}"到系统钥匙串`, ok: true });
       // If there was no active key, automatically select this new key
       if (!activeProfileId && secret) {
-        onUse(secret, saved.id);
+        onUse(await activateKeyProfile(saved.id), saved.id);
       }
     }
 

@@ -33,7 +33,7 @@ export const TypographySection: React.FC<TypographySectionProps> = ({
       try {
         const headers: Record<string, string> = {};
         if (backend.nonce) headers["X-Manga-Translator-Nonce"] = backend.nonce;
-        const res = await fetch(`${backend.baseUrl}/fonts`, { headers });
+        const res = await fetch(`${backend.baseUrl}/v1/fonts`, { headers });
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.fonts) && data.fonts.length > 0) setFonts(data.fonts);
