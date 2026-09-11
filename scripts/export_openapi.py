@@ -4,15 +4,18 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
-from server.api import create_app
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from server.api import create_app  # noqa: E402
 
 
 def main() -> None:
-    root = Path(__file__).resolve().parent.parent
-    destination = root / "resources" / "openapi.v1.json"
+    destination = ROOT / "resources" / "openapi.v1.json"
     with tempfile.TemporaryDirectory() as temporary:
         app = create_app(data_dir=Path(temporary), nonce="schema-export")
         destination.parent.mkdir(parents=True, exist_ok=True)
