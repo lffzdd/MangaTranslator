@@ -239,6 +239,8 @@ class TranslatorConfig(BaseModel):
     # Optional per-request credentials/model for local GUI clients.
     api_key: Optional[str] = None
     model: Optional[str] = None
+    credential_handle: Optional[str] = None
+    """Opaque process-local credential identity used only for translator cache isolation."""
 
     # Prompt engineering & Dictionaries
     temperature: Optional[float] = None
