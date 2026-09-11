@@ -1,0 +1,827 @@
+import React, { useRef, useState, useMemo, useEffect } from "react";
+import { Icon } from "@iconify/react";
+import type {
+  ComicProject,
+  ProjectVolume,
+  QueuedFile,
+  FileStatus,
+  OutputFormat,
+  TaskState,
+} from "@/types";
+import { ProjectPageCard } from "./ProjectPageCard";
+import { fetchStatusText } from "@/utils/fetchStatusText";
+
+export interface ProjectWorkspaceProps {
+  project: ComicProject;
+  volumes: ProjectVolume[];
+  activeVolumeId: string | null;
+  files: QueuedFile[];
+  fileStatuses: Map<string, FileStatus>;
+  taskState?: TaskState;
+  isProcessing: boolean;
+  isProcessingAllFinished: boolean;
+  isCanceling?: boolean;
+  canStartTranslation: boolean;
+  startBlockedReason?: string | null;
+
+  onBackToProject: () => void;
+  onAddVolumeInputs: (files: File[]) => Promise<void>;
+  onRenameProject: (newTitle: string) => void;
+  onChangeOutputFormat: (format: OutputFormat) => void;
+
+  handleSubmit: () => void;
+  handlePause?: () => void;
+  handleResume?: () => void;
+  handleCancel: () => void;
+  handleRetryFailed: () => void;
+  handleRecoverInterrupted?: () => void;
+  handleOpenCompare: (file: QueuedFile, resultBlob: Blob | null) => void;
+  handleExportCurrent: () => void;
+  handleRemoveFile: (fileId: string) => void;
+  handleTestSinglePage?: (file: QueuedFile) => void;
+  importNotice?: string | null;
+  onDismissImportNotice?: () => void;
+}
+
+type FilterStatus = "all" | "processing" | "finished" | "pending" | "error";
+
+export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
+  project,
+  volumes,
+  activeVolumeId,
+  files,
+  fileStatuses,
+  taskState = "idle",
+  isProcessing,
+  isProcessingAllFinished,
+  isCanceling = false,
+  canStartTranslation,
+  startBlockedReason,
+  onBackToProject,
+  onAddVolumeInputs,
+  onRenameProject,
+  onChangeOutputFormat,
+  handleSubmit,
+  handlePause,
+  handleResume,
+  handleCancel,
+  handleRetryFailed,
+  handleRecoverInterrupted,
+  handleOpenCompare,
+  handleExportCurrent,
+  handleRemoveFile,
+  handleTestSinglePage,
+  importNotice,
+  onDismissImportNotice,
+}) => {
+  const [filter, setFilter] = useState<FilterStatus>("all");
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [projectTitleInput, setProjectTitleInput] = useState(project.title);
+  const [isErrorDetailsOpen, setIsErrorDetailsOpen] = useState(false);
+
+  const addFileInputRef = useRef<HTMLInputElement>(null);
+  const addFolderInputRef = useRef<HTMLInputElement>(null);
+
+  // Statistics for currently visible files
+  const stats = useMemo(() => {
+    let finished = 0;
+    let error = 0;
+    let processing = 0;
+    let pending = 0;
+
+    for (const file of files) {
+      const status = fileStatuses.get(file.id);
+      if (!status) {
+        pending++;
+        continue;
+      }
+      if (status.status === "finished") finished++;
+      else if (status.status === "error") error++;
+      else if (status.status === "pending") pending++;
+      else if (status.status !== null) processing++;
+      else pending++;
+    }
+
+    return { finished, error, processing, pending, total: files.length };
+  }, [files, fileStatuses]);
+
+  // Filtered files according to filter tab
+  const filteredFiles = useMemo(() => {
+    if (filter === "all") return files;
+    return files.filter((file) => {
+      const st = fileStatuses.get(file.id);
+      if (filter === "finished") return st?.status === "finished";
+      if (filter === "error") return st?.status === "error";
+      if (filter === "pending") return st?.status === "pending" || st?.status === null;
+      if (filter === "processing")
+        return (
+          st?.status !== null &&
+          st?.status !== "finished" &&
+          st?.status !== "error" &&
+          st?.status !== "pending"
+        );
+      return true;
+    });
+  }, [files, fileStatuses, filter]);
+
+  // Extract all failed files with their indices and errors for batch error recovery
+  const failedItems = useMemo(() => {
+    return files
+      .map((f, idx) => ({ file: f, index: idx, status: fileStatuses.get(f.id) }))
+      .filter((item) => item.status?.status === "error");
+  }, [files, fileStatuses]);
+
+  const activeProcessingItem = useMemo(() => {
+    const activeStatuses = new Set([
+      "upload",
+      "pending",
+      "detection",
+      "running_pre_translation_hooks",
+      "model_download",
+      "ocr",
+      "textline_merge",
+      "mask-generation",
+      "inpainting",
+      "upscaling",
+      "translating",
+      "rendering",
+    ]);
+    return files
+      .map((file, index) => ({ file, index, status: fileStatuses.get(file.id) }))
+      .find((item) => item.status?.status && activeStatuses.has(item.status.status)) || null;
+  }, [files, fileStatuses]);
+
+  const processingProgress = useMemo(() => {
+    if (!isProcessing || files.length === 0) return 0;
+    const completedUnits = stats.finished + (activeProcessingItem ? 0.35 : 0);
+    return Math.min(100, Math.max(2, Math.round((completedUnits / files.length) * 100)));
+  }, [activeProcessingItem, files.length, isProcessing, stats.finished]);
+
+  const isPreparingModels = activeProcessingItem?.status?.status === "running_pre_translation_hooks" || activeProcessingItem?.status?.status === "model_download";
+
+  const activeVolume = useMemo(() => {
+    if (!activeVolumeId) return null;
+    return volumes.find((v) => v.id === activeVolumeId) || null;
+  }, [volumes, activeVolumeId]);
+
+  const handleSaveTitle = () => {
+    const trimmed = projectTitleInput.trim();
+    if (trimmed && trimmed !== project.title) {
+      onRenameProject(trimmed);
+    }
+    setIsRenaming(false);
+  };
+
+  const handleDropAdditional = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length > 0) {
+      await onAddVolumeInputs(dropped);
+    }
+  };
+
+  // Virtual Grid Windowing State & Logic for large galleries
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [containerHeight, setContainerHeight] = useState(800);
+  const [containerWidth, setContainerWidth] = useState(1200);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect) {
+          setContainerWidth(entry.contentRect.width);
+          setContainerHeight(entry.contentRect.height);
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+  };
+
+  const columnCount = useMemo(() => {
+    if (containerWidth < 640) return 2;
+    if (containerWidth < 768) return 3;
+    if (containerWidth < 1024) return 4;
+    if (containerWidth < 1280) return 5;
+    if (containerWidth < 1536) return 6;
+    return 8;
+  }, [containerWidth]);
+
+  const rowHeight = useMemo(() => {
+    const gap = 14;
+    const availableWidth = Math.max(300, containerWidth - 32);
+    const colWidth = (availableWidth - (columnCount - 1) * gap) / columnCount;
+    return colWidth * (4 / 3) + gap;
+  }, [containerWidth, columnCount]);
+
+  const { visibleFiles, startIndex, topPadding, bottomPadding } = useMemo(() => {
+    const total = filteredFiles.length;
+    if (total <= 40 || rowHeight <= 0) {
+      return { visibleFiles: filteredFiles, startIndex: 0, topPadding: 0, bottomPadding: 0 };
+    }
+    const totalRows = Math.ceil(total / columnCount);
+    const startRow = Math.max(0, Math.floor(scrollTop / rowHeight) - 2);
+    const endRow = Math.min(totalRows - 1, Math.ceil((scrollTop + containerHeight) / rowHeight) + 2);
+    const startIdx = startRow * columnCount;
+    const endIdx = Math.min(total, (endRow + 1) * columnCount);
+    const topPad = startRow * rowHeight;
+    const bottomPad = Math.max(0, (totalRows - 1 - endRow) * rowHeight);
+
+    return {
+      visibleFiles: filteredFiles.slice(startIdx, endIdx),
+      startIndex: startIdx,
+      topPadding: topPad,
+      bottomPadding: bottomPad,
+    };
+  }, [filteredFiles, columnCount, rowHeight, scrollTop, containerHeight]);
+
+  return (
+    <div
+      className="flex-1 flex flex-col h-full overflow-hidden bg-slate-100/60 select-none"
+      onDrop={handleDropAdditional}
+      onDragOver={(e) => e.preventDefault()}
+    >
+      {/* 1. Top Navigation & Breadcrumbs Bar */}
+      <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex items-center justify-between gap-4 shrink-0 shadow-2xs">
+        {/* Left: Back button + Project Title */}
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBackToProject}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 rounded-lg transition active:scale-95 shrink-0"
+            title="返回项目分卷"
+          >
+            <Icon icon="carbon:arrow-left" className="w-4 h-4" />
+            <span>项目</span>
+          </button>
+
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+
+          {/* Project Title (Editable) */}
+          {isRenaming ? (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                value={projectTitleInput}
+                onChange={(e) => setProjectTitleInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleSaveTitle();
+                  if (e.key === "Escape") setIsRenaming(false);
+                }}
+                autoFocus
+                className="px-2.5 py-1 text-base font-bold text-slate-900 bg-slate-50 border border-indigo-500 rounded-lg focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveTitle}
+                className="p-1 text-indigo-600 hover:bg-indigo-50 rounded-lg"
+              >
+                <Icon icon="carbon:checkmark" className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0">
+              <h2
+                onClick={() => {
+                  setProjectTitleInput(project.title);
+                  setIsRenaming(true);
+                }}
+                className="text-base font-bold text-slate-900 truncate cursor-pointer hover:text-indigo-600 transition flex items-center gap-1.5"
+                title="点击重命名作品"
+              >
+                <span>{project.title}</span>
+                <Icon icon="carbon:edit" className="w-3.5 h-3.5 text-slate-400 opacity-60" />
+              </h2>
+              {activeVolume && (
+                <>
+                  <Icon icon="carbon:chevron-right" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span className="max-w-[28vw] truncate text-sm font-semibold text-slate-600" title={activeVolume.name}>
+                    {activeVolume.name}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Add volume / Chapter button + Format Picker */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Hidden inputs */}
+          <input
+            ref={addFileInputRef}
+            type="file"
+            multiple
+            accept="image/png,image/jpeg,image/bmp,image/webp,.cbz,.zip,.epub"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void onAddVolumeInputs(Array.from(e.target.files));
+              }
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={addFolderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void onAddVolumeInputs(Array.from(e.target.files));
+              }
+              e.target.value = "";
+            }}
+          />
+
+          <select
+            value={project.outputFormat}
+            onChange={(e) => onChangeOutputFormat(e.target.value as OutputFormat)}
+            aria-label="打包格式"
+            className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 focus:outline-none focus:border-indigo-500"
+            title="导出打包输出格式"
+          >
+            <option value="cbz">输出 CBZ 漫画</option>
+            <option value="epub">输出 EPUB 电子书</option>
+            <option value="zip">输出 ZIP 压缩包</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => addFileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold rounded-lg border border-indigo-200/80 transition active:scale-95"
+            title="向当前漫画追加第 2 卷、第 3 卷或后续章节"
+          >
+            <Icon icon="carbon:add" className="w-3.5 h-3.5" />
+            <span>追加卷 / 章节包</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => addFolderInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-lg border border-slate-200 transition"
+            title="追加整卷图片目录"
+          >
+            <Icon icon="carbon:folder-add" className="w-3.5 h-3.5 text-slate-500" />
+            <span>追加目录</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Action Toolbar */}
+      <div className="bg-white border-b border-slate-200 px-4 py-2 flex items-center justify-between gap-3 text-xs shrink-0 flex-wrap">
+        {/* Left: Filter Tabs */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setFilter("all")}
+            className={`px-2.5 py-1 rounded-md font-medium transition ${
+              filter === "all"
+                ? "bg-slate-100 text-slate-900 font-semibold"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            全部 ({stats.total})
+          </button>
+
+          {stats.processing > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter("processing")}
+              className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
+                filter === "processing"
+                  ? "bg-amber-100 text-amber-900 font-semibold"
+                  : "text-amber-700 hover:bg-amber-50"
+              }`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+              <span>进行中 ({stats.processing})</span>
+            </button>
+          )}
+
+          {stats.finished > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter("finished")}
+              className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 ${
+                filter === "finished"
+                  ? "bg-emerald-100 text-emerald-900 font-semibold"
+                  : "text-emerald-700 hover:bg-emerald-50"
+              }`}
+            >
+              <Icon icon="carbon:checkmark" className="w-3.5 h-3.5 text-emerald-600" />
+              <span>已完成 ({stats.finished})</span>
+            </button>
+          )}
+
+          {stats.error > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilter("error")}
+              className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 ${
+                filter === "error"
+                  ? "bg-red-100 text-red-900 font-semibold"
+                  : "text-red-700 hover:bg-red-50"
+              }`}
+            >
+              <Icon icon="carbon:warning" className="w-3.5 h-3.5 text-red-600" />
+              <span>异常 ({stats.error})</span>
+            </button>
+          )}
+        </div>
+
+        {/* Right: Actions */}
+        <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
+          {stats.error > 0 && !isProcessing && (
+            <button
+              type="button"
+              onClick={handleRetryFailed}
+              className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold rounded-lg border border-amber-200 transition"
+            >
+              <Icon icon="carbon:renew" className="w-3.5 h-3.5" />
+              <span>仅重试异常项 ({stats.error})</span>
+            </button>
+          )}
+
+          {stats.finished > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCurrent}
+              className="flex items-center gap-1.5 px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg border border-indigo-200/80 transition"
+              title={`导出已翻译页面为 ${project.outputFormat.toUpperCase()}`}
+            >
+              <Icon icon="carbon:box" className="w-3.5 h-3.5 text-indigo-600" />
+              <span>
+                导出{activeVolume ? "当前卷" : "整部作品"} ({stats.finished}/{files.length})
+              </span>
+            </button>
+          )}
+
+          {/* Normal Ready / Start Button */}
+          {taskState !== "running" && taskState !== "paused" && !isProcessing && !isProcessingAllFinished && files.length > 0 && (
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                disabled={!canStartTranslation}
+                onClick={handleSubmit}
+                title={startBlockedReason || undefined}
+                className="flex items-center gap-1.5 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-400 disabled:text-white text-white text-sm font-semibold rounded-lg shadow-xs transition"
+              >
+                <Icon icon="carbon:play-filled-alt" className="w-4 h-4" />
+                <span>
+                  {canStartTranslation
+                    ? stats.finished > 0
+                      ? `继续翻译未完成页 (${files.length - stats.finished} 页)`
+                      : `开始批量翻译 (${files.length} 页)`
+                    : "请先选择 API Key"}
+                </span>
+              </button>
+              {!canStartTranslation && startBlockedReason && (
+                <span className="text-[11px] font-medium text-amber-700">
+                  {startBlockedReason}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Paused State Controls */}
+          {taskState === "paused" && (
+            <>
+              <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold rounded-lg shadow-2xs">
+                <Icon icon="carbon:pause-filled" className="w-3.5 h-3.5 text-amber-700" />
+                <span>任务已暂停 ({stats.finished}/{files.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleResume || handleSubmit}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-lg shadow-xs transition"
+              >
+                <Icon icon="carbon:play-filled-alt" className="w-3.5 h-3.5" />
+                <span>继续翻译剩余页 ({files.length - stats.finished} 页)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="px-2.5 py-1.5 text-slate-600 hover:text-slate-800 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold transition"
+              >
+                重置
+              </button>
+            </>
+          )}
+
+          {/* Running State Controls */}
+          {taskState === "running" && (
+            <>
+              <div className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-sm font-medium rounded-lg">
+                <Icon icon="carbon:in-progress" className="w-4 h-4 animate-spin" />
+                <span>
+                  正在处理 ({stats.finished}/{files.length})
+                </span>
+              </div>
+              {handlePause && (
+                <button
+                  type="button"
+                  onClick={handlePause}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold transition active:scale-95 shadow-2xs"
+                  title="平稳暂停当前任务，保留已完成进度"
+                >
+                  <Icon icon="carbon:pause-filled" className="w-3.5 h-3.5" />
+                  <span>暂停</span>
+                </button>
+              )}
+              {isCanceling ? (
+                <div className="flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 text-sm font-semibold rounded-lg shadow-2xs animate-pulse">
+                  <Icon icon="carbon:circle-dash" className="w-4 h-4 animate-spin text-amber-600" />
+                  <span>正在安全中止任务…</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="px-3 py-1.5 text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-semibold transition active:scale-95"
+                >
+                  停止批处理
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {isProcessing && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 border-b border-indigo-100 bg-indigo-50/80 px-4 py-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xs">
+                <Icon icon="carbon:in-progress" className="h-4 w-4 animate-spin" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold text-indigo-950">
+                  <span>{isCanceling ? "正在安全中止任务" : "正在处理"}</span>
+                  {!isCanceling && activeProcessingItem && (
+                    <span className="font-semibold text-indigo-700">
+                      第 {activeProcessingItem.index + 1} / {files.length} 页
+                    </span>
+                  )}
+                  {!isCanceling && !activeProcessingItem && (
+                    <span className="font-semibold text-indigo-700">等待下一页</span>
+                  )}
+                </div>
+                {!isCanceling && activeProcessingItem && (
+                  <div className="mt-0.5 flex max-w-[min(68vw,720px)] flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-indigo-700">
+                    <span className="truncate" title={activeProcessingItem.file.file.name}>
+                      {activeProcessingItem.file.file.name}
+                    </span>
+                    <span className="rounded-full bg-white/80 px-2 py-0.5 font-bold text-indigo-800">
+                      {fetchStatusText(
+                        activeProcessingItem.status?.status ?? null,
+                        activeProcessingItem.status?.progress ?? null,
+                        activeProcessingItem.status?.queuePos ?? null,
+                        activeProcessingItem.status?.error ?? null
+                      ) || "处理中"}
+                    </span>
+                    {isPreparingModels && (
+                      <span className="font-medium text-amber-700">
+                        首次运行可能需要下载模型，请保持应用打开
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-3 font-semibold text-indigo-800">
+              <span>已完成 {stats.finished} / {files.length}</span>
+              {stats.pending > 0 && <span className="text-indigo-600">排队 {stats.pending}</span>}
+            </div>
+          </div>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-indigo-100" aria-label={`总体进度 ${processingProgress}%`}>
+            <div
+              className="h-full rounded-full bg-indigo-600 transition-[width] duration-500"
+              style={{ width: `${processingProgress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 4. Main Canvas Stage (Gallery Grid with Virtualization) */}
+      <div ref={containerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto p-4">
+        {/* Interruption Recovery Banner */}
+        {taskState === "interrupted" && stats.finished < files.length && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-amber-300 bg-amber-50/95 p-3.5 shadow-2xs transition-all"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-amber-100 flex items-center justify-center text-amber-700 shrink-0">
+                  <Icon icon="carbon:restart" className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs sm:text-sm font-bold text-amber-900">
+                      检测到上次批处理任务意外中断
+                    </h4>
+                    <span className="text-xs font-semibold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
+                      已安全保全 {stats.finished} 页
+                    </span>
+                  </div>
+                  <p className="text-xs text-amber-800/90 mt-0.5 font-medium">
+                    由于刷新页面或意外退出，批处理在途中中断。所有已完成页面均已保全在本地库中，您可以一键恢复未完成的页面。
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRecoverInterrupted || handleResume || handleSubmit}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-bold shadow-xs transition shrink-0"
+              >
+                <Icon icon="carbon:play-filled-alt" className="w-4 h-4" />
+                <span>一键恢复未完成翻译 ({files.length - stats.finished} 页)</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Batch Error Recovery Banner */}
+        {stats.error > 0 && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-rose-200 bg-rose-50/90 p-3.5 shadow-2xs transition-all"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-rose-100 flex items-center justify-center text-rose-600 shrink-0">
+                  <Icon icon="carbon:warning-alt-filled" className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs sm:text-sm font-bold text-rose-900">
+                      批处理异常：检测到 {stats.error} 页翻译未成功
+                    </h4>
+                    <span className="text-xs font-semibold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">
+                      已保全 {stats.finished} 页
+                    </span>
+                  </div>
+                  <p className="text-xs text-rose-800/90 mt-0.5 font-medium">
+                    已成功翻译的页面已完整保存在本地数据库中，不受影响。您可以一键重试异常项，或展开查看具体报错原因。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <button
+                  type="button"
+                  onClick={() => setIsErrorDetailsOpen((prev) => !prev)}
+                  aria-expanded={isErrorDetailsOpen}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-800 text-xs font-semibold transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-500"
+                >
+                  <Icon
+                    icon="carbon:chevron-down"
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      isErrorDetailsOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                  <span>{isErrorDetailsOpen ? "收起错误明细" : "查看错误明细"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setFilter(filter === "error" ? "all" : "error")}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-500 ${
+                    filter === "error"
+                      ? "bg-rose-200 border-rose-300 text-rose-900"
+                      : "border-rose-200 bg-white hover:bg-rose-50 text-rose-800"
+                  }`}
+                >
+                  {filter === "error" ? "显示全部画页" : "仅看失败页"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleRetryFailed}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-500"
+                >
+                  <Icon icon="carbon:renew" className="w-3.5 h-3.5" />
+                  <span>一键重试失败项 ({stats.error})</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Expandable Error Details List */}
+            {isErrorDetailsOpen && (
+              <div className="mt-3 pt-3 border-t border-rose-200">
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                  {failedItems.map(({ file: f, index, status: st }) => (
+                    <div
+                      key={f.id}
+                      className="flex items-center justify-between gap-3 px-2.5 py-1.5 bg-white rounded-lg border border-rose-200/80 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-bold text-slate-600 shrink-0">
+                          #{index + 1}
+                        </span>
+                        <span className="font-medium text-slate-800 truncate" title={f.file.name}>
+                          {f.file.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-xs text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 max-w-xs truncate" title={st?.error || "请求中断或异常"}>
+                          {st?.error || "请求中断或异常"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenCompare(f, st?.result || null)}
+                          className="text-xs text-indigo-600 hover:text-indigo-800 hover:underline font-semibold"
+                        >
+                          查看原图
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {files.length === 0 ? (
+          <div
+            onClick={() => addFileInputRef.current?.click()}
+            className="h-full min-h-[360px] flex flex-col items-center justify-center p-8 border-2 border-dashed border-slate-300 hover:border-indigo-400 bg-white/70 rounded-2xl cursor-pointer transition text-center"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-indigo-50 flex items-center justify-center text-indigo-600 mb-3 shadow-2xs">
+              <Icon icon="carbon:document-add" className="w-7 h-7" />
+            </div>
+            <h3 className="text-sm font-bold text-slate-800">
+              {activeVolume ? `分卷 "${activeVolume.name}" 暂无图片` : "当前作品暂无图片"}
+            </h3>
+            <p className="text-xs text-slate-600 mt-1 max-w-sm">
+              点击上方“追加卷 / 章节包”或直接拖放 EPUB、CBZ 或漫画文件夹到此处。
+            </p>
+          </div>
+        ) : (
+          <div
+            style={{
+              paddingTop: topPadding > 0 ? `${topPadding}px` : undefined,
+              paddingBottom: bottomPadding > 0 ? `${bottomPadding}px` : undefined,
+            }}
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 gap-3.5"
+          >
+            {visibleFiles.map((file, visibleIdx) => {
+              const idx = startIndex + visibleIdx;
+              const status = fileStatuses.get(file.id);
+
+              return (
+                <ProjectPageCard
+                  key={file.id}
+                  file={file}
+                  index={idx}
+                  status={status}
+                  isProcessing={isProcessing}
+                  onOpenCompare={handleOpenCompare}
+                  onRemoveFile={handleRemoveFile}
+                  onTestSinglePage={handleTestSinglePage}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {importNotice && (
+          <div
+            role="status"
+            className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+          >
+            <span>{importNotice}</span>
+            {onDismissImportNotice && (
+              <button
+                type="button"
+                onClick={onDismissImportNotice}
+                aria-label="关闭提示"
+                className="shrink-0 rounded p-0.5 hover:bg-amber-100"
+              >
+                <Icon icon="carbon:close" className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default ProjectWorkspace;

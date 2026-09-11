@@ -1,0 +1,176 @@
+import React, { useState, useEffect, useCallback } from "react";
+import { Icon } from "@iconify/react";
+import type { ArchivedPage } from "./types";
+import { getBlobUrl } from "@/utils/blobUrlCache";
+import { downloadBlob } from "@/utils/exportUtils";
+
+interface GalleryReaderModalProps {
+  bookTitle: string;
+  pages: ArchivedPage[];
+  initialIndex?: number;
+  onClose: () => void;
+}
+
+export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
+  bookTitle,
+  pages,
+  initialIndex = 0,
+  onClose,
+}) => {
+  const [currentIndex, setCurrentIndex] = useState(initialIndex);
+  const [showOriginal, setShowOriginal] = useState(false);
+
+  const currentPage = pages[currentIndex];
+  const hasOriginal = Boolean(currentPage?.originalBlob instanceof Blob);
+
+  const translatedUrl = currentPage?.resultBlob ? getBlobUrl(currentPage.resultBlob) : null;
+  const originalUrl = hasOriginal ? getBlobUrl(currentPage.originalBlob!) : null;
+
+  const currentUrl = showOriginal && originalUrl ? originalUrl : translatedUrl;
+
+  const handlePrev = useCallback(() => {
+    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : pages.length - 1));
+  }, [pages.length]);
+
+  const handleNext = useCallback(() => {
+    setCurrentIndex((prev) => (prev < pages.length - 1 ? prev + 1 : 0));
+  }, [pages.length]);
+
+  // Keyboard navigation & flash toggle
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      } else if (e.key === "ArrowLeft") {
+        handlePrev();
+      } else if (e.key === "ArrowRight") {
+        handleNext();
+      } else if (e.code === "Space" && !e.repeat && hasOriginal) {
+        e.preventDefault();
+        setShowOriginal(true);
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        e.preventDefault();
+        setShowOriginal(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+    };
+  }, [handlePrev, handleNext, onClose, hasOriginal]);
+
+  if (!currentPage) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex flex-col select-none animate-in fade-in duration-150">
+      {/* Top Navbar */}
+      <div className="h-13 px-5 border-b border-slate-800/80 bg-slate-900/90 flex items-center justify-between text-slate-200 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-bold text-sm text-white truncate max-w-sm" title={bookTitle}>
+            {bookTitle}
+          </span>
+          <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 font-mono text-xs font-semibold">
+            {currentIndex + 1} / {pages.length} 页
+          </span>
+          <span className="text-xs text-slate-400 truncate max-w-xs hidden sm:inline">
+            {currentPage.name}
+          </span>
+        </div>
+
+        {/* Center Control / QA Tip */}
+        <div className="hidden md:flex items-center gap-2">
+          {hasOriginal ? (
+            <button
+              type="button"
+              onMouseDown={() => setShowOriginal(true)}
+              onMouseUp={() => setShowOriginal(false)}
+              onMouseLeave={() => setShowOriginal(false)}
+              className={`px-3 py-1 rounded-lg text-xs font-medium border transition flex items-center gap-1.5 ${
+                showOriginal
+                  ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                  : "bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <Icon icon="carbon:compare" className="w-3.5 h-3.5" />
+              <span>{showOriginal ? "松开看译文" : "长按或空格闪切生肉"}</span>
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-500">（该页未归档原始底图）</span>
+          )}
+        </div>
+
+        {/* Right Actions */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadBlob(currentPage.resultBlob, currentPage.name)}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+          >
+            <Icon icon="carbon:download" className="w-3.5 h-3.5" />
+            保存当前页
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            title="关闭 (ESC)"
+          >
+            <Icon icon="carbon:close" className="w-5 h-5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Reader Stage */}
+      <div className="flex-1 relative flex items-center justify-center p-4 overflow-hidden">
+        {/* Navigation Arrows */}
+        <button
+          type="button"
+          onClick={handlePrev}
+          className="absolute left-4 top-1/2 -translate-y-1/2 z-20 p-3.5 rounded-full bg-slate-900/60 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700/60 backdrop-blur transition shadow-xl"
+          title="上一页 (←)"
+        >
+          <Icon icon="carbon:chevron-left" className="w-6 h-6" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleNext}
+          className="absolute right-4 top-1/2 -translate-y-1/2 z-20 p-3.5 rounded-full bg-slate-900/60 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700/60 backdrop-blur transition shadow-xl"
+          title="下一页 (→)"
+        >
+          <Icon icon="carbon:chevron-right" className="w-6 h-6" />
+        </button>
+
+        {/* Image Display */}
+        {currentUrl && (
+          <img
+            src={currentUrl}
+            alt={currentPage.name}
+            className="max-h-full max-w-full object-contain rounded shadow-2xl transition-all duration-75"
+          />
+        )}
+
+        {/* Status Indicator Tag */}
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+          <span
+            className={`px-3 py-1 rounded-full text-xs font-bold tracking-wide backdrop-blur-md border shadow-lg ${
+              showOriginal
+                ? "bg-amber-500/90 text-white border-amber-400"
+                : "bg-slate-900/80 text-emerald-400 border-slate-700"
+            }`}
+          >
+            {showOriginal ? "🔍 正在审阅生肉原图" : "✨ 汉化完成熟肉"}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+export default GalleryReaderModal;
