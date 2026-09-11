@@ -79,6 +79,23 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertEqual(self.manager.get(job["id"])["state"], "completed")
 
+    async def test_a_queued_job_can_pause_before_acquiring_the_lock(self) -> None:
+        self.pipeline.release.clear()
+        first = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.pipeline.started.wait()
+        second = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.manager.pause(second["id"])
+        await asyncio.sleep(0)
+        self.assertEqual(self.manager.get(second["id"])["state"], "paused")
+
+        await self.manager.cancel(first["id"])
+        await asyncio.sleep(0)
+        self.assertEqual(self.manager.get(second["id"])["state"], "paused")
+        await self.manager.resume(second["id"])
+        self.pipeline.release.set()
+        await self.manager._runtimes[second["id"]].task
+        self.assertEqual(self.manager.get(second["id"])["state"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import type { BackendState } from "@/utils/backend";
 import type { ComicProject, ComicProjectPage, ProjectVolume } from "@/types";
+import type { components } from "./schema";
 
 export type ReadyBackend = Extract<BackendState, { status: "ready" }>;
 
@@ -30,6 +31,8 @@ export interface TranslationJob {
   pages: Array<{ pageId: string; position: number; state: string; error: string | null }>;
 }
 
+export type TranslationJobInput = components["schemas"]["JobRequest"];
+
 function headers(backend: ReadyBackend, json = false): HeadersInit {
   return {
     ...(backend.nonce ? { "X-Manga-Translator-Nonce": backend.nonce } : {}),
@@ -45,7 +48,7 @@ async function checked(response: Response): Promise<Response> {
 
 export async function createTranslationJob(
   backend: ReadyBackend,
-  input: { projectId: string | null; pageIds: string[]; config: Record<string, unknown>; credentialHandle?: string },
+  input: TranslationJobInput,
 ): Promise<TranslationJob> {
   const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs`, {
     method: "POST",

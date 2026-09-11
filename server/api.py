@@ -87,6 +87,31 @@ class JobRequest(BaseModel):
     credentialHandle: str | None = None
 
 
+JobState = Literal[
+    "queued", "running", "pausing", "paused", "canceling",
+    "canceled", "completed", "failed", "interrupted",
+]
+
+
+class JobPageResponse(BaseModel):
+    pageId: str
+    position: int
+    state: str
+    error: str | None = None
+
+
+class JobResponse(BaseModel):
+    id: str
+    projectId: str | None
+    state: JobState
+    config: dict[str, Any]
+    credentialHandle: str | None = None
+    error: str | None = None
+    createdAt: int
+    updatedAt: int
+    pages: list[JobPageResponse]
+
+
 class CredentialPayload(BaseModel):
     provider: str
     secret: str
@@ -307,14 +332,14 @@ def create_app(
         except KeyError as error:
             raise _not_found(variant, page_id) from error
 
-    @app.post("/v1/jobs", status_code=202)
+    @app.post("/v1/jobs", status_code=202, response_model=JobResponse)
     async def create_job(payload: JobRequest):
         try:
             return jobs.submit(payload.projectId, payload.pageIds, payload.config, payload.credentialHandle)
         except (KeyError, ValueError) as error:
             raise HTTPException(422, detail=str(error)) from error
 
-    @app.get("/v1/jobs/{job_id}")
+    @app.get("/v1/jobs/{job_id}", response_model=JobResponse)
     async def get_job(job_id: str):
         try:
             return jobs.get(job_id)
@@ -351,16 +376,16 @@ def create_app(
         except ValueError as error:
             raise HTTPException(409, detail=str(error)) from error
 
-    @app.post("/v1/jobs/{job_id}/pause")
+    @app.post("/v1/jobs/{job_id}/pause", response_model=JobResponse)
     async def pause_job(job_id: str): return await command(job_id, "pause")
 
-    @app.post("/v1/jobs/{job_id}/resume")
+    @app.post("/v1/jobs/{job_id}/resume", response_model=JobResponse)
     async def resume_job(job_id: str): return await command(job_id, "resume")
 
-    @app.post("/v1/jobs/{job_id}/cancel")
+    @app.post("/v1/jobs/{job_id}/cancel", response_model=JobResponse)
     async def cancel_job(job_id: str): return await command(job_id, "cancel")
 
-    @app.post("/v1/jobs/{job_id}/retry-failed", status_code=202)
+    @app.post("/v1/jobs/{job_id}/retry-failed", status_code=202, response_model=JobResponse)
     async def retry_job(job_id: str): return await command(job_id, "retry")
 
     @app.put("/v1/internal/credentials", status_code=201)

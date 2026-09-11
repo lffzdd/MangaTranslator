@@ -40,10 +40,14 @@ class JobManager:
     def submit(self, project_id: str | None, page_ids: list[str], config: dict[str, Any], credential_handle: str | None = None) -> dict[str, Any]:
         if not page_ids:
             raise ValueError("a job needs at least one page")
+        if len(page_ids) != len(set(page_ids)):
+            raise ValueError("a job cannot contain duplicate pages")
         if "api_key" in (config.get("translator") or {}):
             raise ValueError("API keys are not accepted in job configuration")
         for page_id in page_ids:
-            self.storage.get_page(page_id)
+            page = self.storage.get_page(page_id)
+            if project_id is not None and page["projectId"] != project_id:
+                raise ValueError(f"page {page_id} does not belong to project {project_id}")
         job_id = str(uuid.uuid4())
         job = self.storage.create_job(job_id, project_id, page_ids, config, credential_handle)
         runtime = JobRuntime()
@@ -62,6 +66,8 @@ class JobManager:
         self.storage.update_job_state(job_id, "pausing")
         runtime.resume_gate.clear()
         self.storage.update_job_state(job_id, "paused")
+        if self.get(job_id)["projectId"]:
+            self.storage.update_project_status(self.get(job_id)["projectId"], "paused")
         await self._emit(job_id, None, "paused", None, None)
         return self.get(job_id)
 
@@ -70,6 +76,8 @@ class JobManager:
         if self.get(job_id)["state"] != "paused":
             raise ValueError("only a paused job can be resumed")
         self.storage.update_job_state(job_id, "running")
+        if self.get(job_id)["projectId"]:
+            self.storage.update_project_status(self.get(job_id)["projectId"], "translating")
         runtime.resume_gate.set()
         await self._emit(job_id, None, "running", None, None)
         return self.get(job_id)
@@ -101,12 +109,15 @@ class JobManager:
 
     async def events(self, job_id: str, after_seq: int = 0) -> AsyncIterator[dict[str, Any]]:
         self.storage.get_job(job_id)
-        for event in self.storage.list_events(job_id, after_seq):
-            after_seq = event["seq"]
-            yield event
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        # Subscribe before replaying persisted events. Events emitted between
+        # the history query and subscription are then received through the
+        # queue and de-duplicated by sequence number instead of being lost.
         self._subscribers.setdefault(job_id, set()).add(queue)
         try:
+            for event in self.storage.list_events(job_id, after_seq):
+                after_seq = event["seq"]
+                yield event
             while True:
                 state = self.get(job_id)["state"]
                 if state in TERMINAL_STATES and queue.empty():
@@ -115,6 +126,8 @@ class JobManager:
                     event = await asyncio.wait_for(queue.get(), timeout=15)
                 except asyncio.TimeoutError:
                     yield {"seq": after_seq, "jobId": job_id, "pageId": None, "phase": "heartbeat", "progress": None, "error": None}
+                    continue
+                if event["seq"] <= after_seq:
                     continue
                 after_seq = event["seq"]
                 yield event
@@ -136,9 +149,12 @@ class JobManager:
         job = self.get(job_id)
         try:
             async with self.resource_lock:
+                await runtime.resume_gate.wait()
                 if runtime.cancellation.is_set():
                     raise asyncio.CancelledError
                 self.storage.update_job_state(job_id, "running")
+                if job["projectId"]:
+                    self.storage.update_project_status(job["projectId"], "translating")
                 await self._emit(job_id, None, "running", 0.0, None)
                 pages = job["pages"]
                 for index, page_ref in enumerate(pages):
@@ -181,13 +197,19 @@ class JobManager:
                         await self._emit(job_id, page_id, "failed", None, message)
                 final = "failed" if any(page["state"] == "failed" for page in self.get(job_id)["pages"]) else "completed"
                 self.storage.update_job_state(job_id, final)
+                if job["projectId"]:
+                    self.storage.update_project_status(job["projectId"], "error" if final == "failed" else "completed")
                 await self._emit(job_id, None, final, 1.0, None)
         except asyncio.CancelledError:
             self.storage.update_job_state(job_id, "canceled")
+            if job["projectId"]:
+                self.storage.update_project_status(job["projectId"], "idle")
             await self._emit(job_id, None, "canceled", None, None)
             raise
         except Exception as error:
             self.storage.update_job_state(job_id, "failed", str(error))
+            if job["projectId"]:
+                self.storage.update_project_status(job["projectId"], "error")
             await self._emit(job_id, None, "failed", None, str(error))
 
     async def _emit(self, job_id: str, page_id: str | None, phase: str, progress: float | None, error: str | None) -> None:

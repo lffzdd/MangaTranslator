@@ -50,4 +50,16 @@ describe("IndexedDB v4 migration", () => {
     expect(mocks.projects).not.toHaveBeenCalled();
     expect(mocks.upload).not.toHaveBeenCalled();
   });
+
+  it("migrates project metadata when the legacy database has no pages", async () => {
+    mocks.pages.mockResolvedValue([]);
+    await migrateIndexedDbV4({ status: "ready", baseUrl: "http://engine", nonce: "nonce" });
+    expect(mocks.upload).toHaveBeenCalledWith(
+      { status: "ready", baseUrl: "http://engine", nonce: "nonce" },
+      { projects: [{ id: "p", title: "Book" }], volumes: [{ id: "v", projectId: "p" }], pages: [] },
+      [],
+      [],
+    );
+    expect(mocks.complete.mock.calls[0][1].pageCount).toBe(0);
+  });
 });

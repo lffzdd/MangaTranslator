@@ -26,6 +26,12 @@ export async function migrateIndexedDbV4(backend: ReadyBackend): Promise<void> {
   let originalBytes = 0;
   let resultBytes = 0;
 
+  // Projects without pages still need to move. Sending one metadata-only
+  // batch also handles a completely empty legacy database deterministically.
+  if (pages.length === 0) {
+    await uploadMigrationBatch(backend, { projects, volumes, pages: [] }, [], []);
+  }
+
   for (let offset = 0; offset < pages.length; offset += 16) {
     const chunk = pages.slice(offset, offset + 16);
     const originals: Blob[] = [];

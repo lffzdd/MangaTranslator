@@ -23,10 +23,17 @@ function group(name: string, kind: SourceKind): ImportGroup {
   return { id: crypto.randomUUID(), name: stripExtension(name), kind };
 }
 
-function queuedFromFiles(input: File[], target: ImportGroup, sourcePaths = input.map((file) => file.name)): QueuedFile[] {
-  return input
-    .map((file, index) => ({ id: crypto.randomUUID(), file, sourcePath: sourcePaths[index] || file.name, groupId: target.id, pageIndex: index }))
-    .sort((a, b) => natural(a.sourcePath, b.sourcePath))
+function queuedFromFiles(
+  input: File[],
+  target: ImportGroup,
+  sourcePaths = input.map((file) => file.name),
+  preserveOrder = false,
+): QueuedFile[] {
+  const pages = input.map((file, index) => ({
+    id: crypto.randomUUID(), file, sourcePath: sourcePaths[index] || file.name,
+    groupId: target.id, pageIndex: index,
+  }));
+  return (preserveOrder ? pages : pages.sort((a, b) => natural(a.sourcePath, b.sourcePath)))
     .map((item, index) => ({ ...item, pageIndex: index }));
 }
 
@@ -112,7 +119,7 @@ async function expandArchive(
 
   const target = group(file.name, kind);
   const images = paths.map((path) => new File([entries[path]], path.split("/").pop() || path, { type: imageMime(path) }));
-  return { target, pages: queuedFromFiles(images, target, paths) };
+  return { target, pages: queuedFromFiles(images, target, paths, kind === "epub") };
 }
 
 export async function importComicInputs(
