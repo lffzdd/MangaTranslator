@@ -8,6 +8,9 @@ ocrs
 Manga
 Manga-translated
 /models
+/.local-data/
+/runtime/python/
+/.runtime-cache/
 .env
 .env.*
 !.env.example

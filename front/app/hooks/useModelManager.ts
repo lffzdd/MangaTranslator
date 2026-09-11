@@ -7,6 +7,7 @@ interface UseModelManagerOptions {
   backend?: BackendState | null;
   translator: string;
   llmApiKey: string;
+  activeKeyProfileId: string | null;
   setLlmModel: React.Dispatch<React.SetStateAction<string>>;
   textDetector: string;
   ocrModel: string;
@@ -19,6 +20,7 @@ export function useModelManager({
   backend = null,
   translator,
   llmApiKey,
+  activeKeyProfileId,
   setLlmModel,
   textDetector,
   ocrModel,
@@ -53,7 +55,8 @@ export function useModelManager({
     if (announce) setModelNotice(null);
 
     try {
-      const models = await refreshProviderModels(translator, llmApiKey);
+      if (!activeKeyProfileId) throw new Error("请先选择已保存的 API Key");
+      const models = await refreshProviderModels(translator, activeKeyProfileId);
       if (requestId !== modelRequestId.current) return;
       setAvailableModels(models);
       setLlmModel((current) => (models.includes(current) ? current : models[0] || ""));
@@ -70,7 +73,7 @@ export function useModelManager({
     } finally {
       if (requestId === modelRequestId.current) setIsRefreshingModels(false);
     }
-  }, [llmApiKey, setLlmModel, translator]);
+  }, [activeKeyProfileId, llmApiKey, setLlmModel, translator]);
 
   useEffect(() => {
     modelRequestId.current += 1;

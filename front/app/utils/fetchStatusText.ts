@@ -48,6 +48,8 @@ export const fetchStatusText = (
       return "渲染排版";
     case "finished":
       return "下载图片";
+    case "interrupted":
+      return "上次运行被中断，可恢复或重试";
     case "error":
       return error || "发生错误，请重试";
     case "error-upload":

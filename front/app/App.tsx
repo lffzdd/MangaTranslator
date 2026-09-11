@@ -18,7 +18,8 @@ import {
   loadFinishedImages,
   clearFinishedImages,
 } from "@/utils/localStorage";
-import { deleteFinishedImageDB, loadProjectPageOriginalBlobDB } from "@/utils/indexedDb";
+import { configureEngineRepository, deleteFinishedImageDB, loadProjectPageOriginalBlobDB } from "@/utils/indexedDb";
+import { migrateIndexedDbV4 } from "@/api/migrateIndexedDb";
 import type { FinishedImage, QueuedFile, ComicProject, LogEntry } from "@/types";
 
 const AppContent: React.FC = () => {
@@ -54,6 +55,15 @@ const AppContent: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (backend.status !== "ready") return;
+    void migrateIndexedDbV4(backend)
+      .then(() => configureEngineRepository(backend))
+      .catch((error) => {
+        console.error("旧项目迁移到本地引擎失败，IndexedDB 原数据已保留：", error);
+      });
+  }, [backend]);
+
   // Poll background logs for status bar ticker & error notification
   useEffect(() => {
     if (backend.status !== "ready" || isStandalone) return;
@@ -76,6 +86,7 @@ const AppContent: React.FC = () => {
     maxConcurrency,
     translationReadiness,
     vramProfile,
+    llmApiKey,
   } = useSettings();
 
   // Archive History
@@ -129,6 +140,7 @@ const AppContent: React.FC = () => {
     buildTranslationConfig,
     canStartTranslation: translationReadiness.canStart,
     maxConcurrency,
+    credentialHandle: llmApiKey,
     vramProfile,
     onProjectUpdated: (updatedProj: ComicProject) => {
       projectManager.setProjects((prev) =>

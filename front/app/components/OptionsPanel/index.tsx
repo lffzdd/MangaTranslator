@@ -103,6 +103,7 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
     backend,
     translator,
     llmApiKey,
+    activeKeyProfileId,
     setLlmModel,
     textDetector,
     ocrModel,

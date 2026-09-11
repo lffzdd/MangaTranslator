@@ -2,7 +2,8 @@ use getrandom::fill as fill_random;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    net::TcpListener,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command},
     sync::Mutex,
@@ -37,6 +38,12 @@ impl ManagedBackend {
                 }
             }
         }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &self.child.id().to_string(), "/T", "/F"])
+                .status();
+        }
         let _ = self.child.kill();
     }
 }
@@ -48,6 +55,12 @@ impl Drop for ManagedBackend {
 }
 
 struct BackendProcess(Mutex<Option<ManagedBackend>>);
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CredentialHandle {
+    handle: String,
+}
 
 const KEY_SERVICE: &str = "com.mangatranslate.desktop.api-key";
 
@@ -155,17 +168,62 @@ fn save_key_profile(app: tauri::AppHandle, input: SaveKeyProfile) -> Result<KeyP
 }
 
 #[tauri::command]
-fn load_key_profile(app: tauri::AppHandle, id: String) -> Result<String, String> {
+fn read_key_secret(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
     if !load_profiles(&app)?.iter().any(|profile| profile.id == id) {
         return Err("找不到要读取的 Key 记录".to_string());
     }
-    match keyring_entry(&id)?.get_password() {
+    match keyring_entry(id)?.get_password() {
         Ok(secret) => Ok(secret),
         Err(keyring::Error::NoEntry) => {
             Err("系统钥匙串中未找到此密钥明文（可能是此前版本未开启原生钥匙串权限所致，请点击右侧编辑图标重新输入并保存）".to_string())
         }
         Err(error) => Err(format!("从系统钥匙串读取密钥失败: {error}")),
     }
+}
+
+#[tauri::command]
+async fn activate_key_profile(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, BackendProcess>,
+    id: String,
+) -> Result<String, String> {
+    let profile = load_profiles(&app)?
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or("找不到要启用的 Key 记录")?;
+    let secret = read_key_secret(&app, &id)?;
+    let info = state
+        .0
+        .lock()
+        .map_err(|_| "本地引擎状态锁已损坏")?
+        .as_ref()
+        .map(|backend| backend.info.clone())
+        .ok_or("本地引擎尚未启动")?;
+    let response = reqwest::Client::new()
+        .put(format!("{}/v1/internal/credentials", info.base_url))
+        .header("X-Manga-Translator-Nonce", info.nonce)
+        .json(&serde_json::json!({"provider": profile.provider, "secret": secret}))
+        .send()
+        .await
+        .map_err(|error| format!("无法向本地引擎挂载凭据: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("本地引擎拒绝凭据挂载 (HTTP {})", response.status()));
+    }
+    let payload = response
+        .json::<CredentialHandle>()
+        .await
+        .map_err(|error| format!("无法解析凭据句柄: {error}"))?;
+    Ok(payload.handle)
+}
+
+#[tauri::command]
+async fn test_saved_credential(app: tauri::AppHandle, id: String) -> Result<CredentialTestResult, String> {
+    let profile = load_profiles(&app)?
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or("找不到要测试的 Key 记录")?;
+    let secret = read_key_secret(&app, &id)?;
+    test_api_credential(profile.provider, secret).await
 }
 
 #[derive(Serialize)]
@@ -302,10 +360,16 @@ async fn test_api_credential(provider: String, secret: String) -> Result<Credent
 
 #[tauri::command]
 async fn fetch_provider_models(
-    provider: String,
-    secret: String,
+    app: tauri::AppHandle,
+    profile_id: String,
     base_url: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let profile = load_profiles(&app)?
+        .into_iter()
+        .find(|profile| profile.id == profile_id)
+        .ok_or("找不到用于读取模型的 Key 记录")?;
+    let provider = profile.provider;
+    let secret = read_key_secret(&app, &profile_id)?;
     let provider = provider.trim().to_lowercase();
     let secret = secret.trim();
     if secret.is_empty() {
@@ -483,48 +547,39 @@ fn model_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(model_dir)
 }
 
-fn resolve_uv_binary() -> PathBuf {
-    let mut candidates = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(&home).join(".cargo/bin/uv"));
-        candidates.push(PathBuf::from(&home).join(".local/bin/uv"));
-    }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/uv"));
-    candidates.push(PathBuf::from("/usr/local/bin/uv"));
-    candidates.push(PathBuf::from("/usr/bin/uv"));
-
-    for path in candidates {
-        if path.is_file() {
-            return path;
-        }
-    }
-    PathBuf::from("uv")
+fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let path = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
-fn augmented_path() -> std::ffi::OsString {
-    let mut paths = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        paths.push(format!("{home}/.cargo/bin"));
-        paths.push(format!("{home}/.local/bin"));
-    }
-    paths.push("/opt/homebrew/bin".to_string());
-    paths.push("/opt/homebrew/sbin".to_string());
-    paths.push("/usr/local/bin".to_string());
-    paths.push("/usr/bin".to_string());
-    paths.push("/bin".to_string());
-    paths.push("/usr/sbin".to_string());
-    paths.push("/sbin".to_string());
-
-    if let Some(orig_path) = std::env::var_os("PATH") {
-        if let Some(orig_str) = orig_path.to_str() {
-            for segment in orig_str.split(':') {
-                if !segment.is_empty() && !paths.contains(&segment.to_string()) {
-                    paths.push(segment.to_string());
-                }
-            }
+fn embedded_python(root: &std::path::Path) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("MANGA_TRANSLATOR_PYTHON").map(PathBuf::from) {
+        if path.is_file() {
+            return Ok(path);
         }
     }
-    std::ffi::OsString::from(paths.join(":"))
+    #[cfg(windows)]
+    let bundled = root.join("runtime/python/python.exe");
+    #[cfg(not(windows))]
+    let bundled = root.join("runtime/python/bin/python3");
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
+    #[cfg(debug_assertions)]
+    {
+        #[cfg(windows)]
+        let development = root.join(".venv/Scripts/python.exe");
+        #[cfg(not(windows))]
+        let development = root.join(".venv/bin/python");
+        if development.is_file() {
+            return Ok(development);
+        }
+    }
+    Err(format!(
+        "安装包缺少内置 Python 3.11 运行时: {}",
+        bundled.display()
+    ))
 }
 
 fn reserve_loopback_port() -> Result<u16, String> {
@@ -544,36 +599,46 @@ fn generate_nonce() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+fn wait_for_engine(child: &mut Child, port: u16, nonce: &str) -> Result<(), String> {
+    for _ in 0..80 {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!("Python 引擎在握手前退出: {status}"));
+        }
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let request = format!(
+                "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Manga-Translator-Nonce: {nonce}\r\nConnection: close\r\n\r\n"
+            );
+            if stream.write_all(request.as_bytes()).is_ok() {
+                let mut response = String::new();
+                if stream.read_to_string(&mut response).is_ok()
+                    && response.starts_with("HTTP/1.1 200")
+                    && response.contains("manga-translator")
+                {
+                    return Ok(());
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(125));
+    }
+    Err("Python 引擎启动后未能在 10 秒内通过身份健康检查".to_string())
+}
+
 fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
     let root = project_root();
     let model_dir = model_cache_dir(app)?;
-    let uv_bin = resolve_uv_binary();
+    let app_data_dir = data_dir(app)?;
+    let python = embedded_python(&root)?;
     let port = reserve_loopback_port()?;
     let nonce = generate_nonce()?;
     let port_text = port.to_string();
     let model_dir_text = model_dir.to_string_lossy().into_owned();
-    let mut command = Command::new(&uv_bin);
+    let data_dir_text = app_data_dir.to_string_lossy().into_owned();
+    let mut command = Command::new(&python);
     command
         .current_dir(&root)
-        .env("PATH", augmented_path())
-        .env("MT_WEB_NONCE", &nonce);
-
-    if root.join(".venv").is_dir() {
-        command.args(["run", "python"]);
-    } else {
-        // The signed bundle includes source and its locked requirements, but
-        // not a machine-specific virtual environment. uv creates one from the
-        // bundled requirements on first run instead of depending on a checkout.
-        command.args([
-            "run",
-            "--no-project",
-            "--with-requirements",
-            "requirements-uv.txt",
-            "python",
-        ]);
-    }
-
-    command.args([
+        .env("MT_WEB_NONCE", &nonce)
+        .args([
         "server/main.py",
         "--host",
         "127.0.0.1",
@@ -581,7 +646,10 @@ fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
         &port_text,
         "--nonce",
         &nonce,
-        "--use-gpu-limited",
+        "--device",
+        "limited",
+        "--data-dir",
+        &data_dir_text,
         "--model-dir",
         &model_dir_text,
     ]);
@@ -590,12 +658,16 @@ fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let child = command.spawn().map_err(|error| {
+    let mut child = command.spawn().map_err(|error| {
         format!(
-            "无法启动 Python 后端 (路径 {:?})，请确认已安装 uv：{error}",
-            uv_bin
+            "无法启动内置 Python 引擎 (路径 {:?})：{error}",
+            python
         )
     })?;
+    if let Err(error) = wait_for_engine(&mut child, port, &nonce) {
+        let _ = child.kill();
+        return Err(error);
+    }
     #[cfg(unix)]
     let pgid = child.id() as i32;
 
@@ -611,13 +683,17 @@ fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
 }
 
 #[tauri::command]
-fn backend_info(state: tauri::State<'_, BackendProcess>) -> Option<BackendInfo> {
-    state
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|backend| backend.info.clone())
+fn backend_info(app: tauri::AppHandle, state: tauri::State<'_, BackendProcess>) -> Result<Option<BackendInfo>, String> {
+    let mut guard = state.0.lock().map_err(|_| "本地引擎状态锁已损坏")?;
+    let exited = match guard.as_mut() {
+        Some(backend) => backend.child.try_wait().map_err(|error| error.to_string())?.is_some(),
+        None => false,
+    };
+    if exited {
+        guard.take();
+        guard.replace(start_backend(&app)?);
+    }
+    Ok(guard.as_ref().map(|backend| backend.info.clone()))
 }
 
 #[tauri::command]
@@ -653,9 +729,10 @@ pub fn run() {
             open_logs_window,
             list_key_profiles,
             save_key_profile,
-            load_key_profile,
+            activate_key_profile,
             delete_key_profile,
             test_api_credential,
+            test_saved_credential,
             fetch_provider_models
         ])
         .setup(|app| {
@@ -690,11 +767,25 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an interactive native credential service"]
     fn test_keyring_roundtrip() {
         let entry = keyring_entry("test-key-id").unwrap();
         entry.set_password("my-secret-key").unwrap();
         let pwd = entry.get_password().unwrap();
         assert_eq!(pwd, "my-secret-key");
         entry.delete_credential().unwrap();
+    }
+
+    #[test]
+    fn nonce_is_random_and_not_short() {
+        let first = generate_nonce().unwrap();
+        let second = generate_nonce().unwrap();
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn reserves_an_ephemeral_loopback_port() {
+        assert!(reserve_loopback_port().unwrap() > 0);
     }
 }

@@ -4,7 +4,6 @@ import type {
   QueuedFile,
   FileStatus,
   StatusKey,
-  ChunkProcessingResult,
   ComicProject,
   FinishedImage,
   TranslationSettings,
@@ -17,24 +16,15 @@ import {
   syncProjectStatsDB,
   deleteProjectPageDB,
 } from "@/utils/indexedDb";
-import { backendHeaders, connectBackend, quickCheckBackend, type BackendState } from "@/utils/backend";
+import { connectBackend, quickCheckBackend, type BackendState } from "@/utils/backend";
 import { addFinishedImage } from "@/utils/localStorage";
-
-async function requestErrorMessage(response: Response): Promise<string> {
-  const body = (await response.text().catch(() => "")).trim();
-  let detail = body;
-  try {
-    const payload: unknown = JSON.parse(body);
-    if (typeof payload === "object" && payload !== null && "detail" in payload) {
-      const value = (payload as { detail?: unknown }).detail;
-      detail = typeof value === "string" ? value : JSON.stringify(value);
-    }
-  } catch {
-    // Fallback to raw text
-  }
-  const suffix = detail ? `：${detail.slice(0, 300)}` : "";
-  return friendlyTranslationError(`提交翻译失败（HTTP ${response.status}）${suffix}`);
-}
+import {
+  commandJob,
+  createTranslationJob,
+  fetchPageBlob,
+  streamJobEvents,
+  type JobEvent,
+} from "@/api/client";
 
 function friendlyTranslationError(message: string): string {
   const normalized = message.toLowerCase();
@@ -58,6 +48,7 @@ export interface UseTranslationTaskOptions {
   buildTranslationConfig: () => string;
   canStartTranslation: boolean;
   maxConcurrency: number;
+  credentialHandle?: string;
   vramProfile?: import("@/types").VramProfile;
   onProjectUpdated?: (project: ComicProject) => void;
   onFinishedImageAdded?: (img: FinishedImage) => void;
@@ -69,6 +60,7 @@ export function useTranslationTask({
   buildTranslationConfig,
   canStartTranslation,
   maxConcurrency,
+  credentialHandle,
   vramProfile = "auto",
   onProjectUpdated,
   onFinishedImageAdded,
@@ -81,6 +73,7 @@ export function useTranslationTask({
   const cancelRequestedRef = useRef(false);
   const pauseRequestedRef = useRef(false);
   const requestControllersRef = useRef(new Map<string, AbortController>());
+  const jobIdsRef = useRef(new Map<string, string>());
   const resultsRef = useRef(new Map<string, Blob>());
 
   // Micro-buffer for high-frequency SSE status updates to prevent frame drops
@@ -190,6 +183,7 @@ export function useTranslationTask({
 
       const loadedStatuses = new Map<string, FileStatus>();
       let hasUnfinished = false;
+      let hasInterrupted = false;
 
       for (const p of dbPages) {
         loadedStatuses.set(p.id, {
@@ -205,6 +199,7 @@ export function useTranslationTask({
         if (p.status !== "finished") {
           hasUnfinished = true;
         }
+        if (p.status === "interrupted") hasInterrupted = true;
       }
 
       setFiles(loadedFiles);
@@ -212,7 +207,7 @@ export function useTranslationTask({
 
       // Detect interrupted crash / reload
       if (project) {
-        if (project.status === "translating") {
+        if (project.status === "translating" || hasInterrupted) {
           // It was closed or reloaded mid-batch!
           setTaskState(hasUnfinished ? "interrupted" : "finished");
         } else if (project.status === "paused") {
@@ -226,154 +221,6 @@ export function useTranslationTask({
     },
     []
   );
-
-  const requestTranslation = async (
-    file: File,
-    config: string,
-    controller: AbortController
-  ) => {
-    if (backend.status !== "ready") {
-      throw new Error(backend.status === "error" ? backend.message : "本地引擎仍在启动");
-    }
-    const formData = new FormData();
-    formData.append("image", file);
-    formData.append("config", config);
-
-    const response = await fetch(`${backend.baseUrl}/translate/with-form/image/stream`, {
-      method: "POST",
-      body: formData,
-      headers: backendHeaders(backend),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(await requestErrorMessage(response));
-    }
-
-    return response;
-  };
-
-  const processStatusUpdate = useCallback(
-    (
-      statusCode: number,
-      decodedData: string,
-      fileId: string,
-      data: Uint8Array
-    ): "finished" | "error" | null => {
-      switch (statusCode) {
-        case 0: {
-          const resultBlob = new Blob([data], { type: "image/png" });
-          resultsRef.current.set(fileId, resultBlob);
-          queueStatusUpdate(
-            fileId,
-            {
-              status: "finished",
-              result: resultBlob,
-            },
-            true // Immediate flush for completed image!
-          );
-
-          // Persist page translation in IndexedDB
-          void updateProjectPageDB(fileId, {
-            resultBlob,
-            status: "finished",
-            error: null,
-          }).then(async () => {
-            if (!activeProjectId) return;
-            const project = await syncProjectStatsDB(activeProjectId);
-            if (project && onProjectUpdated) onProjectUpdated(project);
-          });
-
-          const sourceFile = files.find((file) => file.id === fileId);
-          const finishedImage: FinishedImage = {
-            id: `${fileId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            originalName: sourceFile?.file.name || "translated.png",
-            result: resultBlob,
-            finishedAt: new Date(),
-            settings: {} as TranslationSettings,
-            groupId: activeProjectId || undefined,
-            pageIndex: sourceFile?.pageIndex || 0,
-          };
-
-          addFinishedImage(finishedImage);
-          if (onFinishedImageAdded) onFinishedImageAdded(finishedImage);
-          return "finished";
-        }
-        case 1: {
-          if (typeof decodedData !== "string") return null;
-          const newStatus = decodedData as Exclude<StatusKey, null>;
-          if (newStatus.startsWith("model_download|")) {
-            queueStatusUpdate(fileId, { status: "model_download", progress: newStatus }, false);
-          } else {
-            queueStatusUpdate(fileId, { status: newStatus }, false);
-          }
-          return null;
-        }
-        case 2: {
-          queueStatusUpdate(
-            fileId,
-            {
-              status: "error",
-              error: friendlyTranslationError(decodedData),
-            },
-            true // Immediate flush for error!
-          );
-          void updateProjectPageDB(fileId, {
-            status: "error",
-            error: friendlyTranslationError(decodedData),
-          });
-          return "error";
-        }
-        case 3: {
-          queueStatusUpdate(fileId, { status: "pending", queuePos: decodedData }, false);
-          return null;
-        }
-        case 4: {
-          queueStatusUpdate(fileId, { status: "pending", queuePos: null }, false);
-          return null;
-        }
-        default:
-          return null;
-      }
-    },
-    [activeProjectId, files, queueStatusUpdate, onProjectUpdated, onFinishedImageAdded]
-  );
-
-  const processChunk = async (
-    value: Uint8Array,
-    buffer: Uint8Array,
-    fileId: string
-  ): Promise<ChunkProcessingResult> => {
-    let updatedBuffer = new Uint8Array(buffer.length + value.length);
-    updatedBuffer.set(buffer);
-    updatedBuffer.set(value, buffer.length);
-    let terminalStatus: "finished" | "error" | null = null;
-
-    while (updatedBuffer.length >= 5) {
-      const dataView = new DataView(
-        updatedBuffer.buffer,
-        updatedBuffer.byteOffset,
-        updatedBuffer.byteLength
-      );
-      const statusCode = dataView.getUint8(0);
-      const expectedSize = dataView.getUint32(1, false);
-
-      if (updatedBuffer.length < 5 + expectedSize) {
-        break;
-      }
-
-      const dataSlice = updatedBuffer.slice(5, 5 + expectedSize);
-      const decodedData = new TextDecoder().decode(dataSlice);
-      const statusResult = processStatusUpdate(statusCode, decodedData, fileId, dataSlice);
-      if (statusResult) {
-        terminalStatus = statusResult;
-      }
-
-      updatedBuffer = updatedBuffer.slice(5 + expectedSize);
-    }
-
-    return { updatedBuffer, terminalStatus };
-  };
 
   const processSingleFileStream = async (queuedFile: QueuedFile, config: string) => {
     const { id, file } = queuedFile;
@@ -392,45 +239,71 @@ export function useTranslationTask({
       true
     );
 
-    let errorAlreadyRecorded = false;
-
     try {
-      const response = await requestTranslation(file, config, controller);
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("无法读取服务器流式响应");
-
-      let fileBuffer = new Uint8Array(0);
-      let terminalStatus: "finished" | "error" | null = null;
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            const result = await processChunk(value, fileBuffer, id);
-            fileBuffer = result.updatedBuffer;
-            if (result.terminalStatus) {
-              terminalStatus = result.terminalStatus;
-            }
+      if (backend.status !== "ready") throw new Error("本地引擎仍在启动");
+      const job = await createTranslationJob(backend, {
+        projectId: activeProjectId,
+        pageIds: [id],
+        config: JSON.parse(config) as Record<string, unknown>,
+        credentialHandle: credentialHandle || undefined,
+      });
+      jobIdsRef.current.set(id, job.id);
+      let terminal: string | null = null;
+      const handleEvent = async (event: JobEvent) => {
+        if (event.pageId && event.pageId !== id) return;
+        if (event.phase === "failed") {
+          const message = friendlyTranslationError(event.error || "翻译失败");
+          queueStatusUpdate(id, { status: "error", error: message }, true);
+          await updateProjectPageDB(id, { status: "error", error: message });
+          terminal = "failed";
+          return;
+        }
+        if (event.phase === "completed" && event.pageId === id) {
+          const resultBlob = await fetchPageBlob(backend, id, "result");
+          resultsRef.current.set(id, resultBlob);
+          queueStatusUpdate(id, { status: "finished", result: resultBlob, error: null }, true);
+          await updateProjectPageDB(id, { resultBlob, status: "finished", error: null });
+          if (activeProjectId) {
+            const project = await syncProjectStatsDB(activeProjectId);
+            if (project && onProjectUpdated) onProjectUpdated(project);
           }
+          const finishedImage: FinishedImage = {
+            id: `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            originalName: file.name,
+            result: resultBlob,
+            finishedAt: new Date(),
+            settings: {} as TranslationSettings,
+            groupId: activeProjectId || undefined,
+            pageIndex: queuedFile.pageIndex,
+          };
+          addFinishedImage(finishedImage);
+          onFinishedImageAdded?.(finishedImage);
+          terminal = "completed";
+          return;
         }
-      } finally {
-        reader.releaseLock();
-      }
-
-      if (terminalStatus === "error") {
-        errorAlreadyRecorded = true;
-      } else if (terminalStatus !== "finished") {
-        if (fileBuffer.length > 0) {
-          throw new Error("翻译服务返回了不完整的数据，请重试此页");
-        }
-        if (!terminalStatus) {
-          throw new Error("翻译连接已结束，但没有返回结果或错误说明，请重试此页");
-        }
+        const phaseMap: Record<string, Exclude<StatusKey, null>> = {
+          preprocessing: "running_pre_translation_hooks",
+          detection: "detection",
+          ocr: "ocr",
+          text_merge: "textline_merge",
+          translation: "translating",
+          mask: "mask-generation",
+          inpainting: "inpainting",
+          rendering: "rendering",
+          running: "pending",
+          paused: "pending",
+        };
+        const status = phaseMap[event.phase];
+        if (status) queueStatusUpdate(id, { status, progress: event.progress === null ? null : String(event.progress) });
+      };
+      await streamJobEvents(backend, job.id, handleEvent, controller.signal);
+      if (terminal === "failed") return;
+      if (terminal !== "completed" && !controller.signal.aborted) {
+        throw new Error("翻译任务结束但未生成结果");
       }
     } catch (err) {
       console.error("Error processing file:", file.name, err);
-      if (!errorAlreadyRecorded) {
+      if (!controller.signal.aborted) {
         queueStatusUpdate(
           id,
           {
@@ -446,6 +319,7 @@ export function useTranslationTask({
       }
     } finally {
       requestControllersRef.current.delete(id);
+      jobIdsRef.current.delete(id);
     }
   };
 
@@ -573,11 +447,25 @@ export function useTranslationTask({
     if (!isProcessing) return;
     pauseRequestedRef.current = true;
     setTaskState("paused");
+    if (backend.status === "ready") {
+      void Promise.all(
+        Array.from(jobIdsRef.current.values(), (jobId) => commandJob(backend, jobId, "pause")),
+      );
+    }
   };
 
   const resume = async () => {
     if (isProcessing) return;
     if (!canStartTranslation) return;
+
+    if (taskState === "paused" && jobIdsRef.current.size > 0 && backend.status === "ready") {
+      pauseRequestedRef.current = false;
+      await Promise.all(
+        Array.from(jobIdsRef.current.values(), (jobId) => commandJob(backend, jobId, "resume")),
+      );
+      setTaskState("running");
+      return;
+    }
 
     if (backend.status === "ready") {
       const check = await quickCheckBackend(backend);
@@ -603,7 +491,15 @@ export function useTranslationTask({
   const cancel = () => {
     setTaskState("canceling");
     cancelRequestedRef.current = true;
-    requestControllersRef.current.forEach((controller) => controller.abort());
+    if (backend.status !== "ready") {
+      requestControllersRef.current.forEach((controller) => controller.abort());
+      return;
+    }
+    void Promise.all(
+      Array.from(jobIdsRef.current.values(), (jobId) => commandJob(backend, jobId, "cancel")),
+    ).finally(() => {
+      requestControllersRef.current.forEach((controller) => controller.abort());
+    });
   };
 
   const retryFailed = async () => {

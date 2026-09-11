@@ -45,6 +45,6 @@ export interface KeyManagerModalProps {
   provider: KeyProvider;
   backend: { status: "ready"; baseUrl: string; nonce?: string } | null;
   activeProfileId: string | null;
-  onUse: (secret: string, profileId: string | null) => void;
+  onUse: (credentialHandle: string, profileId: string | null) => void;
   onClose: () => void;
 }
