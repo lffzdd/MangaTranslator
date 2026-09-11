@@ -145,7 +145,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                     className="group relative comic-card-ratio rounded-xl overflow-hidden bg-white border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all cursor-pointer shadow-2xs"
                   >
                     <img
-                      src={url}
+                      src={url ?? undefined}
                       alt={page.name}
                       className="w-full h-full object-cover group-hover:scale-103 transition-transform duration-200"
                       loading="lazy"

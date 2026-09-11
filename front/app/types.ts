@@ -248,6 +248,7 @@ export interface TranslationSettings {
   systemPrompt?: string;
 
   // Performance & VRAM Protection
+  maxConcurrency?: number;
   vramProfile?: VramProfile;
   batchSize?: number;
   inpaintingPrecision?: InpaintPrecision;

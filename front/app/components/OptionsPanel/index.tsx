@@ -5,7 +5,7 @@ import { PipelineGuideModal } from "../PipelineGuideModal";
 import { RulesManagerModal } from "../RulesManagerModal";
 import { useModelManager } from "@/hooks/useModelManager";
 import { DEFAULT_RECOMMENDED_SETTINGS } from "@/config";
-import type { BackendState } from "@/types";
+import type { BackendState } from "@/utils/backend";
 
 import { OptionsPanelHeader } from "./OptionsPanelHeader";
 import { PipelineModeSelector } from "./PipelineModeSelector";
