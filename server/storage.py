@@ -269,6 +269,15 @@ class Storage:
             path = self.resolve_file(relative)
             path.unlink(missing_ok=True)
 
+    def update_project_status(self, project_id: str, status: str) -> None:
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                "UPDATE projects SET status=?, updated_at=? WHERE id=?",
+                (status, now_ms(), project_id),
+            )
+            if not cursor.rowcount:
+                raise KeyError(project_id)
+
     def upsert_volume(self, payload: dict[str, Any]) -> dict[str, Any]:
         timestamp = now_ms()
         with self.transaction() as connection:
@@ -313,10 +322,16 @@ class Storage:
         return [self.get_volume(row["id"]) for row in ids]
 
     def delete_volume(self, volume_id: str) -> None:
+        paths = [row[0] for row in self._query(
+            "SELECT original_path FROM pages WHERE volume_id = ? UNION SELECT result_path FROM pages WHERE volume_id = ?",
+            (volume_id, volume_id),
+        ) if row[0]]
         with self.transaction() as connection:
             cursor = connection.execute("DELETE FROM volumes WHERE id = ?", (volume_id,))
             if not cursor.rowcount:
                 raise KeyError(volume_id)
+        for relative in paths:
+            self.resolve_file(relative).unlink(missing_ok=True)
 
     def save_page(self, metadata: dict[str, Any], data: bytes, result: bytes | None = None) -> dict[str, Any]:
         page_id = metadata["id"]

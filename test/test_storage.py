@@ -42,6 +42,13 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.storage.list_projects(), [])
         self.assertTrue(all(not path.exists() for path in paths))
 
+    def test_volume_cascade_removes_page_files(self) -> None:
+        seed(self.storage)
+        paths = [self.storage.read_page_file("pg1", variant) for variant in ("original", "result")]
+        self.storage.delete_volume("v1")
+        self.assertEqual(self.storage.list_pages("p1"), [])
+        self.assertTrue(all(not path.exists() for path in paths))
+
     def test_interrupted_job_recovery_is_idempotent(self) -> None:
         seed(self.storage)
         self.storage.create_job("j1", "p1", ["pg1"], {}, None)
