@@ -8,7 +8,8 @@
     "dev": "react-router dev",
     "start": "react-router-serve ./build/server/index.js",
     "test": "vitest run",
-    "typecheck": "react-router typegen && tsc"
+    "typecheck": "react-router typegen && tsc",
+    "api:types": "openapi-typescript ../resources/openapi.v1.json --empty-objects-unknown -o app/api/schema.d.ts"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.0",
@@ -16,7 +17,6 @@
     "@iconify-json/carbon": "^1.2.27",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7.3",
-    "@tauri-apps/plugin-shell": "^2.3.6",
     "fflate": "^0.8.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -28,7 +28,7 @@
     "@react-router/node": "^7.18.3",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2.11.4",
-    "@types/node": "^20",
+    "@types/node": "^22.20.2",
     "@types/react": "^19.0.1",
     "@types/react-dom": "^19.0.1",
     "autoprefixer": "^10.4.20",
@@ -38,6 +38,6 @@
     "typescript": "^5.7.2",
     "vite": "^7.3.6",
     "vite-tsconfig-paths": "^5.1.4",
-    "vitest": "^3.2.7"
+    "vitest": "^5.0.0"
   }
 }

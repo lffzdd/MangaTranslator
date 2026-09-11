@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, "refactor/**"]
   pull_request:
@@ -19,6 +20,8 @@ jobs:
           cache: npm
           cache-dependency-path: front/package-lock.json
       - run: npm ci
+      - run: npm run api:types
+      - run: git diff --exit-code app/api/schema.d.ts
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -30,7 +33,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: python -m pip install fastapi==0.125.0 httpx==0.27.2 pydantic==2.5.0 python-multipart==0.0.32 uvicorn==0.52.4
+      - run: python scripts/export_openapi.py
+      - run: git diff --exit-code resources/openapi.v1.json
       - run: python -m compileall -q server manga_translator
+      - run: python -m unittest discover -s test -v
 
   rust:
     strategy:
@@ -48,3 +55,45 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsecret-1-dev
       - run: cargo check --locked
+
+  package:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            runtime: macos-arm64
+            python: runtime/python/bin/python3
+          - os: windows-latest
+            runtime: windows-x64
+            python: runtime/python/python.exe
+          - os: ubuntu-22.04
+            runtime: linux-x64
+            python: runtime/python/bin/python3
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsecret-1-dev
+      - run: npm ci --prefix front
+      - run: python scripts/build_python_runtime.py ${{ matrix.runtime }}
+      - name: Verify CUDA wheel and CPU fallback
+        if: runner.os != 'macOS'
+        run: ${{ matrix.python }} -c "import torch; print(torch.__version__, torch.version.cuda, torch.device('cuda' if torch.cuda.is_available() else 'cpu'))"
+        shell: bash
+      - run: npm run tauri:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MangaTranslator-${{ matrix.runtime }}-unsigned
+          path: src-tauri/target/release/bundle/**

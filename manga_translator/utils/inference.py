@@ -13,7 +13,6 @@ from functools import cached_property
 from .generic import (
     BASE_PATH,
     download_url_with_progressbar,
-    prompt_yes_no,
     replace_prefix,
     get_digest,
     get_filename_from_url,
@@ -215,15 +214,33 @@ class ModelWrapper(ABC):
         if force or not self.is_downloaded():
             self._download_progress_callback = progress_callback
             try:
-                while True:
+                for attempt in range(1, 4):
                     try:
                         await self._download()
                         self._downloaded = True
                         break
+                    except asyncio.CancelledError:
+                        raise
                     except ModelVerificationException:
-                        if not prompt_yes_no('Failed to verify signature. Do you want to restart the download?', default=True):
-                            print('Aborting.', end='')
-                            raise KeyboardInterrupt()
+                        if attempt >= 3:
+                            raise
+                        # A digest mismatch cannot be repaired by appending to
+                        # the same partial file.
+                        for root in (self.model_dir, self._temp_working_directory):
+                            for current_root, _, files in os.walk(root):
+                                for filename in files:
+                                    if filename.endswith('.part'):
+                                        try:
+                                            os.unlink(os.path.join(current_root, filename))
+                                        except OSError:
+                                            pass
+                        await asyncio.sleep(2 ** (attempt - 1))
+                    except Exception:
+                        if attempt >= 3:
+                            raise
+                        # Network failures keep `.part` files so the next
+                        # attempt can resume with HTTP Range.
+                        await asyncio.sleep(2 ** (attempt - 1))
             finally:
                 self._download_progress_callback = None
 

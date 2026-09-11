@@ -600,7 +600,11 @@ fn generate_nonce() -> Result<String, String> {
 }
 
 fn wait_for_engine(child: &mut Child, port: u16, nonce: &str) -> Result<(), String> {
-    for _ in 0..80 {
+    // A first launch from an unsigned bundle can spend close to a minute in
+    // macOS code-page validation and cold native-module imports (torch/OpenCV).
+    // Keep polling so a clean machine is not rejected by a development-sized
+    // ten-second timeout.
+    for _ in 0..960 {
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
             return Err(format!("Python 引擎在握手前退出: {status}"));
         }
@@ -621,7 +625,7 @@ fn wait_for_engine(child: &mut Child, port: u16, nonce: &str) -> Result<(), Stri
         }
         std::thread::sleep(std::time::Duration::from_millis(125));
     }
-    Err("Python 引擎启动后未能在 10 秒内通过身份健康检查".to_string())
+    Err("Python 引擎启动后未能在 120 秒内通过身份健康检查".to_string())
 }
 
 fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
@@ -644,8 +648,6 @@ fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
         "127.0.0.1",
         "--port",
         &port_text,
-        "--nonce",
-        &nonce,
         "--device",
         "limited",
         "--data-dir",
@@ -723,7 +725,6 @@ pub fn run() {
     tauri::Builder::default()
         .manage(BackendProcess(Mutex::new(None)))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             backend_info,
             open_logs_window,

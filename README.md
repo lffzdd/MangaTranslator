@@ -9,6 +9,9 @@ streaming translation progress, pause/cancel/retry, side-by-side comparison,
 export, model management, and API credentials stored in the operating system's
 native credential store.
 
+The component boundaries and versioned API contract are documented in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Status
 
 Version `0.3.0-dev` is an architecture transition release. The supported
@@ -31,7 +34,8 @@ End-user release packages will carry a managed Python runtime and do not require
 these tools.
 
 ```bash
-uv sync
+uv venv --python 3.11
+uv pip install -r requirements-uv.txt
 npm --prefix front install
 npm run tauri:dev
 ```
@@ -40,9 +44,24 @@ Useful checks:
 
 ```bash
 npm --prefix front run typecheck
+npm --prefix front test
 npm --prefix front run build
-uv run pytest -q
-cargo check --manifest-path src-tauri/Cargo.toml
+uv run python -m unittest discover -s test -v
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+When the Python API contract changes, regenerate its checked-in frontend types:
+
+```bash
+uv run python scripts/export_openapi.py
+npm --prefix front run api:types
+```
+
+Build a target-specific bundled runtime before producing an installer:
+
+```bash
+uv run python scripts/build_python_runtime.py macos-arm64
+npm run tauri:build
 ```
 
 Large runtime models are downloaded into the application data directory and

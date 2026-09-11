@@ -21,7 +21,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: tauri:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; connect-src 'self' ipc: tauri: http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' asset: http://127.0.0.1:* blob: data:; font-src 'self' https://fonts.gstatic.com data:"
+      "csp": "default-src 'self' ipc: tauri:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: tauri: http://127.0.0.1:*; img-src 'self' asset: http://127.0.0.1:* blob: data:; font-src 'self' data:",
+      "devCsp": "default-src 'self' ipc: tauri:; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: tauri: http://127.0.0.1:* ws://127.0.0.1:*; img-src 'self' asset: http://127.0.0.1:* blob: data:; font-src 'self' data:"
     }
   },
   "bundle": {
@@ -32,6 +33,8 @@
       "../server",
       "../manga_translator",
       "../fonts",
+      "../runtime",
+      "../resources/model-manifest.v1.json",
       "../requirements-uv.txt",
       "../README.md",
       "../pyproject.toml",
