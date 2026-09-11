@@ -65,12 +65,15 @@ jobs:
           - os: macos-14
             runtime: macos-arm64
             python: runtime/python/bin/python3
+            bundle: dmg
           - os: windows-latest
             runtime: windows-x64
             python: runtime/python/python.exe
+            bundle: msi
           - os: ubuntu-22.04
             runtime: linux-x64
             python: runtime/python/bin/python3
+            bundle: appimage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -92,7 +95,10 @@ jobs:
         if: runner.os != 'macOS'
         run: ${{ matrix.python }} -c "import torch; print(torch.__version__, torch.version.cuda, torch.device('cuda' if torch.cuda.is_available() else 'cpu'))"
         shell: bash
-      - run: npm run tauri:build
+      - name: Report packaging disk budget
+        if: runner.os == 'Linux'
+        run: df -h . && du -sh runtime/python
+      - run: npm run tauri:build -- --bundles ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v4
         with:
           name: MangaTranslator-${{ matrix.runtime }}-unsigned
