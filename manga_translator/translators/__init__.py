@@ -69,21 +69,25 @@ TRANSLATORS = {
     **GPT_TRANSLATORS,
     **OFFLINE_TRANSLATORS,
 }
-translator_cache = {}
+translator_cache: dict[tuple[Translator, str, str], CommonTranslator] = {}
 
-def get_translator(key: Translator, *args, **kwargs) -> CommonTranslator:
+def get_translator(key: Translator | str, *args, translator_config: Optional[TranslatorConfig] = None, **kwargs) -> CommonTranslator:
+    key = Translator(key)
     if key not in TRANSLATORS:
         raise ValueError(f'Could not find translator for: "{key}". Choose from the following: %s' % ','.join(TRANSLATORS))
-    if not translator_cache.get(key):
+    model = str(getattr(translator_config, 'model', None) or '')
+    credential_handle = str(getattr(translator_config, 'credential_handle', None) or '')
+    cache_key = (key, model, credential_handle)
+    if not translator_cache.get(cache_key):
         translator = TRANSLATORS[key]
-        translator_cache[key] = translator(*args, **kwargs)
-    return translator_cache[key]
+        translator_cache[cache_key] = translator(*args, **kwargs)
+    return translator_cache[cache_key]
 
 prepare_selective_translator(get_translator)
 
-async def prepare(chain: TranslatorChain, progress_callback=None):
+async def prepare(chain: TranslatorChain, progress_callback=None, translator_config: Optional[TranslatorConfig] = None):
     for key, tgt_lang in chain.chain:
-        translator = get_translator(key)
+        translator = get_translator(key, translator_config=translator_config)
         translator.supports_languages('auto', tgt_lang, fatal=True)
         if isinstance(translator, OfflineTranslator):
             await translator.download(progress_callback=progress_callback)
@@ -101,7 +105,7 @@ async def dispatch(chain: TranslatorChain, queries: List[str], translator_config
             #if text_lang == lang:
                 #translator = get_translator(key)
             #if translator is None:
-            translator = get_translator(chain.translators[flag])
+            translator = get_translator(chain.translators[flag], translator_config=translator_config)
             if isinstance(translator, OfflineTranslator):
                 await translator.load('auto', chain.langs[flag], device)
                 pass
@@ -117,7 +121,7 @@ async def dispatch(chain: TranslatorChain, queries: List[str], translator_config
     if args is not None:
         args['translations'] = {}
     for key, tgt_lang in chain.chain:
-        translator = get_translator(key)
+        translator = get_translator(key, translator_config=translator_config)
         if isinstance(translator, OfflineTranslator):
             await translator.load('auto', tgt_lang, device)
         if translator_config:
@@ -194,4 +198,5 @@ LANGDETECT_MAP = {
 }
 
 async def unload(key: Translator):
-    translator_cache.pop(key, None)
+    for cache_key in [item for item in translator_cache if item[0] == key]:
+        translator_cache.pop(cache_key, None)

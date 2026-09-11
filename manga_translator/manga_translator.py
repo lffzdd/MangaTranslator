@@ -337,12 +337,14 @@ class MangaTranslator:
             
         self.ignore_errors = params.get('ignore_errors', False)
         # check xpu for intel arc, mps for apple silicon, or cuda for nvidia
-        device = 'xpu' if torch.xpu.is_available() else ('mps' if torch.backends.mps.is_available() else 'cuda')
+        device = ('xpu' if torch.xpu.is_available() else
+                  ('mps' if torch.backends.mps.is_available() else
+                   ('cuda' if torch.cuda.is_available() else 'cpu')))
         self.device = device if params.get('use_gpu', False) else 'cpu'
         self._gpu_limited_memory = params.get('use_gpu_limited', False)
         if self._gpu_limited_memory and not self.using_gpu:
             self.device = device
-        if self.using_gpu and ( not torch.cuda.is_available() and not torch.backends.mps.is_available() and not torch.xpu.is_available()):
+        if params.get('use_gpu', False) and self.device == 'cpu':
             raise Exception(
                 'CUDA or Metal compatible device could not be found in torch whilst --use-gpu args was set.\n'
                 'Is the correct pytorch version installed? (See https://pytorch.org/)')
@@ -423,11 +425,6 @@ class MangaTranslator:
         :return: Translation context.
         """
         await self._report_progress('running_pre_translation_hooks')
-        for hook in self._progress_hooks:
-            try:
-                hook('running_pre_translation_hooks', False)
-            except Exception as e:
-                logger.error(f"Error in progress hook: {e}")
 
         ctx = Context()
         ctx.input = image
@@ -463,7 +460,7 @@ class MangaTranslator:
             await prepare_detection(config.detector.detector, self._model_progress_callback('文本检测模型'))
             await prepare_ocr(config.ocr.ocr, self.device, self._model_progress_callback('OCR 模型'))
             await prepare_inpainting(config.inpainter.inpainter, self.device, self._model_progress_callback('背景修复模型'))
-            await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'))
+            await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'), config.translator)
             if config.colorizer.colorizer != Colorizer.none:
                 await prepare_colorization(config.colorizer.colorizer, self._model_progress_callback('上色模型'))
 
@@ -1869,7 +1866,7 @@ class MangaTranslator:
             await prepare_detection(config.detector.detector, self._model_progress_callback('文本检测模型'))
             await prepare_ocr(config.ocr.ocr, self.device, self._model_progress_callback('OCR 模型'))
             await prepare_inpainting(config.inpainter.inpainter, self.device, self._model_progress_callback('背景修复模型'))
-            await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'))
+            await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'), config.translator)
             if config.colorizer.colorizer != Colorizer.none:
                 await prepare_colorization(config.colorizer.colorizer, self._model_progress_callback('上色模型'))
 
