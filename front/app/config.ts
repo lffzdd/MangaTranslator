@@ -69,10 +69,6 @@ export interface FontItem {
 
 export const FALLBACK_FONTS: FontItem[] = [
   { name: "寒蝉圆体 (ChillRound) - 汉化推荐", filename: "ChillRoundF-v3.0.ttf", path: "fonts/hanhua/ChillRoundF-v3.0.ttf", is_default: true },
-  { name: "思源黑体 (Noto Sans CJK)", filename: "NotoSansMonoCJK-VF.ttf.ttc", path: "fonts/NotoSansMonoCJK-VF.ttf.ttc" },
-  { name: "微软雅黑 (MS YaHei)", filename: "msyh.ttc", path: "fonts/msyh.ttc" },
-  { name: "Arial Unicode (通用标准)", filename: "Arial-Unicode-Regular.ttf", path: "fonts/Arial-Unicode-Regular.ttf" },
-  { name: "Anime Ace (美漫英文)", filename: "anime_ace.ttf", path: "fonts/anime_ace.ttf" },
 ];
 
 import type { TranslatorKey, TranslationSettings } from "./types";
@@ -174,4 +170,3 @@ export const DEFAULT_RECOMMENDED_SETTINGS: Partial<TranslationSettings> = {
   batchSize: 1,
   inpaintingPrecision: "fp16",
 };
-

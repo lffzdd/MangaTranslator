@@ -1,6 +1,7 @@
 import React from "react";
 import { Icon } from "@iconify/react";
-import type { BackendState, LogEntry } from "@/types";
+import type { LogEntry } from "@/types";
+import type { BackendState } from "@/utils/backend";
 
 interface StatusBarProps {
   backend: BackendState;

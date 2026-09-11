@@ -482,7 +482,7 @@ export async function updateProjectPageDB(
         // The original blob is safely and permanently preserved in STORE_ORIGINALS.
         delete updated.originalBlob;
 
-        const putReq = store.put(updated as ComicProjectPage);
+        const putReq = store.put(updated as unknown as ComicProjectPage);
         putReq.onsuccess = () => resolve();
         putReq.onerror = () => reject(putReq.error);
       };

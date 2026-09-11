@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Icon } from "@iconify/react";
-import type { BackendState, LogEntry } from "@/types";
+import type { LogEntry } from "@/types";
+import type { BackendState } from "@/utils/backend";
 import { fetchLogs, clearLogs } from "@/utils/backend";
 
 interface StandaloneLogsViewProps {

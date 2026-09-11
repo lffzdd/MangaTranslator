@@ -44,7 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
             Manga Studio
           </span>
           <span className="text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/60">
-            v0.2.0
+            v0.3.0-dev
           </span>
         </div>
 
