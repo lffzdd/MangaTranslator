@@ -70,6 +70,10 @@ split into installer-safe parts without changing their logical gzip stream. The
 desktop extracts it into its application data directory on first launch, so no
 system Python is required.
 
+Because the CUDA runtime is larger than the single-file MSI cabinet limit, the
+Windows CI artifact is installation media containing one `.msi` plus its
+adjacent numbered `.cab` files. Keep those files together when installing.
+
 Large runtime models are downloaded into the application data directory and
 are never committed to Git.
 
