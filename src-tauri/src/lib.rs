@@ -1,10 +1,11 @@
 use getrandom::fill as fill_random;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command},
     sync::Mutex,
 };
@@ -553,7 +554,107 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn embedded_python(root: &std::path::Path) -> Result<PathBuf, String> {
+#[cfg(target_os = "macos")]
+const RUNTIME_TARGET: &str = "macos-arm64";
+#[cfg(target_os = "windows")]
+const RUNTIME_TARGET: &str = "windows-x64";
+#[cfg(target_os = "linux")]
+const RUNTIME_TARGET: &str = "linux-x64";
+
+fn runtime_python_path(runtime_root: &Path) -> PathBuf {
+    #[cfg(windows)]
+    return runtime_root.join("python/python.exe");
+    #[cfg(not(windows))]
+    return runtime_root.join("python/bin/python3");
+}
+
+fn unpack_runtime_archive(archive_path: &Path, destination: &Path) -> Result<(), String> {
+    let source = fs::File::open(archive_path)
+        .map_err(|error| format!("无法打开内置 Python 运行时归档: {error}"))?;
+    let decoder = flate2::read::GzDecoder::new(source);
+    tar::Archive::new(decoder)
+        .unpack(destination)
+        .map_err(|error| format!("无法解压内置 Python 运行时: {error}"))
+}
+
+fn verified_runtime_digest(archive_path: &Path) -> Result<String, String> {
+    let checksum_path = archive_path.with_extension("gz.sha256");
+    let expected = fs::read_to_string(&checksum_path)
+        .map_err(|error| format!("无法读取内置 Python 运行时校验值: {error}"))?
+        .split_whitespace()
+        .next()
+        .ok_or("内置 Python 运行时校验值为空")?
+        .to_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("内置 Python 运行时校验值格式无效".to_string());
+    }
+    let mut source = fs::File::open(archive_path)
+        .map_err(|error| format!("无法打开内置 Python 运行时归档: {error}"))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 1024 * 1024];
+    loop {
+        let count = source
+            .read(&mut buffer)
+            .map_err(|error| format!("无法校验内置 Python 运行时: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    let actual = format!("{:x}", digest.finalize());
+    if actual != expected {
+        return Err(format!(
+            "内置 Python 运行时校验失败（期望 {expected}，实际 {actual}）"
+        ));
+    }
+    Ok(actual)
+}
+
+fn materialize_runtime(app: &tauri::AppHandle, root: &Path) -> Result<PathBuf, String> {
+    let archive_path = root
+        .join("runtime")
+        .join(format!("python-{RUNTIME_TARGET}.tar.gz"));
+    if !archive_path.is_file() {
+        return Err(format!(
+            "安装包缺少内置 Python 3.11 运行时归档: {}",
+            archive_path.display()
+        ));
+    }
+    let digest = verified_runtime_digest(&archive_path)?;
+    let base = data_dir(app)?.join("runtime");
+    let destination = base.join(format!(
+        "python-3.11.16-{RUNTIME_TARGET}-{}",
+        &digest[..16]
+    ));
+    let python = runtime_python_path(&destination);
+    if python.is_file() {
+        return Ok(python);
+    }
+
+    fs::create_dir_all(&base).map_err(|error| error.to_string())?;
+    let temporary = base.join(format!(".extract-{RUNTIME_TARGET}-{}", std::process::id()));
+    if temporary.exists() {
+        fs::remove_dir_all(&temporary).map_err(|error| error.to_string())?;
+    }
+    fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
+    if let Err(error) = unpack_runtime_archive(&archive_path, &temporary) {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error);
+    }
+    let extracted_python = runtime_python_path(&temporary);
+    if !extracted_python.is_file() {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err("内置 Python 运行时归档内容不完整".to_string());
+    }
+    if destination.exists() {
+        fs::remove_dir_all(&destination).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&temporary, &destination)
+        .map_err(|error| format!("无法安装内置 Python 运行时到应用数据目录: {error}"))?;
+    Ok(runtime_python_path(&destination))
+}
+
+fn embedded_python(app: &tauri::AppHandle, root: &Path) -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("MANGA_TRANSLATOR_PYTHON").map(PathBuf::from) {
         if path.is_file() {
             return Ok(path);
@@ -576,10 +677,7 @@ fn embedded_python(root: &std::path::Path) -> Result<PathBuf, String> {
             return Ok(development);
         }
     }
-    Err(format!(
-        "安装包缺少内置 Python 3.11 运行时: {}",
-        bundled.display()
-    ))
+    materialize_runtime(app, root)
 }
 
 fn reserve_loopback_port() -> Result<u16, String> {
@@ -632,7 +730,7 @@ fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
     let root = project_root();
     let model_dir = model_cache_dir(app)?;
     let app_data_dir = data_dir(app)?;
-    let python = embedded_python(&root)?;
+    let python = embedded_python(app, &root)?;
     let port = reserve_loopback_port()?;
     let nonce = generate_nonce()?;
     let port_text = port.to_string();
@@ -788,5 +886,62 @@ mod tests {
     #[test]
     fn reserves_an_ephemeral_loopback_port() {
         assert!(reserve_loopback_port().unwrap() > 0);
+    }
+
+    #[test]
+    fn bundled_runtime_archive_preserves_the_expected_layout() {
+        let base = std::env::temp_dir().join(format!(
+            "manga-translator-runtime-test-{}-{}",
+            std::process::id(),
+            generate_nonce().unwrap()
+        ));
+        let source = base.join("source/python");
+        let expected = runtime_python_path(&base.join("source"));
+        fs::create_dir_all(expected.parent().unwrap()).unwrap();
+        fs::write(&expected, b"embedded-python").unwrap();
+
+        let archive_path = base.join("runtime.tar.gz");
+        let archive_file = fs::File::create(&archive_path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(
+            archive_file,
+            flate2::Compression::default(),
+        );
+        let mut builder = tar::Builder::new(encoder);
+        builder.append_dir_all("python", &source).unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        let digest = Sha256::digest(fs::read(&archive_path).unwrap());
+        fs::write(
+            archive_path.with_extension("gz.sha256"),
+            format!("{digest:x}  runtime.tar.gz\n"),
+        )
+        .unwrap();
+        assert_eq!(verified_runtime_digest(&archive_path).unwrap(), format!("{digest:x}"));
+
+        let destination = base.join("destination");
+        fs::create_dir_all(&destination).unwrap();
+        unpack_runtime_archive(&archive_path, &destination).unwrap();
+        assert_eq!(
+            fs::read(runtime_python_path(&destination)).unwrap(),
+            b"embedded-python"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn runtime_archive_rejects_a_bad_checksum() {
+        let base = std::env::temp_dir().join(format!(
+            "manga-translator-runtime-digest-test-{}-{}",
+            std::process::id(),
+            generate_nonce().unwrap()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let archive_path = base.join("runtime.tar.gz");
+        fs::write(&archive_path, b"archive").unwrap();
+        fs::write(archive_path.with_extension("gz.sha256"), format!("{}\n", "0".repeat(64)))
+            .unwrap();
+        assert!(verified_runtime_digest(&archive_path)
+            .unwrap_err()
+            .contains("校验失败"));
+        fs::remove_dir_all(base).unwrap();
     }
 }

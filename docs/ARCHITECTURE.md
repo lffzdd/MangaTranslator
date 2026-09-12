@@ -10,9 +10,11 @@ have one authoritative owner each.
 
 The Rust host owns windows, native file dialogs, the operating-system credential
 store, application data paths, and the lifecycle of exactly one Python engine.
-It selects a free loopback port and a random nonce, starts the bundled Python
-3.11 runtime, verifies the engine identity through `/health`, restarts a crashed
-engine, and terminates the complete process tree when the app exits.
+On first launch it atomically extracts the bundled Python runtime archive into
+the application data directory. It then selects a free loopback port and a
+random nonce, starts that Python 3.11 runtime, verifies the engine identity
+through `/health`, restarts a crashed engine, and terminates the complete process
+tree when the app exits.
 
 Secret values cross the Tauri-to-engine boundary only while activating or
 testing a credential. React receives an opaque credential handle, never the
@@ -79,7 +81,8 @@ resume, digest verification, retry, and the application model cache.
 `scripts/build_python_runtime.py` builds one relocatable Python 3.11 runtime for
 each supported target. macOS ARM64 uses MPS where available. Windows and Linux
 x64 install PyTorch CUDA 12.8 wheels and select CPU when CUDA is unavailable.
-The generated runtime is a build artifact and is not committed.
+The verified runtime is stored as one tar-gzip resource, rather than tens of
+thousands of installer entries, and is not committed.
 
 CI runs frontend, Python, and Rust checks on every branch/PR. Pushes to `main`
 also build unsigned macOS ARM64, Windows x64, and Linux x64 installers. These
