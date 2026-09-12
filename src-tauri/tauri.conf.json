@@ -42,7 +42,8 @@
     ],
     "windows": {
       "wix": {
-        "version": "0.3.0.0"
+        "version": "0.3.0.0",
+        "template": "./windows/wix/main.wxs"
       }
     },
     "shortDescription": "Local manga translation GUI"

@@ -17,6 +17,9 @@ random nonce, starts that Python 3.11 runtime, verifies the engine identity
 through `/health`, restarts a crashed engine, and terminates the complete process
 tree when the app exits.
 
+The Windows MSI stores the large CUDA payload in multiple external WiX cabinets;
+the MSI and all adjacent CAB files together are the offline installation media.
+
 Secret values cross the Tauri-to-engine boundary only while activating or
 testing a credential. React receives an opaque credential handle, never the
 stored secret. Handles live only in the Python process and become invalid when

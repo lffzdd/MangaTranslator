@@ -74,6 +74,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      - name: Reclaim Linux packaging space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /opt/ghc /usr/share/dotnet
+          sudo apt-get clean
+          df -h .
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -92,7 +98,21 @@ jobs:
       - name: Report packaging disk budget
         if: runner.os == 'Linux'
         run: df -h . && du -ch runtime/python-*.tar.gz* | tail -n 1
-      - run: npm run tauri:build -- --bundles ${{ matrix.bundle }}
+      - name: Build installer
+        run: npm run tauri:build -- --bundles ${{ matrix.bundle }}
+      - name: Collect external MSI cabinets
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundleDir = [IO.Path]::GetFullPath((Join-Path $PWD 'src-tauri/target/release/bundle/msi'))
+          New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
+          $cabFiles = @(Get-ChildItem 'src-tauri/target/release' -Filter '*.cab' -Recurse)
+          if ($cabFiles.Count -eq 0) { throw 'WiX did not produce external cabinet files' }
+          foreach ($cab in $cabFiles) {
+            $target = Join-Path $bundleDir $cab.Name
+            if ($cab.FullName -ne $target) { Copy-Item -Force $cab.FullName $target }
+          }
+          Get-ChildItem $bundleDir | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: MangaTranslator-${{ matrix.runtime }}-unsigned
