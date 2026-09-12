@@ -10,7 +10,8 @@ have one authoritative owner each.
 
 The Rust host owns windows, native file dialogs, the operating-system credential
 store, application data paths, and the lifecycle of exactly one Python engine.
-On first launch it atomically extracts the bundled Python runtime archive into
+On first launch it verifies and atomically extracts the bundled Python runtime
+archive (including sequential installer-safe parts on Windows/Linux) into
 the application data directory. It then selects a free loopback port and a
 random nonce, starts that Python 3.11 runtime, verifies the engine identity
 through `/health`, restarts a crashed engine, and terminates the complete process

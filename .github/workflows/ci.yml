@@ -91,7 +91,7 @@ jobs:
         run: python scripts/build_python_runtime.py ${{ matrix.runtime }}
       - name: Report packaging disk budget
         if: runner.os == 'Linux'
-        run: df -h . && du -sh runtime/python-*.tar.gz
+        run: df -h . && du -ch runtime/python-*.tar.gz* | tail -n 1
       - run: npm run tauri:build -- --bundles ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v4
         with:

@@ -33,6 +33,24 @@ class RuntimeBuilderTests(unittest.TestCase):
             checksum = archive.with_suffix(".gz.sha256").read_text(encoding="ascii")
             self.assertRegex(checksum, rf"^[0-9a-f]{{64}}  {archive.name}\n$")
 
+    def test_large_archive_is_split_without_changing_the_logical_tar_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / "python"
+            payload = runtime / "bin" / "python3"
+            payload.parent.mkdir(parents=True)
+            payload.write_bytes(bytes(range(256)) * 32)
+
+            archive = root / "python-test.tar.gz"
+            parts = MODULE.archive_runtime(runtime, archive, chunk_size=128)
+
+            self.assertFalse(archive.exists())
+            self.assertGreater(len(parts), 1)
+            joined = root / "joined.tar.gz"
+            joined.write_bytes(b"".join(part.read_bytes() for part in parts))
+            with tarfile.open(joined, "r:gz") as bundle:
+                self.assertEqual(bundle.extractfile("python/bin/python3").read(), payload.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

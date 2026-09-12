@@ -568,9 +568,62 @@ fn runtime_python_path(runtime_root: &Path) -> PathBuf {
     return runtime_root.join("python/bin/python3");
 }
 
+struct RuntimeArchiveReader {
+    files: Vec<fs::File>,
+    current: usize,
+}
+
+impl Read for RuntimeArchiveReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        while self.current < self.files.len() {
+            let count = self.files[self.current].read(buffer)?;
+            if count > 0 {
+                return Ok(count);
+            }
+            self.current += 1;
+        }
+        Ok(0)
+    }
+}
+
+fn runtime_archive_parts(archive_path: &Path) -> Result<Vec<PathBuf>, String> {
+    if archive_path.is_file() {
+        return Ok(vec![archive_path.to_path_buf()]);
+    }
+    let file_name = archive_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("内置 Python 运行时归档路径无效")?;
+    let mut parts = Vec::new();
+    for index in 0..1000 {
+        let part = archive_path.with_file_name(format!("{file_name}.part-{index:03}"));
+        if !part.is_file() {
+            break;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Err(format!(
+            "安装包缺少内置 Python 3.11 运行时归档: {}",
+            archive_path.display()
+        ));
+    }
+    Ok(parts)
+}
+
+fn open_runtime_archive(archive_path: &Path) -> Result<RuntimeArchiveReader, String> {
+    let files = runtime_archive_parts(archive_path)?
+        .into_iter()
+        .map(|part| {
+            fs::File::open(&part)
+                .map_err(|error| format!("无法打开内置 Python 运行时归档 {}: {error}", part.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RuntimeArchiveReader { files, current: 0 })
+}
+
 fn unpack_runtime_archive(archive_path: &Path, destination: &Path) -> Result<(), String> {
-    let source = fs::File::open(archive_path)
-        .map_err(|error| format!("无法打开内置 Python 运行时归档: {error}"))?;
+    let source = open_runtime_archive(archive_path)?;
     let decoder = flate2::read::GzDecoder::new(source);
     tar::Archive::new(decoder)
         .unpack(destination)
@@ -588,8 +641,7 @@ fn verified_runtime_digest(archive_path: &Path) -> Result<String, String> {
     if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("内置 Python 运行时校验值格式无效".to_string());
     }
-    let mut source = fs::File::open(archive_path)
-        .map_err(|error| format!("无法打开内置 Python 运行时归档: {error}"))?;
+    let mut source = open_runtime_archive(archive_path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 1024 * 1024];
     loop {
@@ -614,12 +666,7 @@ fn materialize_runtime(app: &tauri::AppHandle, root: &Path) -> Result<PathBuf, S
     let archive_path = root
         .join("runtime")
         .join(format!("python-{RUNTIME_TARGET}.tar.gz"));
-    if !archive_path.is_file() {
-        return Err(format!(
-            "安装包缺少内置 Python 3.11 运行时归档: {}",
-            archive_path.display()
-        ));
-    }
+    runtime_archive_parts(&archive_path)?;
     let digest = verified_runtime_digest(&archive_path)?;
     let base = data_dir(app)?.join("runtime");
     let destination = base.join(format!(
@@ -942,6 +989,30 @@ mod tests {
         assert!(verified_runtime_digest(&archive_path)
             .unwrap_err()
             .contains("校验失败"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn split_runtime_archive_is_verified_as_one_stream() {
+        let base = std::env::temp_dir().join(format!(
+            "manga-translator-runtime-parts-test-{}-{}",
+            std::process::id(),
+            generate_nonce().unwrap()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let archive_path = base.join("runtime.tar.gz");
+        let source = b"one logical archive split across installer resources";
+        fs::write(archive_path.with_file_name("runtime.tar.gz.part-000"), &source[..19]).unwrap();
+        fs::write(archive_path.with_file_name("runtime.tar.gz.part-001"), &source[19..]).unwrap();
+        let digest = Sha256::digest(source);
+        fs::write(
+            archive_path.with_extension("gz.sha256"),
+            format!("{digest:x}  runtime.tar.gz\n"),
+        )
+        .unwrap();
+
+        assert_eq!(runtime_archive_parts(&archive_path).unwrap().len(), 2);
+        assert_eq!(verified_runtime_digest(&archive_path).unwrap(), format!("{digest:x}"));
         fs::remove_dir_all(base).unwrap();
     }
 }
