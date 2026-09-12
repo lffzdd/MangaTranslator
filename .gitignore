@@ -10,6 +10,8 @@ Manga-translated
 /models
 /.local-data/
 /runtime/python/
+/runtime/python-*.tar.gz
+/runtime/python-*.tar.gz.sha256
 /.runtime-cache/
 .env
 .env.*

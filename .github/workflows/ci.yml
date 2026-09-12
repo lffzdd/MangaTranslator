@@ -64,15 +64,12 @@ jobs:
         include:
           - os: macos-14
             runtime: macos-arm64
-            python: runtime/python/bin/python3
             bundle: dmg
           - os: windows-latest
             runtime: windows-x64
-            python: runtime/python/python.exe
             bundle: msi
           - os: ubuntu-22.04
             runtime: linux-x64
-            python: runtime/python/bin/python3
             bundle: appimage
     runs-on: ${{ matrix.os }}
     steps:
@@ -90,14 +87,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsecret-1-dev
       - run: npm ci --prefix front
-      - run: python scripts/build_python_runtime.py ${{ matrix.runtime }}
-      - name: Verify CUDA wheel and CPU fallback
-        if: runner.os != 'macOS'
-        run: ${{ matrix.python }} -c "import torch; print(torch.__version__, torch.version.cuda, torch.device('cuda' if torch.cuda.is_available() else 'cpu'))"
-        shell: bash
+      - name: Build runtime and verify accelerator fallback
+        run: python scripts/build_python_runtime.py ${{ matrix.runtime }}
       - name: Report packaging disk budget
         if: runner.os == 'Linux'
-        run: df -h . && du -sh runtime/python
+        run: df -h . && du -sh runtime/python-*.tar.gz
       - run: npm run tauri:build -- --bundles ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v4
         with:

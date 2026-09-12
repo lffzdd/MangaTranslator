@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "delivery": "tar-gzip-first-launch-extraction",
   "python": "3.11.16",
   "pythonBuildStandaloneRelease": "20260901",
   "targets": {
