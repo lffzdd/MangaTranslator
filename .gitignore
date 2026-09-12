@@ -11,6 +11,7 @@ Manga-translated
 /.local-data/
 /runtime/python/
 /runtime/python-*.tar.gz
+/runtime/python-*.tar.gz.part-*
 /runtime/python-*.tar.gz.sha256
 /.runtime-cache/
 .env

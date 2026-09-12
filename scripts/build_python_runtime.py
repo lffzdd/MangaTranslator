@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import tarfile
 import urllib.request
 from pathlib import Path
+from typing import BinaryIO
 
 
 RELEASE = "20260901"
@@ -20,27 +22,105 @@ TARGETS = {
     "windows-x64": "x86_64-pc-windows-msvc",
     "linux-x64": "x86_64-unknown-linux-gnu",
 }
+ARCHIVE_CHUNK_SIZE = 900 * 1024 * 1024
 
 
-def archive_runtime(destination: Path, archive: Path) -> None:
-    """Store the expanded runtime as one installer-friendly, relocatable file."""
+class ChunkedArchiveWriter:
+    """Write one logical archive as installer-safe files while hashing it."""
+
+    def __init__(self, archive: Path, chunk_size: int) -> None:
+        self.archive = archive
+        self.chunk_size = chunk_size
+        self.digest = hashlib.sha256()
+        self.parts: list[Path] = []
+        self._current: BinaryIO | None = None
+        self._current_size = 0
+        self._total_size = 0
+
+    def _open_part(self) -> None:
+        part = self.archive.with_name(f"{self.archive.name}.part-{len(self.parts):03d}")
+        self.parts.append(part)
+        self._current = part.open("wb")
+        self._current_size = 0
+
+    def write(self, data: bytes) -> int:
+        view = memoryview(data)
+        written = 0
+        while view:
+            if self._current is None:
+                self._open_part()
+            remaining = self.chunk_size - self._current_size
+            piece = view[:remaining]
+            assert self._current is not None
+            count = self._current.write(piece)
+            if count != len(piece):
+                raise OSError("short write while creating runtime archive")
+            self.digest.update(piece)
+            self._current_size += count
+            self._total_size += count
+            written += count
+            view = view[count:]
+            if self._current_size == self.chunk_size:
+                self._current.close()
+                self._current = None
+        return written
+
+    def tell(self) -> int:
+        return self._total_size
+
+    def flush(self) -> None:
+        if self._current is not None:
+            self._current.flush()
+
+    def close(self) -> list[Path]:
+        if self._current is not None:
+            self._current.close()
+            self._current = None
+        if len(self.parts) == 1:
+            self.parts[0].replace(self.archive)
+            self.parts = [self.archive]
+        return self.parts
+
+
+def archive_runtime(
+    destination: Path,
+    archive: Path,
+    *,
+    chunk_size: int = ARCHIVE_CHUNK_SIZE,
+    consume_source: bool = False,
+) -> list[Path]:
+    """Store the runtime as a logical archive split below installer file limits."""
     archive.unlink(missing_ok=True)
-    with tarfile.open(archive, "w:gz", compresslevel=6) as bundle:
-        bundle.add(destination, arcname="python")
-    digest = hashlib.sha256()
-    with archive.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
+    archive.with_suffix(f"{archive.suffix}.sha256").unlink(missing_ok=True)
+    for stale_part in archive.parent.glob(f"{archive.name}.part-*"):
+        stale_part.unlink()
+    expanded_size = sum(path.stat().st_size for path in destination.rglob("*") if path.is_file())
+    writer = ChunkedArchiveWriter(archive, chunk_size)
+    try:
+        with gzip.GzipFile(fileobj=writer, mode="wb", compresslevel=6, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w|") as bundle:
+                bundle.add(destination, arcname="python", recursive=False)
+                for path in sorted(destination.rglob("*")):
+                    relative = path.relative_to(destination)
+                    bundle.add(path, arcname=Path("python") / relative, recursive=False)
+                    if consume_source and not path.is_dir():
+                        path.unlink()
+    finally:
+        parts = writer.close()
+    if consume_source:
+        shutil.rmtree(destination)
+    digest = writer.digest.hexdigest()
     archive.with_suffix(f"{archive.suffix}.sha256").write_text(
-        f"{digest.hexdigest()}  {archive.name}\n",
+        f"{digest}  {archive.name}\n",
         encoding="ascii",
     )
-    expanded_size = sum(path.stat().st_size for path in destination.rglob("*") if path.is_file())
+    archived_size = sum(path.stat().st_size for path in parts)
     print(
         f"Archived runtime: {archive} "
-        f"({expanded_size / 1024**3:.2f} GiB -> {archive.stat().st_size / 1024**3:.2f} GiB, "
-        f"sha256={digest.hexdigest()})"
+        f"({expanded_size / 1024**3:.2f} GiB -> {archived_size / 1024**3:.2f} GiB, "
+        f"parts={len(parts)}, sha256={digest})"
     )
+    return parts
 
 
 def main() -> None:
@@ -75,15 +155,26 @@ def main() -> None:
     if not python.is_file():
         raise SystemExit(f"runtime archive did not contain {python}")
     pip = [str(python), "-m", "pip"]
-    subprocess.run([*pip, "install", "--upgrade", "pip"], check=True)
+    subprocess.run([*pip, "install", "--no-cache-dir", "--upgrade", "pip"], check=True)
     if args.target in {"windows-x64", "linux-x64"}:
         subprocess.run(
-            [*pip, "install", "torch==2.11.0", "torchvision==0.26.0", "--index-url", "https://download.pytorch.org/whl/cu128"],
+            [
+                *pip,
+                "install",
+                "--no-cache-dir",
+                "torch==2.11.0",
+                "torchvision==0.26.0",
+                "--index-url",
+                "https://download.pytorch.org/whl/cu128",
+            ],
             check=True,
         )
     else:
-        subprocess.run([*pip, "install", "torch==2.11.0", "torchvision==0.26.0"], check=True)
-    subprocess.run([*pip, "install", "-r", "requirements-uv.txt"], check=True)
+        subprocess.run(
+            [*pip, "install", "--no-cache-dir", "torch==2.11.0", "torchvision==0.26.0"],
+            check=True,
+        )
+    subprocess.run([*pip, "install", "--no-cache-dir", "-r", "requirements-uv.txt"], check=True)
     subprocess.run(
         [
             str(python),
@@ -106,8 +197,11 @@ def main() -> None:
         cwd=Path(__file__).resolve().parent.parent,
     )
     if not args.keep_expanded:
-        archive_runtime(destination, args.output / f"python-{args.target}.tar.gz")
-        shutil.rmtree(destination)
+        archive_runtime(
+            destination,
+            args.output / f"python-{args.target}.tar.gz",
+            consume_source=True,
+        )
 
 
 if __name__ == "__main__":

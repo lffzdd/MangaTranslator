@@ -65,8 +65,10 @@ npm run tauri:build
 ```
 
 The runtime builder verifies Python, PyTorch, and accelerator fallback, then
-stores the runtime as a checksummed archive. The desktop extracts it into its
-application data directory on first launch, so no system Python is required.
+stores the runtime as a checksummed archive. Large Windows/Linux archives are
+split into installer-safe parts without changing their logical gzip stream. The
+desktop extracts it into its application data directory on first launch, so no
+system Python is required.
 
 Large runtime models are downloaded into the application data directory and
 are never committed to Git.
