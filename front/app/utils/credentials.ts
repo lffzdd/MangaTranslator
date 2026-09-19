@@ -14,9 +14,29 @@ export function normalizeProvider(provider: string): string {
   return PROVIDER_ALIASES[normalized] ?? normalized;
 }
 
+function isCredentialBinding(value: unknown): value is CredentialBinding {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.profileId === "string" &&
+    typeof candidate.provider === "string" &&
+    typeof candidate.label === "string" &&
+    typeof candidate.handle === "string"
+  );
+}
+
+function requireBinding(binding: CredentialBinding | null): CredentialBinding | null {
+  if (binding === null) return null;
+  if (!isCredentialBinding(binding)) {
+    throw new TypeError("expected a credential binding");
+  }
+  return binding;
+}
+
 export function isBindingFor(binding: CredentialBinding | null, provider: string): binding is CredentialBinding {
-  if (!binding) return false;
-  return normalizeProvider(binding.provider) === normalizeProvider(provider);
+  const resolved = requireBinding(binding);
+  if (!resolved) return false;
+  return normalizeProvider(resolved.provider) === normalizeProvider(provider);
 }
 
 /** The handle to send with a job for `provider`, or null when nothing is bound for it. */
