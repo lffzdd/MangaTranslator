@@ -154,27 +154,26 @@ def main() -> None:
     python = destination / ("python.exe" if args.target == "windows-x64" else "bin/python3")
     if not python.is_file():
         raise SystemExit(f"runtime archive did not contain {python}")
-    pip = [str(python), "-m", "pip"]
-    subprocess.run([*pip, "install", "--no-cache-dir", "--upgrade", "pip"], check=True)
-    if args.target in {"windows-x64", "linux-x64"}:
-        subprocess.run(
-            [
-                *pip,
-                "install",
-                "--no-cache-dir",
-                "torch==2.11.0",
-                "torchvision==0.26.0",
-                "--index-url",
-                "https://download.pytorch.org/whl/cu128",
-            ],
-            check=True,
-        )
-    else:
-        subprocess.run(
-            [*pip, "install", "--no-cache-dir", "torch==2.11.0", "torchvision==0.26.0"],
-            check=True,
-        )
-    subprocess.run([*pip, "install", "--no-cache-dir", "-r", "requirements-uv.txt"], check=True)
+    requirements = args.cache / f"requirements-{args.target}.txt"
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--no-emit-project",
+            "--no-dev",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            str(requirements),
+        ],
+        check=True,
+        cwd=Path(__file__).resolve().parent.parent,
+    )
+    subprocess.run(
+        [str(python), "-m", "pip", "install", "--no-cache-dir", "--require-hashes", "-r", str(requirements)],
+        check=True,
+    )
     subprocess.run(
         [
             str(python),

@@ -359,8 +359,8 @@ class Config(BaseModel):
     # ?
     force_simple_sort: bool = False
     """Don't use panel detection for sorting, use a simpler fallback logic instead"""
-    kernel_size: int = 3
-    """Set the convolution kernel size of the text erasure area to completely clean up text residues"""
+    kernel_size: int = Field(default=3, ge=1)
+    """Positive morphology-kernel size used to clean text residues from the erase mask."""
     mask_dilation_offset: int = 20
     """By how much to extend the text mask to remove left-over text pixels of the original image."""
     _filter_text = None

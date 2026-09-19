@@ -1,6 +1,7 @@
 import type { BackendState } from "@/utils/backend";
-import type { ComicProject, ComicProjectPage, ProjectVolume } from "@/types";
+import type { ComicProject, ComicProjectPage, ProjectVolume, CredentialHandle } from "@/types";
 import type { components } from "./schema";
+import { getBlobUrl } from "@/utils/blobUrlCache";
 
 export type ReadyBackend = Extract<BackendState, { status: "ready" }>;
 
@@ -22,6 +23,10 @@ export interface JobEvent {
   phase: string;
   progress: number | null;
   error: string | null;
+  durationMs?: number | null;
+  phaseBreakdown?: Record<string, number> | null;
+  queueBreakdown?: Record<string, number> | null;
+  residencyBreakdown?: Record<string, number> | null;
 }
 
 export interface TranslationJob {
@@ -31,7 +36,15 @@ export interface TranslationJob {
   pages: Array<{ pageId: string; position: number; state: string; error: string | null }>;
 }
 
-export type TranslationJobInput = components["schemas"]["JobRequest"];
+/**
+ * Same wire contract as the generated schema, except the credential field is
+ * branded: only an engine-minted handle may be sent, never a keychain profile
+ * id. Passing the wrong identifier is now a compile error rather than a job
+ * that fails with "credential handle is unknown".
+ */
+export type TranslationJobInput = Omit<components["schemas"]["JobRequest"], "credentialHandle"> & {
+  credentialHandle?: CredentialHandle | null;
+};
 
 function headers(backend: ReadyBackend, json = false): HeadersInit {
   return {
@@ -77,8 +90,34 @@ export async function fetchPageBlob(
 ): Promise<Blob> {
   const response = await checked(await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/${variant}`, {
     headers: headers(backend),
+    cache: "no-store",
   }));
   return response.blob();
+}
+
+export async function fetchPageThumbnail(
+  backend: ReadyBackend,
+  pageId: string,
+  variant: "original" | "result",
+): Promise<Blob> {
+  const response = await checked(await fetch(
+    `${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/thumbnail/${variant}`,
+    {
+      headers: headers(backend),
+      cache: "no-store",
+    },
+  ));
+  return response.blob();
+}
+
+export async function cloneLabPages(backend: ReadyBackend, pageIds: string[]): Promise<string[]> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/lab/clone-pages`, {
+    method: "POST",
+    headers: headers(backend, true),
+    body: JSON.stringify({ pageIds }),
+  }));
+  const payload = (await response.json()) as { pages: Array<{ id: string }> };
+  return payload.pages.map((page) => page.id);
 }
 
 export async function streamJobEvents(
@@ -182,11 +221,19 @@ export async function listProjectPages(backend: ReadyBackend, projectId: string,
   if (volumeId) url.searchParams.set("volumeId", volumeId);
   const response = await checked(await fetch(url, { headers: headers(backend) }));
   const pages = ((await response.json()) as { pages: StoredPage[] }).pages;
-  return Promise.all(pages.map(async (page) => ({
-    ...page,
-    originalBlob: await fetchPageBlob(backend, page.id, "original"),
-    resultBlob: page.resultPath ? await fetchPageBlob(backend, page.id, "result") : null,
-  })));
+  return Promise.all(pages.map(async (page) => {
+    const [originalThumbnail, resultThumbnail] = await Promise.all([
+      fetchPageThumbnail(backend, page.id, "original").catch(() => null),
+      page.resultPath ? fetchPageThumbnail(backend, page.id, "result").catch(() => null) : Promise.resolve(null),
+    ]);
+    return {
+      ...page,
+      originalThumbnail,
+      resultThumbnail,
+      originalThumbnailUrl: originalThumbnail ? getBlobUrl(originalThumbnail) : null,
+      resultThumbnailUrl: resultThumbnail ? getBlobUrl(resultThumbnail) : null,
+    };
+  }));
 }
 
 export async function removePage(backend: ReadyBackend, id: string): Promise<void> {

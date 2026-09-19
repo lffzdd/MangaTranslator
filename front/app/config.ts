@@ -72,8 +72,37 @@ export const FALLBACK_FONTS: FontItem[] = [
 ];
 
 import type { TranslatorKey, TranslationSettings } from "./types";
+import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY } from "@/utils/pipelineLimits";
 
 export const targetLanguages = languageOptions.map((l) => ({ id: l.value, name: l.label }));
+
+/**
+ * Providers whose API key the desktop host can actually store in the OS
+ * keychain. `save_key_profile` accepts exactly these three, so any other
+ * translator has no way to receive a credential in the desktop build.
+ * Keep in sync with src-tauri/src/lib.rs and server/credentials.py.
+ */
+export const managedKeyProviders = ["gemini", "deepseek", "custom_openai"] as const;
+export type ManagedKeyProvider = (typeof managedKeyProviders)[number];
+
+export function needsManagedKey(translator: string): translator is ManagedKeyProvider {
+  return (managedKeyProviders as readonly string[]).includes(translator);
+}
+
+/**
+ * Cloud engines that would need a key but have no keychain support: their
+ * module-level keys are hardcoded empty (manga_translator/translators/keys.py)
+ * and the desktop build never reads process environment variables, so a job
+ * with these engines can never authenticate. Surfaced as an explicit block
+ * instead of a late 401 from the provider.
+ */
+export const unsupportedCredentialTranslators: TranslatorKey[] = ["openai", "groq"];
+
+export function unsupportedCredentialReason(translator: string): string | null {
+  return unsupportedCredentialTranslators.includes(translator as TranslatorKey)
+    ? "桌面版暂不支持为该引擎托管 API Key，请改用 DeepSeek / Gemini / 自定义 OpenAI 兼容接口"
+    : null;
+}
 
 export const cloudTranslators: TranslatorKey[] = [
   "deepseek",
@@ -167,6 +196,7 @@ export const DEFAULT_RECOMMENDED_SETTINGS: Partial<TranslationSettings> = {
   temperature: 0.3,
   systemPrompt: "",
   vramProfile: "auto",
-  batchSize: 1,
+  maxConcurrency: DEFAULT_CONCURRENCY,
+  batchSize: DEFAULT_BATCH_SIZE,
   inpaintingPrecision: "fp16",
 };

@@ -17,9 +17,9 @@ async function sha256(blob: Blob): Promise<string> {
  */
 export async function migrateIndexedDbV4(backend: ReadyBackend): Promise<void> {
   if (await migrationStatus(backend)) return;
-  const projects = await loadAllProjectsDB();
-  const volumeGroups = await Promise.all(projects.map((project) => loadVolumesByProjectDB(project.id)));
-  const pageGroups = await Promise.all(projects.map((project) => loadProjectPagesDB(project.id)));
+  const projects = await loadAllProjectsDB({ source: "indexeddb" });
+  const volumeGroups = await Promise.all(projects.map((project) => loadVolumesByProjectDB(project.id, { source: "indexeddb" })));
+  const pageGroups = await Promise.all(projects.map((project) => loadProjectPagesDB(project.id, undefined, { source: "indexeddb" })));
   const volumes = volumeGroups.flat();
   const pages = pageGroups.flat();
   const checksums: Array<{ id: string; originalSha256: string; resultSha256: string | null }> = [];

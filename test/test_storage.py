@@ -63,6 +63,15 @@ class StorageTests(unittest.TestCase):
         self.storage.complete_migration("indexeddb-v4", {"pageCount": 0})
         self.assertEqual(first["payload"], self.storage.get_migration("indexeddb-v4")["payload"])
 
+    def test_lab_workspace_is_hidden_from_project_list(self) -> None:
+        page = self.storage.save_page({"id": "lab-page", "name": "page.png"}, b"original")
+        self.assertEqual(page["projectId"], "__lab__")
+        self.assertEqual(self.storage.list_projects(), [])
+        clones = self.storage.clone_pages_to_lab(["lab-page"])
+        self.assertEqual(len(clones), 1)
+        self.assertNotEqual(clones[0]["id"], "lab-page")
+        self.assertIsNone(clones[0]["resultPath"])
+
 
 if __name__ == "__main__":
     unittest.main()

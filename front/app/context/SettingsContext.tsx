@@ -1,40 +1,63 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from "react";
-import type { TranslatorKey, TranslationSettings, PipelineMode, DictionaryEntry, VramProfile, InpaintPrecision } from "@/types";
+import type {
+  TranslatorKey,
+  TranslationSettings,
+  PipelineMode,
+  DictionaryEntry,
+  VramProfile,
+  InpaintPrecision,
+  CredentialBinding,
+  CredentialHandle,
+  KeyProfileId,
+} from "@/types";
+import { asKeyProfileId } from "@/types";
 import { loadSettings, saveSettings } from "@/utils/localStorage";
-import { activateKeyProfile } from "@/utils/backend";
+import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
+import { activateKeyProfile, listKeyProfiles, type KeyProfile } from "@/utils/backend";
+import { activeBindingFor, credentialFor, providerSearchOrder } from "@/utils/credentials";
+import { getTranslatorLabel, needsManagedKey, unsupportedCredentialReason } from "@/config";
 import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
-
-const MANAGED_KEY_TRANSLATORS = new Set<TranslatorKey>([
-  "deepseek",
-  "gemini",
-  "custom_openai",
-]);
 
 export interface TranslationReadiness {
   canStart: boolean;
   blockedReason: string | null;
 }
 
+export interface ReadinessOptions {
+  /** The tuning lab may rely on the engine's own default model; the workspace may not. */
+  requireModel?: boolean;
+}
+
+/**
+ * `credential` must already belong to `translator` (see utils/credentials.ts):
+ * a handle minted for another provider is rejected by the engine, so it never
+ * counts as configured here.
+ */
 export function getTranslationReadiness(
   pipelineMode: PipelineMode,
   translator: TranslatorKey,
-  apiKey: string,
-  model = ""
+  credential: CredentialHandle | null,
+  model = "",
+  options: ReadinessOptions = {}
 ): TranslationReadiness {
   // Non-translation pipeline tasks do not require translation API keys
   if (pipelineMode !== "translate") {
     return { canStart: true, blockedReason: null };
   }
-  if (!MANAGED_KEY_TRANSLATORS.has(translator)) {
+  const unsupported = unsupportedCredentialReason(translator);
+  if (unsupported) {
+    return { canStart: false, blockedReason: unsupported };
+  }
+  if (!needsManagedKey(translator)) {
     return { canStart: true, blockedReason: null };
   }
-  if (!apiKey.trim()) {
+  if (!credential) {
     return {
       canStart: false,
-      blockedReason: "请先在右侧参数中选择一个 API Key",
+      blockedReason: `请先在右侧参数中为「${getTranslatorLabel(translator)}」选择一个 API Key`,
     };
   }
-  if (!model.trim()) {
+  if ((options.requireModel ?? true) && !model.trim()) {
     return {
       canStart: false,
       blockedReason: "请先从云端获取并选择一个可用模型",
@@ -77,10 +100,14 @@ export interface SettingsContextType {
   setTranslator: (val: TranslatorKey) => void;
   targetLanguage: string;
   setTargetLanguage: (val: string) => void;
-  llmApiKey: string;
-  setLlmApiKey: (val: string) => void;
-  activeKeyProfileId: string | null;
-  setActiveKeyProfileId: (val: string | null) => void;
+  /** The raw binding (may belong to a provider other than the current translator). */
+  activeCredential: CredentialBinding | null;
+  /** The binding only when it belongs to the current translator, ready for display. */
+  activeBinding: CredentialBinding | null;
+  /** Handle to send with a job for `provider`; null when the bound key is for another provider. */
+  credentialFor: (provider: string) => CredentialHandle | null;
+  /** Profile id bound to the current translator, or null. Persisted; never a credential handle. */
+  activeKeyProfileId: KeyProfileId | null;
   llmModel: string;
   setLlmModel: React.Dispatch<React.SetStateAction<string>>;
 
@@ -153,9 +180,15 @@ export interface SettingsContextType {
   setBatchSize: (val: number) => void;
   inpaintingPrecision: InpaintPrecision;
   setInpaintingPrecision: (val: InpaintPrecision) => void;
-  onUseKey: (secret: string, profileId: string | null) => void;
-  buildTranslationConfig: () => string;
+  onUseKey: (binding: CredentialBinding | null) => void;
+  buildTranslationConfig: (overrides?: TranslationConfigOverrides) => string;
   translationReadiness: TranslationReadiness;
+}
+
+/** Per-run engine overrides, used by the tuning lab so a trial never rewrites global settings. */
+export interface TranslationConfigOverrides {
+  translator?: TranslatorKey;
+  llmModel?: string;
 }
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
@@ -183,8 +216,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Translation
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
   const [targetLanguage, setTargetLanguage] = useState(initialSettings.targetLanguage || "CHS");
-  const [llmApiKey, setLlmApiKey] = useState("");
-  const [activeKeyProfileId, setActiveKeyProfileId] = useState<string | null>(initialSettings.activeKeyProfileId || null);
+  const [activeCredential, setActiveCredential] = useState<CredentialBinding | null>(null);
   const [llmModel, setLlmModel] = useState(initialSettings.llmModel || "");
 
   // Typography
@@ -223,11 +255,33 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [systemPrompt, setSystemPrompt] = useState<string>(initialSettings.systemPrompt || "");
 
   // Performance & VRAM Protection
-  const [maxConcurrency, setMaxConcurrency] = useState<number>(initialSettings.maxConcurrency ?? 1);
+  const [maxConcurrency, setMaxConcurrency] = useState<number>(initialSettings.maxConcurrency ?? DEFAULT_CONCURRENCY);
   const [vramProfile, setVramProfile] = useState<VramProfile>(initialSettings.vramProfile || "auto");
-  const [batchSize, setBatchSize] = useState<number>(initialSettings.batchSize ?? 5);
+  const [batchSize, setBatchSize] = useState<number>(initialSettings.batchSize ?? DEFAULT_BATCH_SIZE);
   const [inpaintingPrecision, setInpaintingPrecision] = useState<InpaintPrecision>(initialSettings.inpaintingPrecision || "bf16");
   const lastTranslatorRef = useRef(translator);
+
+  // Durable key preference, kept apart from the live binding below: a re-mount
+  // that fails (engine still starting) must never erase the user's choice the
+  // way a derived value would when it is persisted.
+  const [selectedProfileId, setSelectedProfileId] = useState<KeyProfileId | null>(() => {
+    const stored = initialSettings.activeKeyProfileId;
+    return stored ? asKeyProfileId(stored) : null;
+  });
+  const mountedProfileRef = useRef<KeyProfileId | null>(null);
+
+  // Derived credential views. A binding only counts when its provider matches
+  // the current translator, so a leftover key from another engine can never be
+  // handed to a job or shown as "已挂载".
+  const activeBinding = useMemo(
+    () => activeBindingFor(activeCredential, translator),
+    [activeCredential, translator]
+  );
+  const activeKeyProfileId: KeyProfileId | null = activeBinding?.profileId ?? null;
+  const credentialForProvider = useCallback(
+    (provider: string) => credentialFor(activeCredential, provider),
+    [activeCredential]
+  );
 
   // Persist settings
   useEffect(() => {
@@ -240,7 +294,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       translator,
       targetLanguage,
       llmModel,
-      activeKeyProfileId,
+      activeKeyProfileId: selectedProfileId,
       inpaintingSize,
       customUnclipRatio,
       customBoxThreshold,
@@ -322,41 +376,90 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   ]);
 
   // Handle API Key Profile Hydration
+  //
+  // The persisted value is a keychain profile id, so the engine handle has to be
+  // re-minted on every cold start. The host also owns the provider of a profile,
+  // so it is asked rather than inferred. Mounting needs the engine process, which
+  // may still be starting, so a few short retries are attempted; a failure keeps
+  // the stored selection intact and just leaves nothing mounted.
   useEffect(() => {
-    if (activeKeyProfileId) {
-      let active = true;
-      void activateKeyProfile(activeKeyProfileId)
-        .then((handle) => {
-          if (active) setLlmApiKey(handle);
-        })
-        .catch(() => {
-          if (!active) return;
-          setLlmApiKey("");
-          setActiveKeyProfileId(null);
-        });
-      return () => {
-        active = false;
-      };
+    if (!selectedProfileId) {
+      setActiveCredential(null);
+      mountedProfileRef.current = null;
+      return;
     }
-    setLlmApiKey("");
-  }, [activeKeyProfileId]);
+    if (mountedProfileRef.current === selectedProfileId) return;
+    mountedProfileRef.current = selectedProfileId;
 
-  // Provider reset on change
+    let cancelled = false;
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    void (async () => {
+      const providersToSearch = providerSearchOrder(translator);
+      let profile: KeyProfile | undefined;
+      for (const provider of providersToSearch) {
+        const list = await listKeyProfiles(provider);
+        profile = list.find((item) => item.id === selectedProfileId);
+        if (profile) break;
+        if (cancelled) return;
+      }
+      if (!profile) {
+        // The saved profile is gone; stop pretending it is selected.
+        if (!cancelled) setActiveCredential(null);
+        return;
+      }
+
+      for (const delay of [0, 400, 900, 1600, 3000]) {
+        if (delay) await sleep(delay);
+        if (cancelled) return;
+        try {
+          const handle = await activateKeyProfile(profile.id);
+          if (cancelled) return;
+          setActiveCredential({
+            profileId: profile.id,
+            provider: profile.provider,
+            label: profile.label,
+            handle,
+          });
+          return;
+        } catch {
+          // The engine is probably still coming up; retry, then give up quietly
+          // and let readiness explain what is missing.
+        }
+      }
+      if (!cancelled) {
+        mountedProfileRef.current = null;
+        setActiveCredential(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProfileId, translator]);
+
+  // Model names are provider-specific, so switching engine always clears the model.
   useEffect(() => {
     if (lastTranslatorRef.current === translator) return;
     lastTranslatorRef.current = translator;
     setLlmModel("");
-    setLlmApiKey("");
-    setActiveKeyProfileId(null);
   }, [translator]);
 
-  const onUseKey = useCallback((credentialHandle: string, profileId: string | null) => {
-    setLlmApiKey(credentialHandle);
-    setActiveKeyProfileId(profileId);
+  const onUseKey = useCallback((binding: CredentialBinding | null) => {
+    mountedProfileRef.current = binding?.profileId ?? null;
+    setSelectedProfileId(binding?.profileId ?? null);
+    setActiveCredential(binding);
   }, []);
 
   // Build JSON configuration payload for manga_translator backend
-  const buildTranslationConfig = useCallback((): string => {
+  const buildTranslationConfig = useCallback((overrides: TranslationConfigOverrides = {}): string => {
+    const effectiveTranslator = overrides.translator ?? translator;
+    const effectiveModel = overrides.llmModel ?? llmModel;
+    const limits = derivePipelineLimits({
+      vramProfile,
+      concurrency: maxConcurrency,
+      batchSize: batchSize === DEFAULT_BATCH_SIZE ? undefined : batchSize,
+    });
     if (pipelineMode === "raw") {
       // RAW Output: Detect & Inpaint only, no translation, no render
       return JSON.stringify({
@@ -384,6 +487,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         },
         mask_dilation_offset: maskDilationOffset,
         filter_text: filterText.trim() ? filterText : undefined,
+        concurrency: limits.concurrency,
+        batch_size: limits.batchSize,
+        vram_profile: vramProfile,
       });
     }
 
@@ -400,6 +506,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           upscale_ratio: upscaleRatio,
           revert_upscaling: false,
         },
+        concurrency: limits.concurrency,
+        batch_size: limits.batchSize,
+        vram_profile: vramProfile,
       });
     }
 
@@ -419,6 +528,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           colorization_size: colorizationSize,
           denoise_sigma: denoiseSigma,
         },
+        concurrency: limits.concurrency,
+        batch_size: limits.batchSize,
+        vram_profile: vramProfile,
       });
     }
 
@@ -447,9 +559,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         font_color: fontColor.trim() ? fontColor.replace(/^#/, "") : undefined,
       },
       translator: {
-        translator: translator,
+        translator: effectiveTranslator,
         target_lang: targetLanguage,
-        model: llmModel || undefined,
+        model: effectiveModel || undefined,
         temperature: temperature,
         system_prompt: systemPrompt.trim() ? systemPrompt : undefined,
         skip_lang: skipLang.trim() ? skipLang : undefined,
@@ -481,9 +593,15 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       };
     }
 
+    configPayload.concurrency = limits.concurrency;
+    configPayload.batch_size = limits.batchSize;
+    configPayload.vram_profile = vramProfile;
+
     return JSON.stringify(configPayload);
   }, [
     pipelineMode,
+    maxConcurrency,
+    batchSize,
     textDetector,
     detectionResolution,
     customBoxThreshold,
@@ -563,6 +681,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (settings.temperature !== undefined) setTemperature(settings.temperature);
     if (settings.systemPrompt !== undefined) setSystemPrompt(settings.systemPrompt);
     if (settings.vramProfile !== undefined) setVramProfile(settings.vramProfile);
+    if (settings.maxConcurrency !== undefined) setMaxConcurrency(settings.maxConcurrency);
     if (settings.batchSize !== undefined) setBatchSize(settings.batchSize);
     if (settings.inpaintingPrecision !== undefined) setInpaintingPrecision(settings.inpaintingPrecision);
   }, []);
@@ -607,6 +726,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       skipLang,
       temperature,
       systemPrompt,
+      maxConcurrency,
       vramProfile,
       batchSize,
       inpaintingPrecision,
@@ -650,6 +770,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       skipLang,
       temperature,
       systemPrompt,
+      maxConcurrency,
       vramProfile,
       batchSize,
       inpaintingPrecision,
@@ -657,8 +778,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const translationReadiness = useMemo(
-    () => getTranslationReadiness(pipelineMode, translator, llmApiKey, llmModel),
-    [pipelineMode, translator, llmApiKey, llmModel]
+    () => getTranslationReadiness(pipelineMode, translator, activeBinding?.handle ?? null, llmModel),
+    [pipelineMode, translator, activeBinding, llmModel]
   );
 
   const value = useMemo<SettingsContextType>(
@@ -689,12 +810,12 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setTranslator,
       targetLanguage,
       setTargetLanguage,
-      llmApiKey,
-      setLlmApiKey,
-      activeKeyProfileId,
-      setActiveKeyProfileId,
       llmModel,
       setLlmModel,
+      activeCredential,
+      activeBinding,
+      credentialFor: credentialForProvider,
+      activeKeyProfileId,
       renderTextDirection,
       setRenderTextDirection,
       fontPath,
@@ -769,9 +890,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       maskDilationOffset,
       translator,
       targetLanguage,
-      llmApiKey,
-      activeKeyProfileId,
       llmModel,
+      activeCredential,
+      activeBinding,
+      credentialForProvider,
+      activeKeyProfileId,
       renderTextDirection,
       fontPath,
       fontSizeOffset,

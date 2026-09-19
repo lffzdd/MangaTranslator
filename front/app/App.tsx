@@ -10,6 +10,7 @@ import { ImportHUD } from "@/components/ImportHUD";
 import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StatusBar } from "@/components/StatusBar";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
+import { PlaygroundView } from "@/components/Playground/PlaygroundView";
 import { SettingsProvider, useSettings } from "@/context/SettingsContext";
 import { useProjectManager } from "@/hooks/useProjectManager";
 import { useTranslationTask } from "@/hooks/useTranslationTask";
@@ -18,13 +19,19 @@ import {
   loadFinishedImages,
   clearFinishedImages,
 } from "@/utils/localStorage";
-import { configureEngineRepository, deleteFinishedImageDB, loadProjectPageOriginalBlobDB } from "@/utils/indexedDb";
+import {
+  configureEngineRepository,
+  deleteFinishedImageDB,
+  loadProjectPageOriginalBlobDB,
+  loadProjectPageResultBlobDB,
+  saveProjectDB,
+} from "@/utils/indexedDb";
 import { migrateIndexedDbV4 } from "@/api/migrateIndexedDb";
-import type { FinishedImage, QueuedFile, ComicProject, LogEntry } from "@/types";
+import { type FinishedImage, type QueuedFile, type ComicProject, type LogEntry, processingStatuses } from "@/types";
 
 const AppContent: React.FC = () => {
   // Navigation & View Mode
-  const [activeTab, setActiveTab] = useState<"workspace" | "archive">("workspace");
+  const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "archive">("workspace");
   const [isInspectorOpen, setIsInspectorOpen] = useState(true);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
@@ -57,11 +64,10 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     if (backend.status !== "ready") return;
-    void migrateIndexedDbV4(backend)
-      .then(() => configureEngineRepository(backend))
-      .catch((error) => {
-        console.error("旧项目迁移到本地引擎失败，IndexedDB 原数据已保留：", error);
-      });
+    configureEngineRepository(backend);
+    void migrateIndexedDbV4(backend).catch((error) => {
+      console.error("旧项目迁移到本地引擎失败，IndexedDB 原数据已保留：", error);
+    });
   }, [backend]);
 
   // Poll background logs for status bar ticker & error notification
@@ -86,7 +92,8 @@ const AppContent: React.FC = () => {
     maxConcurrency,
     translationReadiness,
     vramProfile,
-    llmApiKey,
+    translator,
+    credentialFor,
   } = useSettings();
 
   // Archive History
@@ -113,6 +120,7 @@ const AppContent: React.FC = () => {
     id?: string;
     file: File | Blob | null;
     resultBlob: Blob | null;
+    isLoadingResult: boolean;
     fileName: string;
     index: number;
   } | null>(null);
@@ -122,6 +130,8 @@ const AppContent: React.FC = () => {
     taskState,
     files,
     fileStatuses,
+    isLoadingPages,
+    batchTiming,
     isProcessing,
     isProcessingAllFinished,
     finishedCountInWorkspace,
@@ -140,7 +150,7 @@ const AppContent: React.FC = () => {
     buildTranslationConfig,
     canStartTranslation: translationReadiness.canStart,
     maxConcurrency,
-    credentialHandle: llmApiKey,
+    credentialHandle: credentialFor(translator) ?? undefined,
     vramProfile,
     onProjectUpdated: (updatedProj: ComicProject) => {
       projectManager.setProjects((prev) =>
@@ -155,7 +165,7 @@ const AppContent: React.FC = () => {
   // Project & Volume Manager Hook
   const projectManager = useProjectManager(async (projectId, volumeId) => {
     await loadPages(projectId, volumeId);
-  });
+  }, backend);
 
   const {
     projects,
@@ -183,46 +193,61 @@ const AppContent: React.FC = () => {
   } = projectManager;
 
   // Compare Lightbox Handlers
-  const handleOpenCompare = useCallback(
-    (queuedFile: QueuedFile, resultBlob: Blob | null) => {
-      const idx = files.findIndex((file) => file.id === queuedFile.id);
+  const openCompareForFile = useCallback(
+    (queuedFile: QueuedFile, index: number, suppliedResult: Blob | null = null) => {
+      const status = fileStatuses.get(queuedFile.id);
+      const resultBlob = suppliedResult || status?.result || null;
+      const needsStoredResult = !resultBlob && status?.status === "finished";
       setCompareState({
         id: queuedFile.id,
         file: queuedFile.file,
         resultBlob,
+        isLoadingResult: needsStoredResult,
         fileName: queuedFile.file.name,
-        index: idx >= 0 ? idx : 0,
+        index,
       });
+
+      if (!needsStoredResult) return;
+
+      // Results are kept by the local engine, not eagerly duplicated in the
+      // browser. Retrieve one only when its comparison view is opened.
+      void loadProjectPageResultBlobDB(queuedFile.id)
+        .then((storedResult) => {
+          setCompareState((current) =>
+            current?.id === queuedFile.id
+              ? { ...current, resultBlob: storedResult, isLoadingResult: false }
+              : current
+          );
+        })
+        .catch(() => {
+          setCompareState((current) =>
+            current?.id === queuedFile.id ? { ...current, isLoadingResult: false } : current
+          );
+        });
     },
-    [files]
+    [fileStatuses]
+  );
+
+  const handleOpenCompare = useCallback(
+    (queuedFile: QueuedFile, resultBlob: Blob | null) => {
+      const idx = files.findIndex((file) => file.id === queuedFile.id);
+      openCompareForFile(queuedFile, idx >= 0 ? idx : 0, resultBlob);
+    },
+    [files, openCompareForFile]
   );
 
   const handleComparePrev = () => {
     if (!compareState || compareState.index <= 0) return;
     const nextIdx = compareState.index - 1;
     const nextFile = files[nextIdx];
-    const st = fileStatuses.get(nextFile.id);
-    setCompareState({
-      id: nextFile.id,
-      file: nextFile.file,
-      resultBlob: st?.result || null,
-      fileName: nextFile.file.name,
-      index: nextIdx,
-    });
+    openCompareForFile(nextFile, nextIdx);
   };
 
   const handleCompareNext = () => {
     if (!compareState || compareState.index >= files.length - 1) return;
     const nextIdx = compareState.index + 1;
     const nextFile = files[nextIdx];
-    const st = fileStatuses.get(nextFile.id);
-    setCompareState({
-      id: nextFile.id,
-      file: nextFile.file,
-      resultBlob: st?.result || null,
-      fileName: nextFile.file.name,
-      index: nextIdx,
-    });
+    openCompareForFile(nextFile, nextIdx);
   };
 
   if (isStandalone) {
@@ -309,6 +334,8 @@ const AppContent: React.FC = () => {
                   activeVolumeId={activeVolumeId}
                   files={files}
                   fileStatuses={fileStatuses}
+                  isLoadingPages={isLoadingPages}
+                  batchTiming={batchTiming}
                   taskState={taskState}
                   isProcessing={isProcessing}
                   isProcessingAllFinished={isProcessingAllFinished}
@@ -342,9 +369,20 @@ const AppContent: React.FC = () => {
               )}
             </div>
           )
+        ) : activeTab === "lab" ? (
+          /* 3. Playground & Benchmark Lab */
+          <PlaygroundView
+            backend={backend}
+            projects={projects}
+            activeProjectId={activeProject?.id || null}
+            onApplySettingsToProject={(_projectId) => {
+              setActiveTab("workspace");
+            }}
+          />
         ) : (
-          /* 3. History Gallery Archive */
+          /* 4. History Gallery Archive */
           <ResultGallery
+            backend={backend}
             projects={projects}
             finishedImages={finishedImages}
             onClearGallery={clearGallery}
@@ -360,23 +398,47 @@ const AppContent: React.FC = () => {
       </div>
 
       {/* Compare Lightbox Modal */}
-      {compareState && (
-        <CompareModal
-          originalFile={compareState.file}
-          resultBlob={compareState.resultBlob}
-          fileName={compareState.fileName}
-          onClose={() => setCompareState(null)}
-          onPrev={handleComparePrev}
-          onNext={handleCompareNext}
-          hasPrev={compareState.index > 0}
-          hasNext={compareState.index < files.length - 1}
-          onFallbackLoadOriginal={
-            compareState.id
-              ? () => loadProjectPageOriginalBlobDB(compareState.id!)
-              : undefined
-          }
-        />
-      )}
+      {compareState && (() => {
+        const liveFileStatus = compareState.id ? fileStatuses.get(compareState.id) : undefined;
+        const liveResult = liveFileStatus?.result || compareState.resultBlob || null;
+        const isCurrentTranslating = Boolean(
+          liveFileStatus?.status &&
+            (processingStatuses as readonly string[]).includes(liveFileStatus.status)
+        );
+
+        return (
+          <CompareModal
+            originalFile={compareState.file}
+            resultBlob={liveResult}
+            isLoadingResult={compareState.isLoadingResult}
+            fileName={compareState.fileName}
+            isTranslating={isCurrentTranslating}
+            pageStatus={liveFileStatus?.status}
+            durationMs={liveFileStatus?.durationMs}
+            phaseBreakdown={liveFileStatus?.phaseBreakdown}
+            onClose={() => setCompareState(null)}
+            onPrev={handleComparePrev}
+            onNext={handleCompareNext}
+            hasPrev={compareState.index > 0}
+            hasNext={compareState.index < files.length - 1}
+            onFallbackLoadOriginal={
+              compareState.id
+                ? () => loadProjectPageOriginalBlobDB(compareState.id!)
+                : undefined
+            }
+            onReTranslate={
+              compareState.id && !isProcessing
+                ? () => {
+                    const target = files.find((f) => f.id === compareState.id);
+                    if (target) {
+                      void testSinglePage(target);
+                    }
+                  }
+                : undefined
+            }
+          />
+        );
+      })()}
 
       {/* Global Import Progress HUD */}
       <ImportHUD progress={importProgress} />

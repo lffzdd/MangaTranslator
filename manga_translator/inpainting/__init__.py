@@ -41,5 +41,19 @@ async def dispatch(inpainter_key: Inpainter, image: np.ndarray, mask: np.ndarray
     config = config or InpainterConfig()
     return await inpainter.inpaint(image, mask, config, inpainting_size, verbose)
 
+
+def supports_page_batch(inpainter_key: Inpainter) -> bool:
+    return bool(getattr(INPAINTERS.get(inpainter_key), "supports_page_batch", False))
+
+
+async def dispatch_batch(inpainter_key: Inpainter, requests, device: str = 'cpu'):
+    """Dispatch a genuine model batch or fail loudly for a single-page model."""
+    inpainter = get_inpainter(inpainter_key)
+    if not getattr(inpainter, "supports_page_batch", False):
+        raise NotImplementedError(f"inpainter {inpainter_key} does not support page batching")
+    if isinstance(inpainter, OfflineInpainter):
+        await inpainter.load(device)
+    return await inpainter.inpaint_batch(requests)
+
 async def unload(inpainter_key: Inpainter):
     inpainter_cache.pop(inpainter_key, None)

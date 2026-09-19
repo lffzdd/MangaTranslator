@@ -25,6 +25,11 @@ def det_batch_forward_default(batch: np.ndarray, device: str):
     return db, mask
 
 class DefaultDetector(OfflineDetector):
+    # The desktop engine uses this capability instead of guessing from the
+    # model name.  The implementation below performs one tensor forward for
+    # the complete page batch and only leaves geometry post-processing per
+    # page.
+    supports_page_batch = True
     _MODEL_MAPPING = {
         'model': {
             'url': 'https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/detect-20241225.ckpt',
@@ -101,3 +106,53 @@ class DefaultDetector(OfflineDetector):
         #     cv2.imwrite(f'result/bboxes_unfiltered.png', cv2.cvtColor(img_bbox_raw, cv2.COLOR_RGB2BGR))
 
         return textlines, raw_mask, None
+
+    async def detect_batch(self, requests):
+        """Run a real batched default-detector forward pass.
+
+        Requests are ``(image, detect_size, text_threshold, box_threshold,
+        unclip_ratio)`` tuples.  The scheduler groups equal image-shape and
+        detector-config buckets before calling this method, so a single
+        ``np.stack`` is lossless and no page can receive another page's mask.
+        """
+        if not requests:
+            return []
+        prepared = []
+        metadata = []
+        for image, detect_size, text_threshold, box_threshold, unclip_ratio in requests:
+            resized, ratio, _, pad_w, pad_h = imgproc.resize_aspect_ratio(
+                cv2.bilateralFilter(image, 17, 80, 80), detect_size,
+                cv2.INTER_LINEAR, mag_ratio=1,
+            )
+            prepared.append(resized)
+            metadata.append((ratio, pad_w, pad_h, resized.shape[:2], text_threshold, box_threshold, unclip_ratio))
+        if len({item.shape for item in prepared}) != 1:
+            raise ValueError("default detector batch requires one image-size bucket")
+
+        tensor = einops.rearrange(np.stack(prepared).astype(np.float32) / 127.5 - 1.0, 'n h w c -> n c h w')
+        tensor = torch.from_numpy(tensor).to(self.device)
+        with torch.no_grad():
+            db, masks = self.model(tensor)
+            db = db.sigmoid().cpu().numpy()
+            masks = masks.cpu().numpy()
+
+        results = []
+        for index, (ratio, pad_w, pad_h, (height, width), text_threshold, box_threshold, unclip_ratio) in enumerate(metadata):
+            detector = dbnet_utils.SegDetectorRepresenter(text_threshold, box_threshold, unclip_ratio=unclip_ratio)
+            boxes, scores = detector({'shape': [(height, width)]}, db[index:index + 1])
+            boxes, scores = boxes[0], scores[0]
+            if boxes.size:
+                valid = boxes.reshape(boxes.shape[0], -1).sum(axis=1) > 0
+                polygons = craft_utils.adjustResultCoordinates(boxes[valid].astype(np.float64), 1 / ratio, 1 / ratio, ratio_net=1).astype(np.int64)
+                scores = scores[valid]
+            else:
+                polygons, scores = [], []
+            textlines = [Quadrilateral(points.astype(int), '', score) for points, score in zip(polygons, scores)]
+            textlines = [line for line in textlines if line.area > 16]
+            raw_mask = cv2.resize(masks[index, 0], (masks.shape[3] * 2, masks.shape[2] * 2), interpolation=cv2.INTER_LINEAR)
+            if pad_h:
+                raw_mask = raw_mask[:-pad_h, :]
+            elif pad_w:
+                raw_mask = raw_mask[:, :-pad_w]
+            results.append((textlines, np.clip(raw_mask * 255, 0, 255).astype(np.uint8), None))
+        return results

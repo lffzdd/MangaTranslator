@@ -1,5 +1,14 @@
 import { buildArchive, type ExportPage } from "./comicArchive";
 import type { OutputFormat } from "@/types";
+import type { BackendState } from "./backend";
+
+export interface DirectExportResult {
+  status: "ok" | "cancelled" | "error";
+  targetPath?: string;
+  pageCount?: number;
+  sizeBytes?: number;
+  message?: string;
+}
 
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -10,6 +19,125 @@ export function downloadBlob(blob: Blob, filename: string): void {
   anchor.click();
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type SavePathResult =
+  | { status: "selected"; path: string }
+  | { status: "cancelled" }
+  | { status: "unavailable" };
+
+/**
+ * Ask user for native file save location using Tauri dialog (if available).
+ */
+export async function promptSavePath(defaultFilename: string, format: OutputFormat): Promise<SavePathResult> {
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const ext = format.toLowerCase();
+    const filterMap: Record<OutputFormat, { name: string; extensions: string[] }> = {
+      cbz: { name: "Comic Book ZIP (*.cbz)", extensions: ["cbz"] },
+      zip: { name: "ZIP 压缩包 (*.zip)", extensions: ["zip"] },
+      epub: { name: "EPUB 电子书 (*.epub)", extensions: ["epub"] },
+    };
+    const filter = filterMap[format] || { name: `${format.toUpperCase()} 文件`, extensions: [ext] };
+    const result = await save({
+      defaultPath: defaultFilename,
+      filters: [filter, { name: "所有文件 (*.*)", extensions: ["*"] }],
+    });
+    if (!result) return { status: "cancelled" };
+    return { status: "selected", path: result };
+  } catch (error) {
+    console.warn("Tauri save dialog not available, falling back:", error);
+    return { status: "unavailable" };
+  }
+}
+
+/**
+ * Request OS to open the file manager and select/reveal the exported file.
+ */
+export async function revealFile(backend: BackendState, filePath: string): Promise<void> {
+  if (backend.status !== "ready") return;
+  try {
+    await fetch(`${backend.baseUrl}/v1/system/reveal-file`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(backend.nonce ? { "X-Manga-Translator-Nonce": backend.nonce } : {}),
+      },
+      body: JSON.stringify({ path: filePath }),
+    });
+  } catch (error) {
+    console.warn("Unable to reveal file in system file manager:", error);
+  }
+}
+
+/**
+ * Export project pages directly via the local Python engine without pulling
+ * hundreds of image blobs through browser RAM.
+ */
+export async function exportProjectDirectly(
+  backend: BackendState,
+  projectId: string,
+  volumeId: string | undefined,
+  format: OutputFormat,
+  suggestedTitle: string
+): Promise<DirectExportResult> {
+  const ext = format.toLowerCase();
+  const safeTitle = suggestedTitle.replace(/[\\/:*?"<>|]/g, "_").trim() || "translated_manga";
+  const defaultFilename = safeTitle.endsWith(`.${ext}`) ? safeTitle : `${safeTitle}.${ext}`;
+
+  const saveResult = await promptSavePath(defaultFilename, format);
+  if (saveResult.status === "cancelled") {
+    return { status: "cancelled" };
+  }
+  const targetPath = saveResult.status === "selected" ? saveResult.path : null;
+
+  // 2. If backend is ready, invoke direct backend packaging
+  if (backend.status === "ready") {
+    try {
+      const response = await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/export`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(backend.nonce ? { "X-Manga-Translator-Nonce": backend.nonce } : {}),
+        },
+        body: JSON.stringify({
+          format,
+          volumeId: volumeId || null,
+          targetPath: targetPath || null,
+          scope: "finished_only",
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: `HTTP ${response.status}` }));
+        throw new Error(errorData.detail || `HTTP ${response.status}`);
+      }
+
+      if (targetPath) {
+        const data = await response.json();
+        return {
+          status: "ok",
+          targetPath: data.targetPath || targetPath,
+          pageCount: data.pageCount,
+          sizeBytes: data.sizeBytes,
+        };
+      } else {
+        // Fallback for browser mode without target path: download returned blob
+        const blob = await response.blob();
+        downloadBlob(blob, defaultFilename);
+        return {
+          status: "ok",
+          targetPath: defaultFilename,
+          sizeBytes: blob.size,
+        };
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { status: "error", message: msg };
+    }
+  }
+
+  return { status: "error", message: "本地引擎未连接" };
 }
 
 export async function exportAsCbz(

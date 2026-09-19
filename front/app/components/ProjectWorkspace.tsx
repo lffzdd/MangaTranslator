@@ -10,6 +10,43 @@ import type {
 } from "@/types";
 import { ProjectPageCard } from "./ProjectPageCard";
 import { fetchStatusText } from "@/utils/fetchStatusText";
+import type { BatchTimingInfo } from "@/hooks/useTranslationTask";
+import {
+  computeShiftRangeSelection,
+  invertSelection,
+  resolveTargetFiles,
+} from "@/utils/workspaceSelection";
+
+function formatDuration(ms: number): string {
+  if (ms <= 0) return "00:00";
+  const totalSeconds = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours.toString().padStart(2, "0")}:${minutes
+      .toString()
+      .padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+  }
+  return `${minutes.toString().padStart(2, "0")}:${seconds
+    .toString()
+    .padStart(2, "0")}`;
+}
+
+function formatSeconds(sec: number): string {
+  if (sec <= 0) return "00:00";
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  const seconds = Math.floor(sec % 60);
+  if (hours > 0) {
+    return `${hours.toString().padStart(2, "0")}:${minutes
+      .toString()
+      .padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+  }
+  return `${minutes.toString().padStart(2, "0")}:${seconds
+    .toString()
+    .padStart(2, "0")}`;
+}
 
 export interface ProjectWorkspaceProps {
   project: ComicProject;
@@ -17,6 +54,8 @@ export interface ProjectWorkspaceProps {
   activeVolumeId: string | null;
   files: QueuedFile[];
   fileStatuses: Map<string, FileStatus>;
+  isLoadingPages?: boolean;
+  batchTiming?: BatchTimingInfo | null;
   taskState?: TaskState;
   isProcessing: boolean;
   isProcessingAllFinished: boolean;
@@ -29,7 +68,7 @@ export interface ProjectWorkspaceProps {
   onRenameProject: (newTitle: string) => void;
   onChangeOutputFormat: (format: OutputFormat) => void;
 
-  handleSubmit: () => void;
+  handleSubmit: (files?: QueuedFile[]) => void;
   handlePause?: () => void;
   handleResume?: () => void;
   handleCancel: () => void;
@@ -51,6 +90,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   activeVolumeId,
   files,
   fileStatuses,
+  isLoadingPages = false,
+  batchTiming = null,
   taskState = "idle",
   isProcessing,
   isProcessingAllFinished,
@@ -78,9 +119,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [isRenaming, setIsRenaming] = useState(false);
   const [projectTitleInput, setProjectTitleInput] = useState(project.title);
   const [isErrorDetailsOpen, setIsErrorDetailsOpen] = useState(false);
+  const [showBatchSummary, setShowBatchSummary] = useState(true);
+
+  useEffect(() => {
+    if (taskState === "running") {
+      setShowBatchSummary(true);
+    }
+  }, [taskState]);
 
   const addFileInputRef = useRef<HTMLInputElement>(null);
   const addFolderInputRef = useRef<HTMLInputElement>(null);
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Statistics for currently visible files
   const stats = useMemo(() => {
@@ -124,6 +174,47 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     });
   }, [files, fileStatuses, filter]);
 
+  useEffect(() => {
+    const valid = new Set(files.map((file) => file.id));
+    setSelectedIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [files]);
+
+  const handleToggleSelect = (fileId: string, event: React.MouseEvent) => {
+    setSelectedIds((prev) => {
+      if (event.shiftKey) {
+        return computeShiftRangeSelection(
+          filteredFiles.map((file) => file.id),
+          lastSelectedIdRef.current,
+          fileId,
+          prev,
+        );
+      }
+      const next = new Set(prev);
+      if (next.has(fileId)) next.delete(fileId);
+      else next.add(fileId);
+      return next;
+    });
+    lastSelectedIdRef.current = fileId;
+  };
+
+  const handleSelectAllVisible = () => {
+    setSelectedIds(new Set(filteredFiles.map((file) => file.id)));
+  };
+
+  const handleInvertVisible = () => {
+    setSelectedIds(invertSelection(filteredFiles.map((file) => file.id), selectedIds));
+  };
+
+  const handleClearSelection = () => {
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
+  };
+
+  const translationTargets = resolveTargetFiles(files, selectedIds, fileStatuses);
+
   // Extract all failed files with their indices and errors for batch error recovery
   const failedItems = useMemo(() => {
     return files
@@ -131,10 +222,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       .filter((item) => item.status?.status === "error");
   }, [files, fileStatuses]);
 
-  const activeProcessingItem = useMemo(() => {
+  const activeProcessingItems = useMemo(() => {
     const activeStatuses = new Set([
       "upload",
-      "pending",
       "detection",
       "running_pre_translation_hooks",
       "model_download",
@@ -148,16 +238,25 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     ]);
     return files
       .map((file, index) => ({ file, index, status: fileStatuses.get(file.id) }))
-      .find((item) => item.status?.status && activeStatuses.has(item.status.status)) || null;
+      .filter((item) => item.status?.status && activeStatuses.has(item.status.status))
+      // Parallel jobs finish out of input order. Show the page that actually
+      // reported progress most recently, not the first unfinished page.
+      .sort((left, right) => (right.status?.updatedAt ?? 0) - (left.status?.updatedAt ?? 0));
   }, [files, fileStatuses]);
+
+  const activeProcessingItem = activeProcessingItems[0] || null;
+  const activeProcessingCount = activeProcessingItems.length;
 
   const processingProgress = useMemo(() => {
     if (!isProcessing || files.length === 0) return 0;
-    const completedUnits = stats.finished + (activeProcessingItem ? 0.35 : 0);
-    return Math.min(100, Math.max(2, Math.round((completedUnits / files.length) * 100)));
-  }, [activeProcessingItem, files.length, isProcessing, stats.finished]);
+    // Overall progress is completion-based. A made-up partial-page fraction is
+    // especially misleading while multiple pages are in flight.
+    return Math.min(100, Math.round((stats.finished / files.length) * 100));
+  }, [files.length, isProcessing, stats.finished]);
 
-  const isPreparingModels = activeProcessingItem?.status?.status === "running_pre_translation_hooks" || activeProcessingItem?.status?.status === "model_download";
+  const isPreparingModels = activeProcessingItems.some((item) =>
+    item.status?.status === "running_pre_translation_hooks" || item.status?.status === "model_download"
+  );
 
   const activeVolume = useMemo(() => {
     if (!activeVolumeId) return null;
@@ -435,6 +534,37 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               <span>异常 ({stats.error})</span>
             </button>
           )}
+
+          {files.length > 0 && (
+            <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-200">
+              <span className="text-[11px] font-medium text-slate-500">
+                {selectedIds.size > 0 ? `已选 ${selectedIds.size}` : "多选"}
+              </span>
+              <button
+                type="button"
+                onClick={handleSelectAllVisible}
+                className="px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded"
+              >
+                全选
+              </button>
+              <button
+                type="button"
+                onClick={handleInvertVisible}
+                className="px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded"
+              >
+                反选
+              </button>
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  className="px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded"
+                >
+                  清除
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right: Actions */}
@@ -470,16 +600,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               <button
                 type="button"
                 disabled={!canStartTranslation}
-                onClick={handleSubmit}
+                onClick={() => handleSubmit(translationTargets)}
                 title={startBlockedReason || undefined}
                 className="flex items-center gap-1.5 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-400 disabled:text-white text-white text-sm font-semibold rounded-lg shadow-xs transition"
               >
                 <Icon icon="carbon:play-filled-alt" className="w-4 h-4" />
                 <span>
                   {canStartTranslation
-                    ? stats.finished > 0
-                      ? `继续翻译未完成页 (${files.length - stats.finished} 页)`
-                      : `开始批量翻译 (${files.length} 页)`
+                    ? selectedIds.size > 0
+                      ? `翻译已选 (${translationTargets.length} 页)`
+                      : stats.finished > 0
+                      ? `继续翻译未完成页 (${translationTargets.length} 页)`
+                      : `开始批量翻译 (${translationTargets.length} 页)`
                     : "请先选择 API Key"}
                 </span>
               </button>
@@ -500,7 +632,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </div>
               <button
                 type="button"
-                onClick={handleResume || handleSubmit}
+                onClick={handleResume || (() => handleSubmit())}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-lg shadow-xs transition"
               >
                 <Icon icon="carbon:play-filled-alt" className="w-3.5 h-3.5" />
@@ -524,6 +656,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 <span>
                   正在处理 ({stats.finished}/{files.length})
                 </span>
+                {batchTiming && batchTiming.elapsedMs > 0 && (
+                  <span className="font-mono text-xs text-indigo-900 bg-white/80 px-1.5 py-0.5 rounded border border-indigo-200/60 ml-0.5">
+                    ⏱ {formatDuration(batchTiming.elapsedMs)}
+                  </span>
+                )}
               </div>
               {handlePause && (
                 <button
@@ -571,7 +708,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   <span>{isCanceling ? "正在安全中止任务" : "正在处理"}</span>
                   {!isCanceling && activeProcessingItem && (
                     <span className="font-semibold text-indigo-700">
-                      第 {activeProcessingItem.index + 1} / {files.length} 页
+                      最近进展：第 {activeProcessingItem.index + 1} 页
                     </span>
                   )}
                   {!isCanceling && !activeProcessingItem && (
@@ -601,9 +738,36 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-3 font-semibold text-indigo-800">
-              <span>已完成 {stats.finished} / {files.length}</span>
-              {stats.pending > 0 && <span className="text-indigo-600">排队 {stats.pending}</span>}
+            {/* Timing & Speed Metrics Dashboard */}
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+              {batchTiming && (
+                <div className="flex items-center gap-2 bg-white/90 border border-indigo-200/80 rounded-lg px-2.5 py-1 text-indigo-900 shadow-2xs">
+                  <span className="flex items-center gap-1 font-semibold" title="从任务开始至今的实际墙钟耗时">
+                    <Icon icon="carbon:time" className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>{formatDuration(batchTiming.elapsedMs)}</span>
+                  </span>
+                  <span className="text-indigo-300">|</span>
+                  <span className="flex items-center gap-1" title="按最近 30 秒完成吞吐计算，不包含模型预热期">
+                    <Icon icon="carbon:flash" className="w-3.5 h-3.5 text-amber-600" />
+                    <span>{batchTiming.speedSec !== null ? `${batchTiming.speedSec.toFixed(1)}s/页` : "计算中..."}</span>
+                  </span>
+                  <span className="text-indigo-300">|</span>
+                  <span className="flex items-center gap-1 text-slate-700" title="按最近 30 秒完成吞吐估算；前两页完成前不会猜测">
+                    <Icon icon="carbon:hourglass" className="w-3.5 h-3.5 text-slate-500" />
+                    <span>
+                      {batchTiming.remainingSec !== null
+                        ? `~${formatSeconds(batchTiming.remainingSec)}`
+                        : "预估中..."}
+                    </span>
+                  </span>
+                </div>
+              )}
+
+              <div className="flex shrink-0 items-center gap-2 font-semibold text-indigo-800 ml-1">
+                <span>已完成 {stats.finished} / {files.length}</span>
+                {activeProcessingCount > 0 && <span className="text-indigo-600">在途 {activeProcessingCount}</span>}
+                {stats.pending > 0 && <span className="text-indigo-600">排队 {stats.pending}</span>}
+              </div>
             </div>
           </div>
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-indigo-100" aria-label={`总体进度 ${processingProgress}%`}>
@@ -617,6 +781,44 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
       {/* 4. Main Canvas Stage (Gallery Grid with Virtualization) */}
       <div ref={containerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto p-4">
+        {/* Batch Completed Summary Banner */}
+        {taskState === "finished" && batchTiming && batchTiming.finishedCount > 0 && showBatchSummary && (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50/95 p-3.5 shadow-2xs transition-all flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center text-emerald-700 shrink-0">
+                <Icon icon="carbon:checkmark-filled" className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-emerald-950">
+                  批处理翻译已完成！
+                </h4>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-800 font-mono mt-0.5">
+                  <span>共完成 {batchTiming.finishedCount} 页</span>
+                  <span>·</span>
+                  <span>总用时 {formatDuration(batchTiming.elapsedMs)}</span>
+                  {batchTiming.speedSec !== null && (
+                    <>
+                      <span>·</span>
+                      <span>平均速度 {batchTiming.speedSec.toFixed(1)}s/页</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBatchSummary(false)}
+              className="p-1 hover:bg-emerald-200/60 rounded-lg text-emerald-800 transition"
+              title="关闭提示"
+            >
+              <Icon icon="carbon:close" className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Interruption Recovery Banner */}
         {taskState === "interrupted" && stats.finished < files.length && (
           <div
@@ -645,7 +847,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
               <button
                 type="button"
-                onClick={handleRecoverInterrupted || handleResume || handleSubmit}
+                onClick={handleRecoverInterrupted || handleResume || (() => handleSubmit())}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-bold shadow-xs transition shrink-0"
               >
                 <Icon icon="carbon:play-filled-alt" className="w-4 h-4" />
@@ -792,6 +994,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   index={idx}
                   status={status}
                   isProcessing={isProcessing}
+                  isSelected={selectedIds.has(file.id)}
+                  onToggleSelect={handleToggleSelect}
                   onOpenCompare={handleOpenCompare}
                   onRemoveFile={handleRemoveFile}
                   onTestSinglePage={handleTestSinglePage}

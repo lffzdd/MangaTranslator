@@ -9,7 +9,7 @@ const blobToUrl = new Map<Blob | File, string>();
 const urlToBlob = new Map<string, Blob | File>();
 
 export function getBlobUrl(blob: Blob | File | null | undefined): string | null {
-  if (!blob || !(blob instanceof Blob)) return null;
+  if (!blob || !(blob instanceof Blob) || blob.size === 0) return null;
 
   const existing = blobToUrl.get(blob);
   if (existing) {

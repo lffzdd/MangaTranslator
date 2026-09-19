@@ -1,13 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import type { BackendState, LocalModelComponent, LocalModelStatus } from "@/utils/backend";
+import type { CredentialHandle, KeyProfileId } from "@/types";
 import { fetchLocalModelStatus, downloadLocalModel } from "@/utils/backend";
 import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 
 interface UseModelManagerOptions {
   backend?: BackendState | null;
   translator: string;
-  llmApiKey: string;
-  activeKeyProfileId: string | null;
+  /** Handle bound to `translator`, or null when the bound key belongs to another provider. */
+  credentialHandle: CredentialHandle | null;
+  activeKeyProfileId: KeyProfileId | null;
   setLlmModel: React.Dispatch<React.SetStateAction<string>>;
   textDetector: string;
   ocrModel: string;
@@ -19,7 +21,7 @@ interface UseModelManagerOptions {
 export function useModelManager({
   backend = null,
   translator,
-  llmApiKey,
+  credentialHandle,
   activeKeyProfileId,
   setLlmModel,
   textDetector,
@@ -45,7 +47,7 @@ export function useModelManager({
   const localModelRequestId = useRef(0);
 
   const refreshModels = useCallback(async (announce = true) => {
-    if (!llmApiKey.trim()) {
+    if (!credentialHandle) {
       if (announce) setModelNotice({ type: "error", text: "请先配置并选择有效 API Key" });
       return;
     }
@@ -73,7 +75,7 @@ export function useModelManager({
     } finally {
       if (requestId === modelRequestId.current) setIsRefreshingModels(false);
     }
-  }, [activeKeyProfileId, llmApiKey, setLlmModel, translator]);
+  }, [activeKeyProfileId, credentialHandle, setLlmModel, translator]);
 
   useEffect(() => {
     modelRequestId.current += 1;

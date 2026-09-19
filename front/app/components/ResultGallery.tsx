@@ -1,14 +1,28 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { Icon } from "@iconify/react";
 import type { ComicProject, FinishedImage, OutputFormat } from "@/types";
-import { exportPages } from "@/utils/exportUtils";
+import { exportPages, exportProjectDirectly, revealFile } from "@/utils/exportUtils";
+import type { BackendState } from "@/utils/backend";
+import { loadProjectPageResultBlobDB } from "@/utils/indexedDb";
 import type { ArchivedBook, ArchivedVolume, ArchivedPage } from "./ResultGallery/types";
 import { buildArchivedBooks } from "./ResultGallery/types";
 import { BookCard } from "./ResultGallery/BookCard";
 import { BookDetailModal } from "./ResultGallery/BookDetailModal";
 import { GalleryReaderModal } from "./ResultGallery/GalleryReaderModal";
 
+async function blobsForExport(pages: ArchivedPage[]): Promise<Array<{ name: string; blob: Blob; pageIndex: number }>> {
+  const items = await Promise.all(pages.map(async (page, index) => {
+    const blob = page.resultBlob && page.resultBlob.size > 0
+      ? page.resultBlob
+      : await loadProjectPageResultBlobDB(page.id);
+    if (!blob || blob.size === 0) return null;
+    return { name: page.name, blob, pageIndex: page.pageIndex ?? index };
+  }));
+  return items.filter((item): item is { name: string; blob: Blob; pageIndex: number } => item !== null);
+}
+
 export interface ResultGalleryProps {
+  backend?: BackendState | null;
   projects?: ComicProject[];
   finishedImages: FinishedImage[];
   onClearGallery: () => void;
@@ -17,6 +31,7 @@ export interface ResultGalleryProps {
 }
 
 export const ResultGallery: React.FC<ResultGalleryProps> = ({
+  backend,
   projects = [],
   finishedImages = [],
   onClearGallery,
@@ -62,14 +77,32 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
   }, [books, search, filterMode]);
 
   const handleExportBook = async (book: ArchivedBook, format: OutputFormat) => {
+    if (backend && backend.status === "ready" && book.id && !book.id.startsWith("transient-")) {
+      const res = await exportProjectDirectly(backend, book.id, undefined, format, book.title);
+      if (res.status === "ok" && res.targetPath) {
+        void revealFile(backend, res.targetPath);
+      }
+      return;
+    }
     const pages = book.volumes.flatMap((v) => v.pages);
     if (!pages.length) return;
-    await exportPages(format, pages.map((p, i) => ({ name: p.name, blob: p.resultBlob, pageIndex: p.pageIndex ?? i })), book.title);
+    const items = await blobsForExport(pages);
+    if (!items.length) return;
+    await exportPages(format, items, book.title);
   };
 
   const handleExportVolume = async (volume: ArchivedVolume, format: OutputFormat) => {
+    if (backend && backend.status === "ready" && selectedBook?.id && !selectedBook.id.startsWith("transient-")) {
+      const res = await exportProjectDirectly(backend, selectedBook.id, volume.id, format, volume.name);
+      if (res.status === "ok" && res.targetPath) {
+        void revealFile(backend, res.targetPath);
+      }
+      return;
+    }
     if (!volume.pages.length) return;
-    await exportPages(format, volume.pages.map((p, i) => ({ name: p.name, blob: p.resultBlob, pageIndex: p.pageIndex ?? i })), volume.name);
+    const items = await blobsForExport(volume.pages);
+    if (!items.length) return;
+    await exportPages(format, items, volume.name);
   };
 
   return (

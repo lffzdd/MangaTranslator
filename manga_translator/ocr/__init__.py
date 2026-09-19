@@ -37,5 +37,19 @@ async def dispatch(ocr_key: Ocr, image: np.ndarray, regions: List[Quadrilateral]
     config = config or OcrConfig()
     return await ocr.recognize(image, regions, config, verbose)
 
+
+def supports_page_batch(ocr_key: Ocr) -> bool:
+    return bool(getattr(OCRS.get(ocr_key), "supports_page_batch", False))
+
+
+async def dispatch_batch(ocr_key: Ocr, requests, device: str = 'cpu'):
+    """Run a real cross-page OCR tensor batch, never a gather fallback."""
+    ocr = get_ocr(ocr_key)
+    if not getattr(ocr, "supports_page_batch", False):
+        raise NotImplementedError(f"OCR {ocr_key} does not support page batching")
+    if isinstance(ocr, OfflineOCR):
+        await ocr.load(device)
+    return await ocr.recognize_batch(requests)
+
 async def unload(ocr_key: Ocr):
     ocr_cache.pop(ocr_key, None)

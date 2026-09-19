@@ -86,6 +86,23 @@
         "title": "Body_update_page_v1_pages__page_id__patch",
         "type": "object"
       },
+      "ClonePagesPayload": {
+        "properties": {
+          "pageIds": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Pageids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pageIds"
+        ],
+        "title": "ClonePagesPayload",
+        "type": "object"
+      },
       "CredentialPayload": {
         "properties": {
           "provider": {
@@ -312,6 +329,53 @@
         "title": "MigrationCompletion",
         "type": "object"
       },
+      "ProjectExportPayload": {
+        "properties": {
+          "format": {
+            "default": "cbz",
+            "enum": [
+              "cbz",
+              "zip",
+              "epub"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "scope": {
+            "default": "finished_only",
+            "enum": [
+              "finished_only",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "targetPath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetpath"
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
+          }
+        },
+        "title": "ProjectExportPayload",
+        "type": "object"
+      },
       "ProjectPayload": {
         "properties": {
           "coverThumbnailUrl": {
@@ -397,6 +461,19 @@
           "title"
         ],
         "title": "ProjectPayload",
+        "type": "object"
+      },
+      "RevealFilePayload": {
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "RevealFilePayload",
         "type": "object"
       },
       "ValidationError": {
@@ -531,6 +608,43 @@
           }
         },
         "summary": "Health"
+      }
+    },
+    "/v1/benchmark/diagnose": {
+      "post": {
+        "operationId": "benchmark_diagnose_v1_benchmark_diagnose_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Benchmark Diagnose"
       }
     },
     "/v1/fonts": {
@@ -913,6 +1027,47 @@
         "summary": "Retry Job"
       }
     },
+    "/v1/lab/clone-pages": {
+      "post": {
+        "operationId": "clone_lab_pages_v1_lab_clone_pages_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ClonePagesPayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clone Lab Pages"
+      }
+    },
     "/v1/logs": {
       "delete": {
         "operationId": "clear_logs_v1_logs_delete",
@@ -1269,6 +1424,56 @@
         "summary": "Update Page"
       }
     },
+    "/v1/pages/{page_id}/thumbnail/{variant}": {
+      "get": {
+        "operationId": "page_thumbnail_v1_pages__page_id__thumbnail__variant__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "title": "Page Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "variant",
+            "required": true,
+            "schema": {
+              "enum": [
+                "original",
+                "result"
+              ],
+              "title": "Variant",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Page Thumbnail"
+      }
+    },
     "/v1/pages/{page_id}/{variant}": {
       "get": {
         "operationId": "page_file_v1_pages__page_id___variant__get",
@@ -1491,6 +1696,58 @@
         "summary": "Update Project"
       }
     },
+    "/v1/projects/{project_id}/export": {
+      "post": {
+        "operationId": "export_project_v1_projects__project_id__export_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ProjectExportPayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Project"
+      }
+    },
     "/v1/projects/{project_id}/pages": {
       "get": {
         "operationId": "list_pages_v1_projects__project_id__pages_get",
@@ -1629,6 +1886,63 @@
           }
         },
         "summary": "Create Volume"
+      }
+    },
+    "/v1/system/info": {
+      "get": {
+        "operationId": "system_info_v1_system_info_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "System Info"
+      }
+    },
+    "/v1/system/reveal-file": {
+      "post": {
+        "operationId": "reveal_file_v1_system_reveal_file_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/RevealFilePayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reveal File"
       }
     },
     "/v1/volumes/{volume_id}": {

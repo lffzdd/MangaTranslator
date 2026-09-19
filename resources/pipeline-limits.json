@@ -1,0 +1,19 @@
+{
+  "minValue": 1,
+  "maxConcurrency": 16,
+  "defaultConcurrency": 4,
+  "recommendedConcurrency": 8,
+  "defaultBatchSize": 4,
+  "autoBatchCap": 4,
+  "maxBatchSize": 16,
+  "advancedBatchSliderMax": 10,
+  "inFlightFactor": 2,
+  "maxInFlight": 16,
+  "maxWorkerConcurrency": 8,
+  "stageQueueSize": 32,
+  "stageBatchCeiling": 16,
+  "gpuStageWorkers": 1,
+  "cpuStageWorkers": 4,
+  "translationStageWorkers": 16,
+  "batchWaitMs": 12
+}

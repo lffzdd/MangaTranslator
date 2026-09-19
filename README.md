@@ -34,8 +34,7 @@ End-user release packages will carry a managed Python runtime and do not require
 these tools.
 
 ```bash
-uv venv --python 3.11
-uv pip install -r requirements-uv.txt
+uv sync --locked
 npm --prefix front install
 npm run tauri:dev
 ```
@@ -46,21 +45,21 @@ Useful checks:
 npm --prefix front run typecheck
 npm --prefix front test
 npm --prefix front run build
-uv run python -m unittest discover -s test -v
+uv run --locked python -m unittest discover -s test -v
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
 When the Python API contract changes, regenerate its checked-in frontend types:
 
 ```bash
-uv run python scripts/export_openapi.py
+uv run --locked python scripts/export_openapi.py
 npm --prefix front run api:types
 ```
 
 Build a target-specific bundled runtime before producing an installer:
 
 ```bash
-uv run python scripts/build_python_runtime.py macos-arm64
+uv run --locked python scripts/build_python_runtime.py macos-arm64
 npm run tauri:build
 ```
 

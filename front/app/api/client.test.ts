@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createTranslationJob, streamJobEvents, type ReadyBackend } from "./client";
+import type { CredentialHandle } from "@/types";
+import { createTranslationJob, fetchPageBlob, fetchPageThumbnail, listProjectPages, streamJobEvents, type ReadyBackend } from "./client";
 
 const backend: ReadyBackend = { status: "ready", baseUrl: "http://engine", nonce: "nonce" };
+// Tests fabricate the engine handle; the host mints the real ones.
+const handle = "opaque" as CredentialHandle;
 
 function sse(event: Record<string, unknown>): Response {
   return new Response(`id: ${event.seq}\nevent: job\ndata: ${JSON.stringify(event)}\n\n`, {
@@ -17,10 +20,49 @@ describe("versioned engine client", () => {
   it("never adds an API key to a job payload", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "j", state: "queued", pages: [] }), { status: 202 }));
     vi.stubGlobal("fetch", fetchMock);
-    await createTranslationJob(backend, { projectId: "p", pageIds: ["pg"], config: {}, credentialHandle: "opaque" });
+    await createTranslationJob(backend, { projectId: "p", pageIds: ["pg"], config: {}, credentialHandle: handle });
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.credentialHandle).toBe("opaque");
     expect(JSON.stringify(body)).not.toContain("api_key");
+  });
+
+  it("bypasses the browser cache when retrieving a replaced result image", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("new result", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchPageBlob(backend, "pg", "result");
+
+    expect(fetchMock.mock.calls[0][1].cache).toBe("no-store");
+  });
+
+  it("requests page thumbnails from the dedicated preview route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("thumb", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchPageThumbnail(backend, "pg", "original");
+
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/v1/pages/pg/thumbnail/original");
+    expect(fetchMock.mock.calls[0][1].cache).toBe("no-store");
+  });
+
+  it("lists project pages with thumbnails instead of full images", async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      const href = String(url);
+      if (href.includes("/projects/p/pages")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          pages: [{ id: "pg", name: "1.png", resultPath: "r.png" }],
+        }), { status: 200 }));
+      }
+      return Promise.resolve(new Response("thumb", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listProjectPages(backend, "p");
+
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((url) => url.includes("/thumbnail/original"))).toBe(true);
+    expect(urls.some((url) => url.includes("/thumbnail/result"))).toBe(true);
+    expect(urls.some((url) => /\/pages\/pg\/(original|result)$/.test(url))).toBe(false);
   });
 
   it("reconnects with Last-Event-ID and suppresses duplicate events", async () => {

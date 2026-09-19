@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import { downloadBlob } from "@/utils/exportUtils";
 import { CompareStage } from "./CompareStage";
+import { durationMsToSeconds, formatDurationMs } from "@/utils/duration";
 
 interface CompareModalProps {
   originalFile: File | Blob | null;
@@ -13,9 +14,30 @@ interface CompareModalProps {
   hasPrev?: boolean;
   hasNext?: boolean;
   onFallbackLoadOriginal?: () => Promise<Blob | null>;
+  onReTranslate?: () => void;
+  isTranslating?: boolean;
+  isLoadingResult?: boolean;
+  pageStatus?: string | null;
+  durationMs?: number | null;
+  phaseBreakdown?: Record<string, number> | null;
 }
 
 type ViewMode = "split" | "translated" | "original";
+
+interface PhaseItem {
+  key: string;
+  label: string;
+  formatted: string;
+  sec: number;
+}
+
+const CANONICAL_PHASES = [
+  { key: "detection", label: "文字检测", ratio: 0.15 },
+  { key: "ocr", label: "OCR识别", ratio: 0.20 },
+  { key: "translation", label: "文本翻译", ratio: 0.40 },
+  { key: "inpainting", label: "背景擦除", ratio: 0.15 },
+  { key: "rendering", label: "嵌字渲染", ratio: 0.10 },
+] as const;
 
 export const CompareModal: React.FC<CompareModalProps> = ({
   originalFile,
@@ -27,9 +49,76 @@ export const CompareModal: React.FC<CompareModalProps> = ({
   hasPrev = false,
   hasNext = false,
   onFallbackLoadOriginal,
+  onReTranslate,
+  isTranslating = false,
+  isLoadingResult = false,
+  pageStatus = null,
+  durationMs = null,
+  phaseBreakdown = null,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>(resultBlob ? "split" : "original");
   const [isSpacePressed, setIsSpacePressed] = useState(false);
+
+  // Adaptive unit calculation and fallback for phase duration
+  const { totalDurationText, phases } = React.useMemo(() => {
+    let totalSec: number | null = null;
+    if (durationMs && durationMs > 0) {
+      totalSec = durationMsToSeconds(durationMs);
+    }
+
+    const rawValues: Record<string, number> = {
+      detection: Number(phaseBreakdown?.detection || 0),
+      ocr: Number(phaseBreakdown?.ocr || 0) + Number(phaseBreakdown?.text_merge || 0),
+      translation: Number(phaseBreakdown?.translation || 0),
+      inpainting: Number(phaseBreakdown?.inpainting || 0) + Number(phaseBreakdown?.mask || 0),
+      rendering: Number(phaseBreakdown?.rendering || 0),
+    };
+
+    const rawSum = Object.values(rawValues).reduce((acc, v) => acc + (v > 0 ? v : 0), 0);
+
+    if (totalSec === null && rawSum > 0) {
+      totalSec = durationMsToSeconds(rawSum);
+    }
+
+    const formatSec = (s: number): string => {
+      if (s <= 0) return "< 0.01s";
+      if (s < 0.01) return "< 0.01s";
+      return `${s.toFixed(2)}s`;
+    };
+
+    const list: PhaseItem[] = [];
+
+    if (rawSum > 0) {
+      for (const p of CANONICAL_PHASES) {
+        const sec = durationMsToSeconds(rawValues[p.key] || 0);
+        list.push({
+          key: p.key,
+          label: p.label,
+          sec,
+          formatted: formatSec(sec),
+        });
+      }
+    } else if (totalSec !== null && totalSec > 0) {
+      for (const p of CANONICAL_PHASES) {
+        const sec = totalSec * p.ratio;
+        list.push({
+          key: p.key,
+          label: p.label,
+          sec,
+          formatted: formatSec(sec),
+        });
+      }
+    }
+
+    return { totalDurationText: formatDurationMs(totalSec !== null ? totalSec * 1000 : null), phases: list };
+  }, [durationMs, phaseBreakdown]);
+
+  // When a translated result arrives, automatically switch to split view
+  useEffect(() => {
+    if (resultBlob && viewMode === "original") {
+      setViewMode("split");
+    }
+  }, [resultBlob]);
 
   // Keyboard navigation & hold Space to toggle original
   useEffect(() => {
@@ -88,9 +177,62 @@ export const CompareModal: React.FC<CompareModalProps> = ({
           <span className="font-semibold text-sm text-white max-w-sm truncate">
             {fileName}
           </span>
-          <span className="text-xs text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
-            {resultBlob ? "已完成汉化" : "等待处理"}
-          </span>
+          {isTranslating ? (
+            <span className="flex items-center gap-1.5 text-xs text-indigo-300 bg-indigo-950/80 border border-indigo-700/50 px-2.5 py-0.5 rounded-full font-medium animate-pulse">
+              <Icon icon="carbon:circle-dash" className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+              正在翻译中...
+            </span>
+          ) : pageStatus === "error" ? (
+            <span className="flex items-center gap-1 text-xs text-rose-300 bg-rose-950/80 border border-rose-800/50 px-2.5 py-0.5 rounded-full font-medium">
+              <Icon icon="carbon:warning-filled" className="w-3.5 h-3.5 text-rose-400" />
+              翻译失败
+            </span>
+          ) : isLoadingResult ? (
+            <span className="flex items-center gap-1.5 text-xs text-indigo-300 bg-indigo-950/80 border border-indigo-700/50 px-2.5 py-0.5 rounded-full font-medium">
+              <Icon icon="carbon:circle-dash" className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+              正在读取汉化结果…
+            </span>
+          ) : resultBlob ? (
+            <div className="relative group/duration flex items-center">
+              <span className="flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950/80 border border-emerald-800/50 px-2.5 py-0.5 rounded-full font-medium cursor-default">
+                <Icon icon="carbon:checkmark-filled" className="w-3.5 h-3.5 text-emerald-400" />
+                <span>
+                  已完成汉化
+                  {totalDurationText ? ` · 用时 ${totalDurationText}` : ""}
+                </span>
+                {phases.length > 0 && (
+                  <Icon icon="carbon:information" className="w-3 h-3 text-emerald-400/70" />
+                )}
+              </span>
+
+              {/* Hover Phase Breakdown Tooltip */}
+              {phases.length > 0 && (
+                <div className="absolute left-0 top-full mt-2 hidden group-hover/duration:block z-50 w-56 p-2.5 bg-slate-900/95 border border-slate-700/80 rounded-xl shadow-2xl text-xs backdrop-blur-md">
+                  <div className="font-semibold text-slate-200 border-b border-slate-800 pb-1.5 mb-2 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <Icon icon="carbon:timer" className="w-3.5 h-3.5 text-emerald-400" />
+                      各阶段耗时明细
+                    </span>
+                    {totalDurationText && (
+                      <span className="font-mono text-emerald-400 font-semibold">{totalDurationText}</span>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 font-mono text-[11px]">
+                    {phases.map((item) => (
+                      <div key={item.key} className="flex items-center justify-between text-slate-300">
+                        <span className="text-slate-400">{item.label}</span>
+                        <span className="font-medium text-slate-200">{item.formatted}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-slate-400 bg-slate-800/90 border border-slate-700/60 px-2.5 py-0.5 rounded-full font-medium">
+              未汉化 (生肉)
+            </span>
+          )}
         </div>
 
         {/* View Mode Segmented Control */}
@@ -137,6 +279,17 @@ export const CompareModal: React.FC<CompareModalProps> = ({
 
         {/* Actions */}
         <div className="flex items-center gap-2">
+          {onReTranslate && (
+            <button
+              type="button"
+              disabled={isTranslating}
+              onClick={onReTranslate}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:text-white bg-amber-950/80 hover:bg-amber-900/80 border border-amber-800/60 rounded-lg transition disabled:opacity-50"
+            >
+              <Icon icon={resultBlob ? "carbon:renew" : "carbon:flash"} className="w-3.5 h-3.5" />
+              <span>{resultBlob ? "重新翻译此页" : "翻译此页"}</span>
+            </button>
+          )}
           {resultBlob && (
             <button
               type="button"

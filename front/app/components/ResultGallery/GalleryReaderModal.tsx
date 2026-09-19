@@ -3,6 +3,7 @@ import { Icon } from "@iconify/react";
 import type { ArchivedPage } from "./types";
 import { getBlobUrl } from "@/utils/blobUrlCache";
 import { downloadBlob } from "@/utils/exportUtils";
+import { loadProjectPageOriginalBlobDB, loadProjectPageResultBlobDB } from "@/utils/indexedDb";
 
 interface GalleryReaderModalProps {
   bookTitle: string;
@@ -19,14 +20,39 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
 }) => {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [hydratedResult, setHydratedResult] = useState<Blob | null>(null);
+  const [hydratedOriginal, setHydratedOriginal] = useState<Blob | null>(null);
 
   const currentPage = pages[currentIndex];
-  const hasOriginal = Boolean(currentPage?.originalBlob instanceof Blob);
+  const hasOriginal = Boolean(hydratedOriginal && hydratedOriginal.size > 0);
 
-  const translatedUrl = currentPage?.resultBlob ? getBlobUrl(currentPage.resultBlob) : null;
-  const originalUrl = hasOriginal ? getBlobUrl(currentPage.originalBlob!) : null;
+  const translatedUrl = hydratedResult ? getBlobUrl(hydratedResult) : (currentPage?.resultThumbnail ? getBlobUrl(currentPage.resultThumbnail) : null);
+  const originalUrl = hasOriginal ? getBlobUrl(hydratedOriginal!) : null;
 
   const currentUrl = showOriginal && originalUrl ? originalUrl : translatedUrl;
+
+  useEffect(() => {
+    let cancelled = false;
+    const page = pages[currentIndex];
+    setHydratedResult(page?.resultBlob || page?.resultThumbnail || null);
+    setHydratedOriginal(page?.originalBlob || null);
+    if (!page?.id) return;
+    void Promise.all([
+      page.resultBlob && page.resultBlob.size > 0
+        ? Promise.resolve(page.resultBlob)
+        : loadProjectPageResultBlobDB(page.id),
+      page.originalBlob && page.originalBlob.size > 0
+        ? Promise.resolve(page.originalBlob)
+        : loadProjectPageOriginalBlobDB(page.id),
+    ]).then(([result, original]) => {
+      if (cancelled) return;
+      if (result && result.size > 0) setHydratedResult(result);
+      if (original && original.size > 0) setHydratedOriginal(original);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pages, currentIndex]);
 
   const handlePrev = useCallback(() => {
     setCurrentIndex((prev) => (prev > 0 ? prev - 1 : pages.length - 1));
@@ -110,7 +136,7 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => downloadBlob(currentPage.resultBlob, currentPage.name)}
+            onClick={() => hydratedResult && downloadBlob(hydratedResult, currentPage.name)}
             className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
           >
             <Icon icon="carbon:download" className="w-3.5 h-3.5" />
