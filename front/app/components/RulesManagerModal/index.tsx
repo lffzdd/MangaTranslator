@@ -155,7 +155,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-3.5 bg-slate-50 border-t border-slate-100">
           <span className="text-xs text-slate-400">
-            规则将自动实时保存并作用于随后的翻译与打样流程
+            规则将自动实时保存并作用于随后的翻译流程
           </span>
           <button
             type="button"

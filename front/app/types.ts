@@ -41,6 +41,32 @@ export const processingStatuses = [
   "rendering",
 ];
 
+/**
+ * Two different identifiers travel as "an opaque string", which is exactly how
+ * the tuning lab once sent a keychain profile id where the engine expected a
+ * credential handle. Branding both turns that mix-up into a compile error.
+ */
+declare const credentialHandleBrand: unique symbol;
+declare const keyProfileIdBrand: unique symbol;
+
+/** Engine-side handle minted by the Tauri host from the process-memory credential vault. */
+export type CredentialHandle = string & { readonly [credentialHandleBrand]: true };
+
+/** Local keychain profile id (`{provider}-{timestamp}`). The secret itself never leaves the keychain. */
+export type KeyProfileId = string & { readonly [keyProfileIdBrand]: true };
+
+/** The single value a job may carry: which profile, which provider it belongs to, and its live handle. */
+export interface CredentialBinding {
+  profileId: KeyProfileId;
+  /** Provider the profile was saved for, as reported by the desktop host. */
+  provider: string;
+  label: string;
+  handle: CredentialHandle;
+}
+
+/** Narrow a persisted/serialized id into the profile-id namespace. Use only at storage or IPC boundaries. */
+export const asKeyProfileId = (value: string): KeyProfileId => value as KeyProfileId;
+
 export type TranslatorKey =  
   | "youdao"  
   | "baidu"  
@@ -98,6 +124,10 @@ export interface FileStatus {
   queuePos: string | null;
   result: Blob | null;
   error: string | null;
+  durationMs?: number | null;
+  phaseBreakdown?: Record<string, number> | null;
+  /** Local receipt time of the most recent backend event. */
+  updatedAt?: number | null;
 }
 
 export interface QueuedFile {
@@ -106,6 +136,10 @@ export interface QueuedFile {
   sourcePath: string;
   groupId: string;
   pageIndex: number;
+  originalThumbnail?: Blob | null;
+  resultThumbnail?: Blob | null;
+  originalThumbnailUrl?: string | null;
+  resultThumbnailUrl?: string | null;
 }
 
 export type SourceKind = "single" | "folder" | "archive" | "epub";
@@ -164,12 +198,18 @@ export interface ComicProjectPage {
   globalOrder: number;
   name: string;
   sourcePath: string;
-  originalBlob: Blob;
+  originalBlob?: Blob | null;
   resultBlob?: Blob | null;
+  originalThumbnail?: Blob | null;
+  resultThumbnail?: Blob | null;
+  originalThumbnailUrl?: string | null;
+  resultThumbnailUrl?: string | null;
   status: StatusKey;
   progress?: string | null;
   queuePos?: string | null;
   error?: string | null;
+  durationMs?: number | null;
+  phaseBreakdown?: Record<string, number> | null;
   updatedAt?: number;
 }
 
@@ -205,6 +245,11 @@ export interface TranslationSettings {
   targetLanguage: string;
   /** Persisted selection only; the secret itself stays in Keychain. */
   llmModel?: string;
+  /**
+   * Persisted selection only, surfaced from storage as a plain string. This is
+   * a keychain profile id (never a credential handle): the engine handle is
+   * re-minted from it on every cold start via `asKeyProfileId`.
+   */
   activeKeyProfileId?: string | null;
   inpaintingSize: string;
   customUnclipRatio: number;

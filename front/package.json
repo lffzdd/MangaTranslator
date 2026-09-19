@@ -9,7 +9,7 @@
     "start": "react-router-serve ./build/server/index.js",
     "test": "vitest run",
     "typecheck": "react-router typegen && tsc",
-    "api:types": "openapi-typescript ../resources/openapi.v1.json --empty-objects-unknown -o app/api/schema.d.ts"
+    "api:types": "openapi-typescript ../resources/openapi.json --empty-objects-unknown -o app/api/schema.d.ts"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.0",
@@ -18,6 +18,7 @@
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7.3",
     "fflate": "^0.8.3",
+    "manga-translator": "file:..",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router": "^7.18.3"

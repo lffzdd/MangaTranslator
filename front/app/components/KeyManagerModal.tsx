@@ -27,6 +27,11 @@ import { KeyProfileRow } from "./KeyManagerModal/KeyProfileRow";
 import { KeyEditorCard } from "./KeyManagerModal/KeyEditorCard";
 import { trapFocus } from "@/utils/focusTrap";
 
+function errorMessage(error: unknown, fallback: string): string {
+  if (typeof error === "string" && error.trim()) return error;
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
 export function KeyManagerModal({
   provider,
   backend,
@@ -76,27 +81,22 @@ export function KeyManagerModal({
 
   const handleUse = async (profile: KeyProfile) => {
     setLoadingId(profile.id);
+    // "Use" mounts a saved credential into the local engine; it is not an
+    // external provider test, so do not leave a stale test verdict visible.
+    setTestResults((prev) => {
+      if (!prev[profile.id]) return prev;
+      const next = { ...prev };
+      delete next[profile.id];
+      return next;
+    });
     try {
       const handle = await activateKeyProfile(profile.id);
-      onUse(handle, profile.id);
+      onUse({ profileId: profile.id, provider: profile.provider, label: profile.label, handle });
       setNotice({ text: `已选择"${profile.label}"作为当前翻译密钥`, ok: true });
-      // Clear failure banner on successful use
-      setTestResults((prev) => {
-        if (prev[profile.id] && !prev[profile.id].ok) {
-          const next = { ...prev };
-          delete next[profile.id];
-          return next;
-        }
-        return prev;
-      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "无法从系统钥匙串读取此 Key";
-      setTestResults((prev) => ({
-        ...prev,
-        [profile.id]: { ok: false, message: msg },
-      }));
+      const msg = errorMessage(err, "无法启用此 Key");
       setNotice({
-        text: msg,
+        text: `已保存的 Key 无法挂载到本地引擎：${msg}`,
         ok: false,
       });
     } finally {
@@ -115,7 +115,7 @@ export function KeyManagerModal({
       }));
       setNotice({ text: result.message, ok: result.ok });
     } catch (err) {
-      const failMsg = err instanceof Error ? err.message : "无法从系统钥匙串读取此 Key";
+      const failMsg = errorMessage(err, "无法从系统钥匙串读取此 Key");
       setTestResults((prev) => ({
         ...prev,
         [profile.id]: { ok: false, message: failMsg },
@@ -138,7 +138,7 @@ export function KeyManagerModal({
       await deleteKeyProfile(profile.id);
       // If deleted active key, clear from current session
       if (profile.id === activeProfileId) {
-        onUse("", null);
+        onUse(null);
       }
       setTestResults((prev) => {
         const next = { ...prev };
@@ -149,7 +149,7 @@ export function KeyManagerModal({
       setNotice({ text: `已从系统钥匙串中永久删除"${profile.label}"`, ok: true });
     } catch (err) {
       setNotice({
-        text: err instanceof Error ? err.message : "删除失败",
+        text: errorMessage(err, "删除失败"),
         ok: false,
       });
     } finally {
@@ -158,8 +158,10 @@ export function KeyManagerModal({
   };
 
   const handleSaveForm = async (label: string, secret?: string) => {
+    let saved: KeyProfile;
+    let activationWarning: string | null = null;
     if (editorMode.type === "edit") {
-      const saved = await saveKeyProfile({
+      saved = await saveKeyProfile({
         id: editorMode.profile.id,
         provider,
         label,
@@ -167,24 +169,37 @@ export function KeyManagerModal({
       });
       // If the currently active key's secret was modified, update memory
       if (editorMode.profile.id === activeProfileId && secret) {
-        onUse(await activateKeyProfile(editorMode.profile.id), editorMode.profile.id);
+        try {
+          onUse({ profileId: saved.id, provider: saved.provider, label: saved.label, handle: await activateKeyProfile(saved.id) });
+        } catch (error) {
+          activationWarning = error instanceof Error ? error.message : "本地引擎尚未就绪";
+        }
       }
-      setNotice({ text: `已更新"${saved.label}"到系统钥匙串`, ok: true });
     } else {
-      const saved = await saveKeyProfile({
+      saved = await saveKeyProfile({
         provider,
         label,
         secret,
       });
-      setNotice({ text: `已添加"${saved.label}"到系统钥匙串`, ok: true });
       // If there was no active key, automatically select this new key
       if (!activeProfileId && secret) {
-        onUse(await activateKeyProfile(saved.id), saved.id);
+        try {
+          onUse({ profileId: saved.id, provider: saved.provider, label: saved.label, handle: await activateKeyProfile(saved.id) });
+        } catch (error) {
+          activationWarning = error instanceof Error ? error.message : "本地引擎尚未就绪";
+        }
       }
     }
 
     setEditorMode({ type: "none" });
     await refresh();
+    const action = editorMode.type === "edit" ? "已更新" : "已添加";
+    setNotice({
+      text: activationWarning
+        ? `${action}"${saved.label}"到系统钥匙串；尚未自动启用：${activationWarning}`
+        : `${action}"${saved.label}"到系统钥匙串`,
+      ok: true,
+    });
   };
 
   const anyBusy = loadingId !== null || testingId !== null;

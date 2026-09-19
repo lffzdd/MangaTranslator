@@ -11,6 +11,27 @@ class Credential:
     secret: str
 
 
+class CredentialHandleError(Exception):
+    """A credential handle could not be used for the requested job translator.
+
+    Kept distinct from the bare KeyError/ValueError the vault used to raise so
+    callers can tell "this handle is unknown or expired" apart from "this handle
+    belongs to another provider" — the latter is what a UI sees when it sends a
+    keychain profile id instead of an engine-minted handle.
+    """
+
+    def __str__(self) -> str:  # keeps KeyError's repr quotes out of job errors
+        return str(self.args[0]) if self.args else ""
+
+
+class CredentialHandleUnknown(CredentialHandleError, KeyError):
+    """The handle was never minted here, or the engine process restarted."""
+
+
+class CredentialProviderMismatch(CredentialHandleError, ValueError):
+    """The handle is valid but was minted for a different provider."""
+
+
 class CredentialVault:
     """Process-memory-only credential handles provisioned by the Tauri host."""
 
@@ -32,13 +53,18 @@ class CredentialVault:
         with self._lock:
             credential = self._items.get(handle)
         if credential is None:
-            raise KeyError("credential handle has expired")
+            raise CredentialHandleUnknown(
+                "credential handle is unknown or expired; the engine expects a handle minted by "
+                "activate_key_profile, not a saved key profile id"
+            )
         normalized = provider.strip().lower()
         aliases = {"openai": "chatgpt"}
         expected = aliases.get(normalized, normalized)
         actual = aliases.get(credential.provider, credential.provider)
         if actual != expected:
-            raise ValueError("credential provider does not match job translator")
+            raise CredentialProviderMismatch(
+                f"credential was mounted for provider '{actual}' but the job translator is '{expected}'"
+            )
         return credential
 
     def revoke(self, handle: str) -> None:

@@ -7,6 +7,9 @@ from ..utils import TextBlock, Quadrilateral
 from ..utils.bubble import is_ignore
 
 async def dispatch(text_regions: List[TextBlock], raw_image: np.ndarray, raw_mask: np.ndarray, method: str = 'fit_text', dilation_offset: int = 0, ignore_bubble: int = 0, verbose: bool = False,kernel_size:int=3) -> np.ndarray:
+    if not isinstance(kernel_size, int) or isinstance(kernel_size, bool) or kernel_size < 1:
+        raise ValueError('kernel_size must be a positive integer')
+
     # Larger sized mask images will probably have crisper and thinner mask segments due to being able to fit the text pixels better
     # so we dont want to size them down as much to not lose information
     scale_factor = max(min((raw_mask.shape[0] - raw_image.shape[0] / 3) / raw_mask.shape[0], 1), 0.5)
@@ -32,8 +35,8 @@ async def dispatch(text_regions: List[TextBlock], raw_image: np.ndarray, raw_mas
         return final_mask
 
     # bubble
-    kernel_size = int(max(final_mask.shape) * 0.025)  # 选择一个合适的核大小
-    kernel = np.ones((kernel_size, kernel_size), np.uint8)
+    bubble_kernel_size = max(int(max(final_mask.shape) * 0.025), 1)
+    kernel = np.ones((bubble_kernel_size, bubble_kernel_size), np.uint8)
     final_mask = cv2.dilate(final_mask, kernel, iterations=1)  # 根据需要调整迭代次数
     # border
     contours, _ = cv2.findContours(final_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)

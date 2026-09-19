@@ -4,6 +4,7 @@ import type { ArchivedBook, ArchivedVolume, ArchivedPage } from "./types";
 import type { OutputFormat } from "@/types";
 import { getBlobUrl } from "@/utils/blobUrlCache";
 import { downloadBlob } from "@/utils/exportUtils";
+import { loadProjectPageResultBlobDB } from "@/utils/indexedDb";
 
 interface BookDetailModalProps {
   book: ArchivedBook;
@@ -137,7 +138,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
           {activeVolume && activeVolume.pages.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
               {activeVolume.pages.map((page, idx) => {
-                const url = getBlobUrl(page.resultBlob);
+                const url = getBlobUrl(page.resultThumbnail || page.resultBlob);
                 return (
                   <div
                     key={page.id}
@@ -165,7 +166,12 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          downloadBlob(page.resultBlob, page.name);
+                          void (async () => {
+                            const blob = page.resultBlob && page.resultBlob.size > 0
+                              ? page.resultBlob
+                              : await loadProjectPageResultBlobDB(page.id);
+                            if (blob) downloadBlob(blob, page.name);
+                          })();
                         }}
                         className="p-1 hover:bg-white/20 rounded"
                         title="另存为 PNG"

@@ -136,6 +136,16 @@ fn write_profiles(app: &tauri::AppHandle, profiles: &[KeyProfile]) -> Result<(),
     Ok(())
 }
 
+fn local_engine_client() -> Result<reqwest::Client, String> {
+    // The engine is always bound to 127.0.0.1. Desktop proxy discovery can
+    // still route loopback HTTP through a PAC/system proxy, which responds
+    // with 502 instead of reaching the local Python process.
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|error| format!("无法创建本地引擎 HTTP 客户端: {error}"))
+}
+
 #[tauri::command]
 fn list_key_profiles(app: tauri::AppHandle, provider: String) -> Result<Vec<KeyProfile>, String> {
     Ok(load_profiles(&app)?.into_iter().filter(|profile| profile.provider == provider).collect())
@@ -200,7 +210,7 @@ async fn activate_key_profile(
         .as_ref()
         .map(|backend| backend.info.clone())
         .ok_or("本地引擎尚未启动")?;
-    let response = reqwest::Client::new()
+    let response = local_engine_client()?
         .put(format!("{}/v1/internal/credentials", info.base_url))
         .header("X-Manga-Translator-Nonce", info.nonce)
         .json(&serde_json::json!({"provider": profile.provider, "secret": secret}))
@@ -234,6 +244,14 @@ struct CredentialTestResult {
     message: String,
 }
 
+fn gemini_models_request(client: &reqwest::Client, secret: &str) -> reqwest::RequestBuilder {
+    // Keep the credential out of the URL. Besides avoiding accidental logging
+    // by proxies, this is the header-based authentication Gemini supports.
+    client
+        .get("https://generativelanguage.googleapis.com/v1beta/models")
+        .header("x-goog-api-key", secret)
+}
+
 #[tauri::command]
 async fn test_api_credential(provider: String, secret: String) -> Result<CredentialTestResult, String> {
     let provider = provider.trim().to_lowercase();
@@ -260,10 +278,7 @@ async fn test_api_credential(provider: String, secret: String) -> Result<Credent
 
     match provider.as_str() {
         "gemini" => {
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models?key={secret}"
-            );
-            let res = match client.get(&url).send().await {
+            let res = match gemini_models_request(&client, secret).send().await {
                 Ok(r) => r,
                 Err(e) => {
                     let mut msg = format!("网络连接失败: {e}");
@@ -384,11 +399,7 @@ async fn fetch_provider_models(
 
     match provider.as_str() {
         "gemini" => {
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models?key={secret}"
-            );
-            let res = client
-                .get(&url)
+            let res = gemini_models_request(&client, secret)
                 .send()
                 .await
                 .map_err(|e| format!("无法连接 Google 服务: {e}"))?;
@@ -933,6 +944,14 @@ mod tests {
     #[test]
     fn reserves_an_ephemeral_loopback_port() {
         assert!(reserve_loopback_port().unwrap() > 0);
+    }
+
+    #[test]
+    fn gemini_request_keeps_the_api_key_out_of_the_url() {
+        let client = reqwest::Client::new();
+        let request = gemini_models_request(&client, "test-key").build().unwrap();
+        assert_eq!(request.url().query(), None);
+        assert_eq!(request.headers()["x-goog-api-key"], "test-key");
     }
 
     #[test]

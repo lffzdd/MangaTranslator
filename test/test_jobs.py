@@ -17,6 +17,12 @@ class FakePipeline:
         self.release = asyncio.Event()
         self.release.set()
 
+    async def model_status(self, **_selection):
+        return {"models": []}
+
+    async def download_model(self, component, key):
+        yield {"type": "done", "status": {"component": component, "key": key, "downloaded": True}}
+
     async def translate(self, source, config, credential, progress, cancellation, resume_gate):
         self.started.set()
         await progress("detection", 0.25)
@@ -34,6 +40,9 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         seed(self.storage)
         self.pipeline = FakePipeline()
         self.manager = JobManager(self.storage, CredentialVault(), self.pipeline)
+        # The fake pipeline parks on the gate directly instead of going through
+        # the job's progress callback, so it never registers as quiesced.
+        self.manager.pause_quiesce_seconds = 0.05
 
     async def asyncTearDown(self) -> None:
         for runtime in self.manager._runtimes.values():
@@ -53,14 +62,12 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["seq"] for event in events], list(range(1, len(events) + 1)))
         self.assertEqual(self.storage.read_page_file("pg1", "result").read_bytes(), b"translated")
 
-    async def test_cancel_waits_until_resource_lock_is_released(self) -> None:
+    async def test_cancel_stops_one_job_without_blocking_the_next(self) -> None:
         self.pipeline.release.clear()
         job = self.manager.submit("p1", ["pg1"], {}, None)
         await self.pipeline.started.wait()
-        self.assertTrue(self.manager.resource_lock.locked())
         canceled = await self.manager.cancel(job["id"])
         self.assertEqual(canceled["state"], "canceled")
-        self.assertFalse(self.manager.resource_lock.locked())
 
         self.pipeline.release.set()
         next_job = self.manager.submit("p1", ["pg1"], {}, None)
@@ -79,7 +86,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertEqual(self.manager.get(job["id"])["state"], "completed")
 
-    async def test_a_queued_job_can_pause_before_acquiring_the_lock(self) -> None:
+    async def test_a_second_job_can_pause_while_another_job_is_running(self) -> None:
         self.pipeline.release.clear()
         first = self.manager.submit("p1", ["pg1"], {}, None)
         await self.pipeline.started.wait()
@@ -95,6 +102,260 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.pipeline.release.set()
         await self.manager._runtimes[second["id"]].task
         self.assertEqual(self.manager.get(second["id"])["state"], "completed")
+
+    async def test_concurrent_multi_page_execution(self) -> None:
+        self.storage.save_page(
+            {"id": "pg2", "projectId": "p1", "volumeId": "v1", "name": "2.png", "pageIndex": 1, "globalOrder": 1},
+            b"orig2",
+            None,
+        )
+        self.storage.save_page(
+            {"id": "pg3", "projectId": "p1", "volumeId": "v1", "name": "3.png", "pageIndex": 2, "globalOrder": 2},
+            b"orig3",
+            None,
+        )
+        active_pages: set[str] = set()
+        max_active = 0
+        active_lock = asyncio.Lock()
+
+        async def tracking_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal max_active
+            page_src = source.decode()
+            async with active_lock:
+                active_pages.add(page_src)
+                if len(active_pages) > max_active:
+                    max_active = len(active_pages)
+            await asyncio.sleep(0.04)
+            await progress("detection", 0.5)
+            await resume_gate.wait()
+            if cancellation.is_set():
+                raise asyncio.CancelledError
+            async with active_lock:
+                active_pages.remove(page_src)
+            return b"translated-" + source
+
+        self.pipeline.translate = tracking_translate
+
+        job = self.manager.submit("p1", ["pg1", "pg2", "pg3"], {"concurrency": 2}, None)
+        await self.manager._runtimes[job["id"]].task
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+        self.assertEqual(max_active, 3)
+        self.assertEqual(self.storage.read_page_file("pg1", "result").read_bytes(), b"translated-original")
+        self.assertEqual(self.storage.read_page_file("pg2", "result").read_bytes(), b"translated-orig2")
+        self.assertEqual(self.storage.read_page_file("pg3", "result").read_bytes(), b"translated-orig3")
+
+    async def test_default_in_flight_window_is_twice_concurrency(self) -> None:
+        for page_id, payload, page_index in (("pg2", b"orig2", 1), ("pg3", b"orig3", 2), ("pg4", b"orig4", 3), ("pg5", b"orig5", 4)):
+            self.storage.save_page(
+                {"id": page_id, "projectId": "p1", "volumeId": "v1", "name": f"{page_index}.png", "pageIndex": page_index, "globalOrder": page_index},
+                payload,
+                None,
+            )
+        active_pages: set[str] = set()
+        max_active = 0
+        active_lock = asyncio.Lock()
+
+        async def tracking_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal max_active
+            async with active_lock:
+                active_pages.add(source.decode())
+                max_active = max(max_active, len(active_pages))
+            await asyncio.sleep(0.04)
+            async with active_lock:
+                active_pages.remove(source.decode())
+            return b"translated-" + source
+
+        self.pipeline.translate = tracking_translate
+        job = self.manager.submit("p1", ["pg1", "pg2", "pg3", "pg4", "pg5"], {"concurrency": 2}, None)
+        await self.manager._runtimes[job["id"]].task
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+        self.assertEqual(max_active, 4)
+
+    async def test_low_vram_profile_forces_serial_execution(self) -> None:
+        self.storage.save_page(
+            {"id": "pg2", "projectId": "p1", "volumeId": "v1", "name": "2.png", "pageIndex": 1, "globalOrder": 1},
+            b"orig2",
+            None,
+        )
+        active_pages: set[str] = set()
+        max_active = 0
+        active_lock = asyncio.Lock()
+
+        async def tracking_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal max_active
+            page_src = source.decode()
+            async with active_lock:
+                active_pages.add(page_src)
+                if len(active_pages) > max_active:
+                    max_active = len(active_pages)
+            await asyncio.sleep(0.04)
+            await resume_gate.wait()
+            if cancellation.is_set():
+                raise asyncio.CancelledError
+            async with active_lock:
+                active_pages.remove(page_src)
+            return b"translated-" + source
+
+        self.pipeline.translate = tracking_translate
+
+        job = self.manager.submit("p1", ["pg1", "pg2"], {"concurrency": 4, "vram_profile": "low"}, None)
+        await self.manager._runtimes[job["id"]].task
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+        self.assertEqual(max_active, 1)
+
+    async def test_benchmark_prefetch_window_is_bounded_and_opt_in(self) -> None:
+        for page_id, payload, page_index in (("pg2", b"orig2", 1), ("pg3", b"orig3", 2)):
+            self.storage.save_page(
+                {"id": page_id, "projectId": "p1", "volumeId": "v1", "name": f"{page_index}.png", "pageIndex": page_index, "globalOrder": page_index},
+                payload,
+                None,
+            )
+        active_pages: set[str] = set()
+        max_active = 0
+        active_lock = asyncio.Lock()
+
+        async def tracking_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal max_active
+            async with active_lock:
+                active_pages.add(source.decode())
+                max_active = max(max_active, len(active_pages))
+            await asyncio.sleep(0.04)
+            async with active_lock:
+                active_pages.remove(source.decode())
+            return b"translated-" + source
+
+        self.pipeline.translate = tracking_translate
+        job = self.manager.submit(
+            "p1",
+            ["pg1", "pg2", "pg3"],
+            {"concurrency": 2, "prefetch_concurrency": 3},
+            None,
+        )
+        await self.manager._runtimes[job["id"]].task
+
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+        self.assertEqual(max_active, 3)
+
+    async def test_concurrent_page_failure_does_not_halt_other_pages(self) -> None:
+        self.storage.save_page(
+            {"id": "pg2", "projectId": "p1", "volumeId": "v1", "name": "2.png", "pageIndex": 1, "globalOrder": 1},
+            b"fail-page",
+            None,
+        )
+        self.storage.save_page(
+            {"id": "pg3", "projectId": "p1", "volumeId": "v1", "name": "3.png", "pageIndex": 2, "globalOrder": 2},
+            b"orig3",
+            None,
+        )
+
+        async def sometimes_failing_translate(source, config, credential, progress, cancellation, resume_gate):
+            if source == b"fail-page":
+                raise RuntimeError("simulated page failure")
+            await asyncio.sleep(0.02)
+            return b"translated-" + source
+
+        self.pipeline.translate = sometimes_failing_translate
+
+        job = self.manager.submit("p1", ["pg1", "pg2", "pg3"], {"concurrency": 2}, None)
+        await self.manager._runtimes[job["id"]].task
+        finished_job = self.manager.get(job["id"])
+        self.assertEqual(finished_job["state"], "failed")
+        page_states = {p["pageId"]: p["state"] for p in finished_job["pages"]}
+        self.assertEqual(page_states["pg1"], "completed")
+        self.assertEqual(page_states["pg2"], "failed")
+        self.assertEqual(page_states["pg3"], "completed")
+
+    async def test_completed_event_extras_survive_replay(self) -> None:
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.manager._runtimes[job["id"]].task
+        completed = [
+            event for event in self.storage.list_events(job["id"])
+            if event["phase"] == "completed" and event["pageId"] == "pg1"
+        ]
+        self.assertEqual(len(completed), 1)
+        self.assertGreater(completed[0]["durationMs"], 0)
+        self.assertIn("detection", completed[0]["phaseBreakdown"])
+
+    async def test_null_project_job_rejects_pages_outside_the_lab(self) -> None:
+        with self.assertRaises(ValueError):
+            self.manager.submit(None, ["pg1"], {}, None)
+
+    async def test_null_project_job_accepts_lab_pages(self) -> None:
+        page = self.storage.save_page({"id": "lab-pg", "name": "lab.png"}, b"original")
+        job = self.manager.submit(None, [page["id"]], {}, None)
+        await self.manager._runtimes[job["id"]].task
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+        self.assertEqual(page["projectId"], "__lab__")
+
+    async def test_unusable_credential_fails_the_page_instead_of_stalling_it(self) -> None:
+        # Regression for the tuning lab: a saved key profile id was sent where
+        # the engine expects a credential handle. Resolving happens inside the
+        # page's own try, so the page must end up failed with the reason rather
+        # than stuck in "running" while the job dies.
+        job = self.manager.submit("p1", ["pg1"], {"translator": {"translator": "deepseek"}}, "deepseek-1732000000000")
+        await self.manager._runtimes[job["id"]].task
+        finished = self.manager.get(job["id"])
+        self.assertEqual(finished["state"], "failed")
+        self.assertEqual(finished["pages"][0]["state"], "failed")
+        self.assertIn("credential handle", finished["pages"][0]["error"] or "")
+
+    async def test_credential_for_another_provider_fails_the_page_with_a_named_reason(self) -> None:
+        handle = self.manager.vault.provision("deepseek", "sk-secret")
+        job = self.manager.submit("p1", ["pg1"], {"translator": {"translator": "gemini"}}, handle)
+        await self.manager._runtimes[job["id"]].task
+        finished = self.manager.get(job["id"])
+        self.assertEqual(finished["state"], "failed")
+        self.assertEqual(finished["pages"][0]["state"], "failed")
+        self.assertIn("deepseek", finished["pages"][0]["error"] or "")
+        self.assertIn("gemini", finished["pages"][0]["error"] or "")
+
+
+    async def test_pause_returns_once_in_flight_pages_have_parked(self) -> None:
+        entered = asyncio.Event()
+
+        async def parking_translate(source, config, credential, progress, cancellation, resume_gate):
+            for _ in range(400):
+                await progress("ocr", None)
+                entered.set()
+                if cancellation.is_set():
+                    raise asyncio.CancelledError
+                await asyncio.sleep(0.005)
+            return b"translated"
+
+        self.pipeline.translate = parking_translate
+        self.manager.pause_quiesce_seconds = 5.0
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await entered.wait()
+
+        started = asyncio.get_running_loop().time()
+        paused = await self.manager.pause(job["id"])
+        elapsed = asyncio.get_running_loop().time() - started
+
+        self.assertEqual(paused["state"], "paused")
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(self.manager._runtimes[job["id"]].parked_pages, 1)
+        await self.manager.cancel(job["id"])
+
+    async def test_pause_is_bounded_when_a_page_cannot_park(self) -> None:
+        entered = asyncio.Event()
+
+        async def stuck_translate(source, config, credential, progress, cancellation, resume_gate):
+            entered.set()
+            await asyncio.sleep(30)
+            return b"translated"
+
+        self.pipeline.translate = stuck_translate
+        self.manager.pause_quiesce_seconds = 0.05
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await entered.wait()
+
+        started = asyncio.get_running_loop().time()
+        paused = await self.manager.pause(job["id"])
+        elapsed = asyncio.get_running_loop().time() - started
+
+        self.assertEqual(paused["state"], "paused")
+        self.assertLess(elapsed, 1.0)
+        await self.manager.cancel(job["id"])
 
 
 if __name__ == "__main__":

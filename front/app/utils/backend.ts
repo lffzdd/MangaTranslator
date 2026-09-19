@@ -1,3 +1,6 @@
+import type { CredentialHandle, KeyProfileId } from "@/types";
+import { asKeyProfileId } from "@/types";
+
 export type BackendState =
   | { status: "checking"; message: string }
   | { status: "ready"; baseUrl: string; nonce?: string }
@@ -8,23 +11,33 @@ interface DesktopBackendInfo {
   nonce: string;
 }
 
-export interface KeyProfile { id: string; provider: string; label: string; createdAt: number }
+export interface KeyProfile { id: KeyProfileId; provider: string; label: string; createdAt: number }
 
 export async function invokeDesktop<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(command, args);
 }
 
+/**
+ * Branding happens here and nowhere else: the host owns both identifier
+ * namespaces, so this is the only place that may assert them.
+ */
 export async function listKeyProfiles(provider: string): Promise<KeyProfile[]> {
-  try { return await invokeDesktop<KeyProfile[]>("list_key_profiles", { provider }); } catch { return []; }
+  try {
+    const profiles = await invokeDesktop<KeyProfile[]>("list_key_profiles", { provider });
+    return Array.isArray(profiles)
+      ? profiles.map((profile) => ({ ...profile, id: asKeyProfileId(profile.id) }))
+      : [];
+  } catch { return []; }
 }
 
-export async function saveKeyProfile(input: { id?: string; provider: string; label: string; secret?: string }): Promise<KeyProfile> {
-  return invokeDesktop<KeyProfile>("save_key_profile", { input });
+export async function saveKeyProfile(input: { id?: KeyProfileId; provider: string; label: string; secret?: string }): Promise<KeyProfile> {
+  const saved = await invokeDesktop<KeyProfile>("save_key_profile", { input });
+  return { ...saved, id: asKeyProfileId(saved.id) };
 }
 
-export async function activateKeyProfile(id: string): Promise<string> {
-  return invokeDesktop<string>("activate_key_profile", { id });
+export async function activateKeyProfile(id: KeyProfileId): Promise<CredentialHandle> {
+  return await invokeDesktop<string>("activate_key_profile", { id }) as CredentialHandle;
 }
 
 export async function testSavedCredential(id: string): Promise<{ ok: boolean; message: string }> {

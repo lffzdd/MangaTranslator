@@ -6,6 +6,84 @@ authors = []
 readme = "README.md"
 requires-python = ">=3.11, <3.12"
 license = "GPL-3.0-only"
+dependencies = [
+    "accelerate",
+    "aiofiles",
+    "aiohttp",
+    "aioshutil",
+    "arabic-reshaper",
+    "backports.cached-property",
+    "bitsandbytes",
+    "colorama",
+    "cryptography",
+    "ctranslate2",
+    "cython",
+    "deepl",
+    "editdistance",
+    "einops",
+    "fastapi",
+    "freetype-py",
+    "google-genai",
+    "groq",
+    "huggingface-hub",
+    "imagehash",
+    "kornia",
+    "langcodes[data]",
+    "langdetect",
+    "manga-ocr",
+    "marshmallow",
+    "nest-asyncio",
+    "networkx",
+    "numpy==1.26.4",
+    "onnxruntime",
+    "open-clip-torch",
+    "openai==1.63.0",
+    "omegaconf",
+    "opencv-python",
+    "pandas",
+    "protobuf>=3.20.2,<6.0.0",
+    "py3langid==0.2.2",
+    "pyclipper",
+    "pydantic==2.5.0",
+    "pydensecrf @ https://github.com/lucasb-eyer/pydensecrf/archive/refs/heads/master.zip",
+    "pillow",
+    "pyhyphen",
+    "python-bidi",
+    "python-dotenv",
+    "python-multipart",
+    "regex",
+    "requests",
+    "rich",
+    "safetensors",
+    "scikit-image",
+    "sentencepiece",
+    "shapely",
+    "tensorboardx",
+    "tiktoken",
+    "timm",
+    "torch==2.11.0",
+    "torch-summary",
+    "torchvision==0.26.0",
+    "tqdm",
+    "transformers",
+    "uvicorn",
+    "websockets",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'win32'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
+]
+torchvision = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'win32'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
+]
 
 [tool.isort]
 profile = 'black'

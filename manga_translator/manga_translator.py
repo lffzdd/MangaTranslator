@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import cv2
 import json
 import langcodes
@@ -50,10 +51,6 @@ logger = logging.getLogger('manga_translator')
 # translation and must still be inpainted + typeset. The English-oriented
 # "identical to original" skip would otherwise leave Japanese text on the page.
 _CJK_TARGET_LANGS = {'CHS', 'CHT', 'JPN', 'KOR', 'CN'}
-
-# 全局console实例，用于日志重定向
-_global_console = None
-_log_console = None
 
 def set_main_logger(l):
     global logger
@@ -153,8 +150,10 @@ class MangaTranslator:
     _progress_hooks: list[Any]
     result_sub_folder: str
     batch_size: int
+    defer_cuda_empty_cache: bool
 
     def __init__(self, params: dict = None):
+        params = params or {}
         self.pre_dict = params.get('pre_dict', None)
         self.post_dict = params.get('post_dict', None)
         self.font_path = None
@@ -166,12 +165,17 @@ class MangaTranslator:
         self.verbose = False
         self.models_ttl = 0
         self.batch_size = 1  # 默认不批量处理
+        # Desktop jobs prepare shared model wrappers once per configuration.
+        # Keep this switch for the CLI and legacy callers that expect eager
+        # preparation inside every translate() call.
+        self.preload_models = params.get('preload_models', True)
+        # Pipeline-owned instances overlap cloud translation with GPU stages.
+        # Flushing CUDA from the translation batch would stall those stages.
+        self.defer_cuda_empty_cache = bool(params.get('defer_cuda_empty_cache', False))
 
         self._progress_hooks = []
         self._add_logger_hook()
 
-        params = params or {}
-        
         self._batch_contexts = []  # 存储批量处理的上下文
         self._batch_configs = []   # 存储批量处理的配置
         self.disable_memory_optimization = params.get('disable_memory_optimization', False)
@@ -189,7 +193,6 @@ class MangaTranslator:
         torch.backends.cudnn.allow_tf32 = True
 
         self._model_usage_timestamps = {}
-        self._detector_cleanup_task = None
         self.prep_manual = params.get('prep_manual', None)
         self.context_size = params.get('context_size', 0)
         self.all_page_translations = []
@@ -197,10 +200,12 @@ class MangaTranslator:
 
         # 调试图片管理相关属性
         self._current_image_context = None  # 存储当前处理图片的上下文信息
-        self._saved_image_contexts = {}     # 存储批量处理中每个图片的上下文信息
         
-        # 设置日志文件
-        self._setup_log_file()
+        # A desktop job can create many lightweight coordinator instances.
+        # Its structured logs are captured by the backend, so avoid reopening
+        # the legacy per-instance result log for every page.
+        if params.get('setup_log_file', True):
+            self._setup_log_file()
 
     def _setup_log_file(self):
         """设置日志文件，在result文件夹下创建带时间戳的log文件"""
@@ -355,8 +360,15 @@ class MangaTranslator:
             if copied:
                 logger.info('Migrated %d model file(s) into persistent cache: %s', copied, persistent_model_dir)
             ModelWrapper._MODEL_DIR = persistent_model_dir
-        #todo: fix why is kernel size loaded in the constructor
-        self.kernel_size=int(params.get('kernel_size'))
+        # A constructor value is a legacy process-wide override.  Per-job
+        # configuration remains the source of truth when this is absent.
+        raw_kernel_size = params.get('kernel_size')
+        if raw_kernel_size is None:
+            self.kernel_size = None
+        else:
+            self.kernel_size = int(raw_kernel_size)
+            if self.kernel_size < 1:
+                raise ValueError('kernel_size must be a positive integer')
         # Set input files
         self.input_files = params.get('input', [])
         # Set save_text
@@ -365,318 +377,36 @@ class MangaTranslator:
         self.load_text = params.get('load_text', False)
         
         # batch_concurrent 已在初始化时设置并验证
-        
 
-        
-    def _set_image_context(self, config: Config, image=None):
-        """设置当前处理图片的上下文信息，用于生成调试图片子文件夹"""
-        from .utils.generic import get_image_md5
-
-        # 使用毫秒级时间戳确保唯一性
-        timestamp = str(int(time.time() * 1000))
-        detection_size = str(getattr(config.detector, 'detection_size', 1024))
-        target_lang = getattr(config.translator, 'target_lang', 'unknown')
-        translator = getattr(config.translator, 'translator', 'unknown')
-
-        # 计算图片MD5哈希值
-        if image is not None:
-            file_md5 = get_image_md5(image)
-        else:
-            file_md5 = "unknown"
-
-        # 生成子文件夹名：{timestamp}-{file_md5}-{detection_size}-{target_lang}-{translator}
-        subfolder_name = f"{timestamp}-{file_md5}-{detection_size}-{target_lang}-{translator}"
-
-        self._current_image_context = {
-            'subfolder': subfolder_name,
-            'file_md5': file_md5,
-            'config': config
-        }
-        
     def _get_image_subfolder(self) -> str:
         """获取当前图片的调试子文件夹名"""
         if self._current_image_context:
             return self._current_image_context['subfolder']
         return ''
     
-    def _save_current_image_context(self, image_md5: str):
-        """保存当前图片上下文，用于批量处理中保持一致性"""
-        if self._current_image_context:
-            self._saved_image_contexts[image_md5] = self._current_image_context.copy()
-
-    def _restore_image_context(self, image_md5: str):
-        """恢复保存的图片上下文"""
-        if image_md5 in self._saved_image_contexts:
-            self._current_image_context = self._saved_image_contexts[image_md5].copy()
-            return True
-        return False
-
     @property
     def using_gpu(self):
         return self.device.startswith('cuda') or self.device == 'mps' or self.device == 'xpu'
 
-    async def translate(self, image: Image.Image, config: Config, image_name: str = None, skip_context_save: bool = False) -> Context:
+    async def prepare_models(self, config: Config) -> None:
+        """Load the configured model wrappers once before page work begins.
+
+        Model wrappers are process-wide caches.  Keeping preparation here makes
+        the normal CLI path backwards compatible, while the desktop scheduler
+        can coordinate this expensive step once for all concurrent pages.
         """
-        Translates a single image.
-
-        :param image: Input image.
-        :param config: Translation config.
-        :param image_name: Deprecated parameter, kept for compatibility.
-        :return: Translation context.
-        """
-        await self._report_progress('running_pre_translation_hooks')
-
-        ctx = Context()
-        ctx.input = image
-        ctx.result = None
-        ctx.verbose = self.verbose
-
-        # 设置图片上下文以生成调试图片子文件夹
-        self._set_image_context(config, image)
-        
-        # 保存debug文件夹信息到Context中（用于Web模式的缓存访问）
-        # 在web模式下总是保存，不仅仅是verbose模式
-        ctx.debug_folder = self._get_image_subfolder()
-        
-        # 保存原始输入图片用于调试
-        if self.verbose:
-            try:
-                input_img = np.array(image)
-                if len(input_img.shape) == 3:  # 彩色图片，转换BGR顺序
-                    input_img = cv2.cvtColor(input_img, cv2.COLOR_RGB2BGR)
-                result_path = self._result_path('input.png')
-                success = cv2.imwrite(result_path, input_img)
-                if not success:
-                    logger.warning(f"Failed to save debug image: {result_path}")
-            except Exception as e:
-                logger.error(f"Error saving input.png debug image: {e}")
-                logger.debug(f"Exception details: {traceback.format_exc()}")
-
-        # preload and download models (not strictly necessary, remove to lazy load)
-        if ( self.models_ttl == 0 ):
-            logger.info('Loading models')
-            if config.upscale.upscale_ratio:
-                await prepare_upscaling(config.upscale.upscaler, self._model_progress_callback('图像放大模型'))
-            await prepare_detection(config.detector.detector, self._model_progress_callback('文本检测模型'))
-            await prepare_ocr(config.ocr.ocr, self.device, self._model_progress_callback('OCR 模型'))
-            await prepare_inpainting(config.inpainter.inpainter, self.device, self._model_progress_callback('背景修复模型'))
-            await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'), config.translator)
-            if config.colorizer.colorizer != Colorizer.none:
-                await prepare_colorization(config.colorizer.colorizer, self._model_progress_callback('上色模型'))
-
-        # translate
-        ctx = await self._translate(config, ctx)
-
-        # 在翻译流程的最后保存翻译结果，确保保存的是最终结果（包括重试后的结果）
-        # Save translation results at the end of translation process to ensure final results are saved
-        if not skip_context_save and ctx.text_regions:
-            # 汇总本页翻译，供下一页做上文
-            page_translations = {r.text_raw if hasattr(r, "text_raw") else r.text: r.translation
-                                 for r in ctx.text_regions}
-            self.all_page_translations.append(page_translations)
-
-            # 同时保存原文用于并发模式的上下文
-            page_original_texts = {i: (r.text_raw if hasattr(r, "text_raw") else r.text)
-                                  for i, r in enumerate(ctx.text_regions)}
-            self._original_page_texts.append(page_original_texts)
-
-        return ctx
-
-    async def _translate(self, config: Config, ctx: Context) -> Context:
-        # Start the background cleanup job once if not already started.
-        if self._detector_cleanup_task is None:
-            self._detector_cleanup_task = asyncio.create_task(self._detector_cleanup_job())
-        # -- Colorization
-        if config.colorizer.colorizer != Colorizer.none:
-            await self._report_progress('colorizing')
-            try:
-                ctx.img_colorized = await self._run_colorizer(config, ctx)
-            except Exception as e:  
-                logger.error(f"Error during colorizing:\n{traceback.format_exc()}")  
-                if not self.ignore_errors:  
-                    raise  
-                ctx.img_colorized = ctx.input  # Fallback to input image if colorization fails
-
-        else:
-            ctx.img_colorized = ctx.input
-
-        # -- Upscaling
-        # The default text detector doesn't work very well on smaller images, might want to
-        # consider adding automatic upscaling on certain kinds of small images.
+        if self.models_ttl != 0:
+            return
+        logger.info('Loading models')
         if config.upscale.upscale_ratio:
-            await self._report_progress('upscaling')
-            try:
-                ctx.upscaled = await self._run_upscaling(config, ctx)
-            except Exception as e:  
-                logger.error(f"Error during upscaling:\n{traceback.format_exc()}")  
-                if not self.ignore_errors:  
-                    raise  
-                ctx.upscaled = ctx.img_colorized # Fallback to colorized (or input) image if upscaling fails
-        else:
-            ctx.upscaled = ctx.img_colorized
+            await prepare_upscaling(config.upscale.upscaler, self._model_progress_callback('图像放大模型'))
+        await prepare_detection(config.detector.detector, self._model_progress_callback('文本检测模型'))
+        await prepare_ocr(config.ocr.ocr, self.device, self._model_progress_callback('OCR 模型'))
+        await prepare_inpainting(config.inpainter.inpainter, self.device, self._model_progress_callback('背景修复模型'))
+        await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'), config.translator)
+        if config.colorizer.colorizer != Colorizer.none:
+            await prepare_colorization(config.colorizer.colorizer, self._model_progress_callback('上色模型'))
 
-        ctx.img_rgb, ctx.img_alpha = load_image(ctx.upscaled)
-
-        # -- Detection
-        await self._report_progress('detection')
-        try:
-            ctx.textlines, ctx.mask_raw, ctx.mask = await self._run_detection(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during detection:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.textlines = [] 
-            ctx.mask_raw = None
-            ctx.mask = None
-
-        if self.verbose and ctx.mask_raw is not None:
-            cv2.imwrite(self._result_path('mask_raw.png'), ctx.mask_raw)
-
-        if not ctx.textlines:
-            await self._report_progress('skip-no-regions', True)
-            # If no text was found result is intermediate image product
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-
-        if self.verbose:
-            img_bbox_raw = np.copy(ctx.img_rgb)
-            for txtln in ctx.textlines:
-                cv2.polylines(img_bbox_raw, [txtln.pts], True, color=(255, 0, 0), thickness=2)
-            cv2.imwrite(self._result_path('bboxes_unfiltered.png'), cv2.cvtColor(img_bbox_raw, cv2.COLOR_RGB2BGR))
-
-        # -- OCR
-        await self._report_progress('ocr')
-        try:
-            ctx.textlines = await self._run_ocr(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during ocr:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.textlines = [] # Fallback to empty textlines if OCR fails
-
-        if not ctx.textlines:
-            await self._report_progress('skip-no-text', True)
-            # If no text was found result is intermediate image product
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-
-        # -- Textline merge
-        await self._report_progress('textline_merge')
-        try:
-            ctx.text_regions = await self._run_textline_merge(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during textline_merge:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.text_regions = [] # Fallback to empty text_regions if textline merge fails
-
-        if self.verbose and ctx.text_regions:
-            show_panels = not config.force_simple_sort  # 当不使用简单排序时显示panel
-            bboxes = visualize_textblocks(cv2.cvtColor(ctx.img_rgb, cv2.COLOR_BGR2RGB), ctx.text_regions, 
-                                        show_panels=show_panels, img_rgb=ctx.img_rgb, right_to_left=config.render.rtl)
-            cv2.imwrite(self._result_path('bboxes.png'), bboxes)
-
-        # Apply pre-dictionary after textline merge
-        pre_dict_source = config.translator.pre_dict if config.translator.pre_dict is not None else self.pre_dict
-        pre_dict = load_dictionary(pre_dict_source)
-        pre_replacements = []
-        for region in ctx.text_regions:
-            original = region.text  
-            region.text = apply_dictionary(region.text, pre_dict)
-            if original != region.text:
-                pre_replacements.append(f"{original} => {region.text}")
-
-        if pre_replacements:
-            logger.info("Pre-translation replacements:")
-            for replacement in pre_replacements:
-                logger.info(replacement)
-        else:
-            logger.info("No pre-translation replacements made.")
-            
-        # -- Translation
-        await self._report_progress('translating')
-        try:
-            ctx.text_regions = await self._run_text_translation(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during translating:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.text_regions = [] # Fallback to empty text_regions if translation fails
-
-        await self._report_progress('after-translating')
-
-        if not ctx.text_regions:
-            await self._report_progress('error-translating', True)
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-        elif ctx.text_regions == 'cancel':
-            await self._report_progress('cancelled', True)
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-
-        # -- Mask refinement
-        # (Delayed to take advantage of the region filtering done after ocr and translation)
-        if ctx.mask is None:
-            await self._report_progress('mask-generation')
-            try:
-                ctx.mask = await self._run_mask_refinement(config, ctx)
-            except Exception as e:  
-                logger.error(f"Error during mask-generation:\n{traceback.format_exc()}")  
-                if not self.ignore_errors:  
-                    raise 
-                ctx.mask = ctx.mask_raw if ctx.mask_raw is not None else np.zeros_like(ctx.img_rgb, dtype=np.uint8)[:,:,0] # Fallback to raw mask or empty mask
-
-        if self.verbose and ctx.mask is not None:
-            inpaint_input_img = await dispatch_inpainting(Inpainter.none, ctx.img_rgb, ctx.mask, config.inpainter,config.inpainter.inpainting_size,
-                                                          self.device, self.verbose)
-            cv2.imwrite(self._result_path('inpaint_input.png'), cv2.cvtColor(inpaint_input_img, cv2.COLOR_RGB2BGR))
-            cv2.imwrite(self._result_path('mask_final.png'), ctx.mask)
-
-        # -- Inpainting
-        await self._report_progress('inpainting')
-        try:
-            ctx.img_inpainted = await self._run_inpainting(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during inpainting:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise
-            else:
-                ctx.img_inpainted = ctx.img_rgb
-        ctx.gimp_mask = np.dstack((cv2.cvtColor(ctx.img_inpainted, cv2.COLOR_RGB2BGR), ctx.mask))
-
-        if self.verbose:
-            try:
-                inpainted_path = self._result_path('inpainted.png')
-                success = cv2.imwrite(inpainted_path, cv2.cvtColor(ctx.img_inpainted, cv2.COLOR_RGB2BGR))
-                if not success:
-                    logger.warning(f"Failed to save debug image: {inpainted_path}")
-            except Exception as e:
-                logger.error(f"Error saving inpainted.png debug image: {e}")
-                logger.debug(f"Exception details: {traceback.format_exc()}")
-        # -- Rendering
-        await self._report_progress('rendering')
-
-        # 在rendering状态后立即发送文件夹信息，用于前端精确检查final.png
-        if hasattr(self, '_progress_hooks') and self._current_image_context:
-            folder_name = self._current_image_context['subfolder']
-            # 发送特殊格式的消息，前端可以解析
-            await self._report_progress(f'rendering_folder:{folder_name}')
-
-        try:
-            ctx.img_rendered = await self._run_text_rendering(config, ctx)
-        except Exception as e:
-            logger.error(f"Error during rendering:\n{traceback.format_exc()}")
-            if not self.ignore_errors:
-                raise
-            ctx.img_rendered = ctx.img_inpainted # Fallback to inpainted (or original RGB) image if rendering fails
-
-        await self._report_progress('finished', True)
-        ctx.result = dump_image(ctx.input, ctx.img_rendered, ctx.img_alpha)
-
-        return await self._revert_upscale(config, ctx)
-    
-    # If `revert_upscaling` is True, revert to input size
-    # Else leave `ctx` as-is
     async def _revert_upscale(self, config: Config, ctx: Context):
         if config.upscale.revert_upscaling:
             await self._report_progress('downscaling')
@@ -765,19 +495,6 @@ class MangaTranslator:
             torch.cuda.empty_cache()  # empty CUDA cache
         elif torch.xpu.is_available():
             torch.xpu.empty_cache()
-
-    # Background models cleanup job.
-    async def _detector_cleanup_job(self):
-        while True:
-            if self.models_ttl == 0:
-                await asyncio.sleep(1)
-                continue
-            now = time.time()
-            for (tool, model), last_used in list(self._model_usage_timestamps.items()):
-                if now - last_used > self.models_ttl:
-                    await self._unload_model(tool, model)
-                    del self._model_usage_timestamps[(tool, model)]
-            await asyncio.sleep(1)
 
     async def _run_ocr(self, config: Config, ctx: Context):
         current_time = time.time()
@@ -1049,369 +766,10 @@ class MangaTranslator:
         context_type = "original text" if use_original_text else "translation results"
         return f"Here are the previous {context_type} for reference:\n" + "\n".join(numbered)
 
-    async def _dispatch_with_context(self, config: Config, texts: list[str], ctx: Context):
-        # 计算实际要使用的上下文页数和跳过的空页数
-        # Calculate the actual number of context pages to use and empty pages to skip
-        done_pages = self.all_page_translations
-        if self.context_size > 0 and done_pages:
-            pages_expected = min(self.context_size, len(done_pages))
-            non_empty_pages = [
-                page for page in done_pages
-                if any(sent.strip() for sent in page.values())
-            ]
-            pages_used = min(self.context_size, len(non_empty_pages))
-            skipped = pages_expected - pages_used
-        else:
-            pages_used = skipped = 0
-
-        if self.context_size > 0:
-            logger.info(f"Context-aware translation enabled with {self.context_size} pages of history")
-
-        # 构建上下文字符串
-        # Build the context string
-        prev_ctx = self._build_prev_context()
-
-        # 如果是 ChatGPT 或 ChatGPT2Stage 翻译器，则专门处理上下文注入
-        # Special handling for ChatGPT and ChatGPT2Stage translators: inject context
-        if config.translator.translator in [Translator.chatgpt, Translator.chatgpt_2stage]:
-            if config.translator.translator == Translator.chatgpt:
-                from .translators.chatgpt import OpenAITranslator
-                translator = OpenAITranslator()
-            else:  # chatgpt_2stage
-                from .translators.chatgpt_2stage import ChatGPT2StageTranslator
-                translator = ChatGPT2StageTranslator()
-                
-            translator.parse_args(config.translator)
-            translator.set_prev_context(prev_ctx)
-
-            if pages_used > 0:
-                context_count = prev_ctx.count("<|")
-                logger.info(f"Carrying {pages_used} pages of context, {context_count} sentences as translation reference")
-            if skipped > 0:
-                logger.warning(f"Skipped {skipped} pages with no sentences")
-                
-
-            
-            # ChatGPT2Stage 需要传递 ctx 参数，普通 ChatGPT 不需要
-            if config.translator.translator == Translator.chatgpt_2stage:
-                # 添加result_path_callback到Context，让translator可以保存bboxes_fixed.png
-                ctx.result_path_callback = self._result_path
-                return await translator._translate(ctx.from_lang, config.translator.target_lang, texts, ctx)
-            else:
-                return await translator._translate(ctx.from_lang, config.translator.target_lang, texts)
-
-
-        return await dispatch_translation(
-            config.translator.translator_gen,
-            texts,
-            config.translator,
-            self.use_mtpe,
-            ctx,
-            'cpu' if self._gpu_limited_memory else self.device
-        )
-
-    async def _run_text_translation(self, config: Config, ctx: Context):
-        # 检查text_regions是否为None或空
-        if not ctx.text_regions:
-            return []
-            
-        # 如果设置了prep_manual则将translator设置为none，防止token浪费
-        # Set translator to none to provent token waste if prep_manual is True  
-        if self.prep_manual:  
-            config.translator.translator = Translator.none
-    
-        current_time = time.time()
-        self._model_usage_timestamps[("translation", config.translator.translator)] = current_time
-
-        # 为none翻译器添加特殊处理  
-        # Add special handling for none translator  
-        if config.translator.translator == Translator.none:  
-            # 使用none翻译器时，为所有文本区域设置必要的属性  
-            # When using none translator, set necessary properties for all text regions  
-            for region in ctx.text_regions:  
-                region.translation = ""  # 空翻译将创建空白区域 / Empty translation will create blank areas  
-                region.target_lang = config.translator.target_lang  
-                region._alignment = config.render.alignment  
-                region._direction = config.render.direction    
-            return ctx.text_regions  
-
-        # 以下翻译处理仅在非none翻译器或有none翻译器但没有prep_manual时执行  
-        # Translation processing below only happens for non-none translator or none translator without prep_manual  
-        if self.load_text:  
-            input_filename = os.path.splitext(os.path.basename(self.input_files[0]))[0]  
-            with open(self._result_path(f"{input_filename}_translations.txt"), "r") as f:  
-                    translated_sentences = json.load(f)  
-        else:  
-            # 如果是none翻译器，不需要调用翻译服务，文本已经设置为空  
-            # If using none translator, no need to call translation service, text is already set to empty  
-            if config.translator.translator != Translator.none:  
-                # 自动给 ChatGPT 加上下文，其他翻译器不改变
-                # Automatically add context to ChatGPT, no change for other translators
-                texts = [region.text for region in ctx.text_regions]
-                translated_sentences = \
-                    await self._dispatch_with_context(config, texts, ctx)
-            else:  
-                # 对于none翻译器，创建一个空翻译列表  
-                # For none translator, create an empty translation list  
-                translated_sentences = ["" for _ in ctx.text_regions]  
-
-            # Save translation if args.save_text is set and quit  
-            if self.save_text:  
-                input_filename = os.path.splitext(os.path.basename(self.input_files[0]))[0]  
-                with open(self._result_path(f"{input_filename}_translations.txt"), "w") as f:  
-                    json.dump(translated_sentences, f, indent=4, ensure_ascii=False)  
-                print("Don't continue if --save-text is used")  
-                exit(-1)  
-
-        # 如果不是none翻译器或者是none翻译器但没有prep_manual  
-        # If not none translator or none translator without prep_manual  
-        if config.translator.translator != Translator.none or not self.prep_manual:  
-            for region, translation in zip(ctx.text_regions, translated_sentences):  
-                if config.render.uppercase:  
-                    translation = translation.upper()  
-                elif config.render.lowercase:  
-                    translation = translation.lower()  # 修正：应该是lower而不是upper  
-                region.translation = translation  
-                region.target_lang = config.translator.target_lang  
-                region._alignment = config.render.alignment  
-                region._direction = config.render.direction  
-
-        # Punctuation correction logic. for translators often incorrectly change quotation marks from the source language to those commonly used in the target language.
-        check_items = [
-            # 圆括号处理
-            ["(", "（", "「", "【"],
-            ["（", "(", "「", "【"],
-            [")", "）", "」", "】"],
-            ["）", ")", "」", "】"],
-            
-            # 方括号处理
-            ["[", "［", "【", "「"],
-            ["［", "[", "【", "「"],
-            ["]", "］", "】", "」"],
-            ["］", "]", "】", "」"],
-            
-            # 引号处理
-            ["「", "“", "‘", "『", "【"],
-            ["」", "”", "’", "』", "】"],
-            ["『", "“", "‘", "「", "【"],
-            ["』", "”", "’", "」", "】"],
-            
-            # 新增【】处理
-            ["【", "(", "（", "「", "『", "["],
-            ["】", ")", "）", "」", "』", "]"],
-        ]
-
-        replace_items = [
-            ["「", "“"],
-            ["「", "‘"],
-            ["」", "”"],
-            ["」", "’"],
-            ["【", "["],  
-            ["】", "]"],  
-        ]
-
-        for region in ctx.text_regions:
-            if region.text and region.translation:
-                if '『' in region.text and '』' in region.text:
-                    quote_type = '『』'
-                elif '「' in region.text and '」' in region.text:
-                    quote_type = '「」'
-                elif '【' in region.text and '】' in region.text: 
-                    quote_type = '【】'
-                else:
-                    quote_type = None
-                
-                if quote_type:
-                    src_quote_count = region.text.count(quote_type[0])
-                    dst_dquote_count = region.translation.count('"')
-                    dst_fwquote_count = region.translation.count('＂')
-                    
-                    if (src_quote_count > 0 and
-                        (src_quote_count == dst_dquote_count or src_quote_count == dst_fwquote_count) and
-                        not region.translation.isascii()):
-                        
-                        if quote_type == '「」':
-                            region.translation = re.sub(r'"([^"]*)"', r'「\1」', region.translation)
-                        elif quote_type == '『』':
-                            region.translation = re.sub(r'"([^"]*)"', r'『\1』', region.translation)
-                        elif quote_type == '【】':  
-                            region.translation = re.sub(r'"([^"]*)"', r'【\1】', region.translation)
-
-                # === 优化后的数量判断逻辑 ===
-                # === Optimized quantity judgment logic ===
-                for v in check_items:
-                    num_src_std = region.text.count(v[0])
-                    num_src_var = sum(region.text.count(t) for t in v[1:])
-                    num_dst_std = region.translation.count(v[0])
-                    num_dst_var = sum(region.translation.count(t) for t in v[1:])
-                    
-                    if (num_src_std > 0 and
-                        num_src_std != num_src_var and
-                        num_src_std == num_dst_std + num_dst_var):
-                        for t in v[1:]:
-                            region.translation = region.translation.replace(t, v[0])
-
-                # 强制替换规则
-                # Forced replacement rules
-                for v in replace_items:
-                    region.translation = region.translation.replace(v[1], v[0])
-
-        # 注意：翻译结果的保存移动到了翻译流程的最后，确保保存的是最终结果而不是重试前的结果
-
-        # Apply post dictionary after translating
-        post_dict_source = config.translator.post_dict if config.translator.post_dict is not None else self.post_dict
-        post_dict = load_dictionary(post_dict_source)
-        post_replacements = []  
-        for region in ctx.text_regions:  
-            original = region.translation  
-            region.translation = apply_dictionary(region.translation, post_dict)
-            if original != region.translation:  
-                post_replacements.append(f"{original} => {region.translation}")  
-
-        if post_replacements:  
-            logger.info("Post-translation replacements:")  
-            for replacement in post_replacements:  
-                logger.info(replacement)  
-        else:  
-            logger.info("No post-translation replacements made.")
-
-        # 译后检查和重试逻辑 - 第一阶段：单个region幻觉检测
-        failed_regions = []
-        if config.translator.enable_post_translation_check:
-            logger.info("Starting post-translation check...")
-            
-            # 单个region级别的幻觉检测（在过滤前进行）
-            for region in ctx.text_regions:
-                if region.translation and region.translation.strip():
-                    # 只检查重复内容幻觉，不进行页面级目标语言检查
-                    if await self._check_repetition_hallucination(
-                        region.translation, 
-                        config.translator.post_check_repetition_threshold,
-                        silent=False
-                    ):
-                        failed_regions.append(region)
-            
-            # 对失败的区域进行重试
-            if failed_regions:
-                logger.warning(f"Found {len(failed_regions)} regions that failed repetition check, starting retry...")
-                for region in failed_regions:
-                    await self._retry_translation_with_validation(region, config, ctx)
-                logger.info("Repetition check retry finished.")
-
-        # 译后检查和重试逻辑 - 第二阶段：页面级目标语言检查（使用过滤后的区域）
-        if config.translator.enable_post_translation_check:
-            
-            # 页面级目标语言检查（使用过滤后的区域数量）
-            page_lang_check_result = True
-            if ctx.text_regions and len(ctx.text_regions) > 5:
-                logger.info(f"Starting page-level target language check with {len(ctx.text_regions)} regions...")
-                page_lang_check_result = await self._check_target_language_ratio(
-                    ctx.text_regions,
-                    config.translator.target_lang,
-                    min_ratio=0.5
-                )
-                
-                if not page_lang_check_result:
-                    logger.warning("Page-level target language ratio check failed")
-                    
-                    # 第二阶段：整个批次重新翻译逻辑
-                    max_batch_retry = config.translator.post_check_max_retry_attempts
-                    batch_retry_count = 0
-                    
-                    while batch_retry_count < max_batch_retry and not page_lang_check_result:
-                        batch_retry_count += 1
-                        logger.warning(f"Starting batch retry {batch_retry_count}/{max_batch_retry} for page-level target language check...")
-                        
-                        # 重新翻译所有区域
-                        original_texts = []
-                        for region in ctx.text_regions:
-                            if hasattr(region, 'text') and region.text:
-                                original_texts.append(region.text)
-                            else:
-                                original_texts.append("")
-                        
-                        if original_texts:
-                            try:
-                                # 重新批量翻译
-                                logger.info(f"Retrying translation for {len(original_texts)} regions...")
-                                new_translations = await self._batch_translate_texts(original_texts, config, ctx)
-                                
-                                # 更新翻译结果到regions
-                                for i, region in enumerate(ctx.text_regions):
-                                    if i < len(new_translations) and new_translations[i]:
-                                        old_translation = region.translation
-                                        region.translation = new_translations[i]
-                                        logger.debug(f"Region {i+1} translation updated: '{old_translation}' -> '{new_translations[i]}'")
-                                    
-                                # 重新检查目标语言比例
-                                logger.info(f"Re-checking page-level target language ratio after batch retry {batch_retry_count}...")
-                                page_lang_check_result = await self._check_target_language_ratio(
-                                    ctx.text_regions,
-                                    config.translator.target_lang,
-                                    min_ratio=0.5
-                                )
-                                
-                                if page_lang_check_result:
-                                    logger.info(f"Page-level target language check passed")
-                                    break
-                                else:
-                                    logger.warning(f"Page-level target language check still failed")
-                                    
-                            except Exception as e:
-                                logger.error(f"Error during batch retry {batch_retry_count}: {e}")
-                                break
-                        else:
-                            logger.warning("No text found for batch retry")
-                            break
-                    
-                    if not page_lang_check_result:
-                        logger.error(f"Page-level target language check failed after all {max_batch_retry} batch retries")
-                else:
-                    logger.info("Page-level target language ratio check passed")
-            else:
-                logger.info(f"Skipping page-level target language check: only {len(ctx.text_regions)} regions (threshold: 5)")
-            
-            # 统一的成功信息
-            if page_lang_check_result:
-                logger.info("All translation regions passed post-translation check.")
-            else:
-                logger.warning("Some translation regions failed post-translation check.")
-
-        # 过滤逻辑（简化版本，保留主要过滤条件）
-        new_text_regions = []
-        for region in ctx.text_regions:
-            should_filter = False
-            filter_reason = ""
-
-            trans_str = str(region.translation or "").strip()
-            if not trans_str:
-                should_filter = True
-                filter_reason = "Translation contain blank areas"
-            elif config.translator.translator != Translator.none:
-                if trans_str.isnumeric():
-                    should_filter = True
-                    filter_reason = "Numeric translation"
-                elif config.filter_text and matches_filter_text(config.re_filter_text, trans_str):
-                    should_filter = True
-                    filter_reason = f"Matched filter text: {config.filter_text}"
-                elif not config.translator.translator == Translator.original:
-                    text_equal = str(region.text or "").lower().strip() == trans_str.lower()
-                    if text_equal and (config.translator.target_lang or '').upper() not in _CJK_TARGET_LANGS:
-                        should_filter = True
-                        filter_reason = "Translation identical to original"
-
-            if should_filter:
-                if region.translation.strip():
-                    logger.info(f'Filtered out: {region.translation}')
-                    logger.info(f'Reason: {filter_reason}')
-            else:
-                new_text_regions.append(region)
-
-        return new_text_regions
-
     async def _run_mask_refinement(self, config: Config, ctx: Context):
+        kernel_size = self.kernel_size if self.kernel_size is not None else config.kernel_size
         return await dispatch_mask_refinement(ctx.text_regions, ctx.img_rgb, ctx.mask_raw, 'fit_text',
-                                              config.mask_dilation_offset, config.ocr.ignore_bubble, self.verbose,self.kernel_size)
+                                              config.mask_dilation_offset, config.ocr.ignore_bubble, self.verbose, kernel_size)
 
     async def _run_inpainting(self, config: Config, ctx: Context):
         current_time = time.time()
@@ -1507,6 +865,10 @@ class MangaTranslator:
 
     def add_progress_hook(self, ph):
         self._progress_hooks.append(ph)
+
+    def remove_progress_hook(self, ph):
+        if ph in self._progress_hooks:
+            self._progress_hooks.remove(ph)
 
     def _get_model_wrapper(self, component: str, key: str):
         """Resolve one local model without loading it into memory."""
@@ -1626,360 +988,6 @@ class MangaTranslator:
                 logger.error(LOG_MESSAGES_ERROR[state])
 
         self.add_progress_hook(ph)
-
-    async def translate_batch(self, images_with_configs: List[tuple], batch_size: int = None, image_names: List[str] = None) -> List[Context]:
-        """
-        批量翻译多张图片，在翻译阶段进行批量处理以提高效率
-        Args:
-            images_with_configs: List of (image, config) tuples
-            batch_size: 批量大小，如果为None则使用实例的batch_size
-            image_names: 已弃用的参数，保留用于兼容性
-        Returns:
-            List of Context objects with translation results
-        """
-        batch_size = batch_size or self.batch_size
-        if batch_size <= 1:
-            # 不使用批量处理时，回到原来的逐个处理方式
-            logger.debug('Batch size <= 1, switching to individual processing mode')
-            results = []
-            for i, (image, config) in enumerate(images_with_configs):
-                ctx = await self.translate(image, config)  # 单页翻译时正常保存上下文
-                results.append(ctx)
-            return results
-        
-        logger.debug(f'Starting batch translation: {len(images_with_configs)} images, batch size: {batch_size}')
-        
-        # 简化的内存检查
-        memory_optimization_enabled = not self.disable_memory_optimization
-        if not memory_optimization_enabled:
-            logger.debug('Memory optimization disabled for batch translation')
-        
-        results = []
-        
-        # 处理所有图片到翻译之前的步骤
-        logger.debug('Starting pre-processing phase...')
-        pre_translation_contexts = []
-        
-        for i, (image, config) in enumerate(images_with_configs):
-            logger.debug(f'Pre-processing image {i+1}/{len(images_with_configs)}')
-            
-            # 简化的内存检查
-            if memory_optimization_enabled:
-                try:
-                    import psutil
-                    memory_percent = psutil.virtual_memory().percent
-                    if memory_percent > 85:
-                        logger.warning(f'High memory usage during pre-processing: {memory_percent:.1f}%')
-                        import gc
-                        gc.collect()
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
-                        elif torch.xpu.is_available():
-                            torch.xpu.empty_cache()
-                except ImportError:
-                    pass  # psutil 不可用时忽略
-                except Exception as e:
-                    logger.debug(f'Memory check failed: {e}')
-                
-            try:
-                # 为批量处理中的每张图片设置上下文
-                self._set_image_context(config, image)
-                # 保存图片上下文，确保后处理阶段使用相同的文件夹
-                if self._current_image_context:
-                    image_md5 = self._current_image_context['file_md5']
-                    self._save_current_image_context(image_md5)
-                ctx = await self._translate_until_translation(image, config)
-                # 保存图片上下文到Context对象中，用于后续批量处理
-                if self._current_image_context:
-                    ctx.image_context = self._current_image_context.copy()
-                # 保存verbose标志到Context对象中
-                ctx.verbose = self.verbose
-                pre_translation_contexts.append((ctx, config))
-                logger.debug(f'Image {i+1} pre-processing successful')
-            except MemoryError as e:
-                logger.error(f'Memory error in pre-processing image {i+1}: {e}')
-                if not memory_optimization_enabled:
-                    logger.error('Consider enabling memory optimization')
-                    raise
-                    
-                # 尝试降级处理
-                try:
-                    logger.warning(f'Image {i+1} attempting fallback processing...')
-                    import copy
-                    recovery_config = copy.deepcopy(config)
-                    
-                    # 强制清理
-                    import gc
-                    gc.collect()
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                    elif torch.xpu.is_available():
-                        torch.xpu.empty_cache()
-                    
-                    # 重新设置图片上下文
-                    self._set_image_context(recovery_config, image)
-                    # 保存fallback图片上下文
-                    if self._current_image_context:
-                        image_md5 = self._current_image_context['file_md5']
-                        self._save_current_image_context(image_md5)
-                    ctx = await self._translate_until_translation(image, recovery_config)
-                    # 保存图片上下文到Context对象中
-                    if self._current_image_context:
-                        ctx.image_context = self._current_image_context.copy()
-                    # 保存verbose标志到Context对象中
-                    ctx.verbose = self.verbose
-                    pre_translation_contexts.append((ctx, recovery_config))
-                    logger.info(f'Image {i+1} fallback processing successful')
-                except Exception as retry_error:
-                    logger.error(f'Image {i+1} fallback processing also failed: {retry_error}')
-                    # 创建空context作为占位符
-                    ctx = Context()
-                    ctx.input = image
-                    ctx.text_regions = []  # 确保text_regions被初始化为空列表
-                    pre_translation_contexts.append((ctx, config))
-            except Exception as e:
-                logger.error(f'Image {i+1} pre-processing error: {e}')
-                # 创建空context作为占位符
-                ctx = Context()
-                ctx.input = image
-                ctx.text_regions = []  # 确保text_regions被初始化为空列表
-                pre_translation_contexts.append((ctx, config))
-        
-        if not pre_translation_contexts:
-            logger.warning('No images pre-processed successfully')
-            return results
-            
-        logger.debug(f'Pre-processing completed: {len(pre_translation_contexts)} images')
-            
-        # 批量翻译处理
-        logger.debug('Starting batch translation phase...')
-        try:
-            if self.batch_concurrent:
-                logger.info(f'Using concurrent mode for batch translation')
-                translated_contexts = await self._concurrent_translate_contexts(pre_translation_contexts)
-            else:
-                logger.debug(f'Using standard batch mode for translation')
-                translated_contexts = await self._batch_translate_contexts(pre_translation_contexts, batch_size)
-        except MemoryError as e:
-            logger.error(f'Memory error in batch translation: {e}')
-            if not memory_optimization_enabled:
-                logger.error('Consider enabling memory optimization')
-                raise
-                
-            logger.warning('Batch translation failed, switching to individual page translation mode...')
-            # 降级到每页逐个翻译
-            translated_contexts = []
-            for ctx, config in pre_translation_contexts:
-                try:
-                    if ctx.text_regions:  # 检查text_regions是否不为None且不为空
-                        # 对整页进行翻译处理
-                        translated_texts = await self._batch_translate_texts([region.text for region in ctx.text_regions], config, ctx)
-                        
-                        # 将翻译结果应用到各个region
-                        for region, translation in zip(ctx.text_regions, translated_texts):
-                            region.translation = translation
-                            region.target_lang = config.translator.target_lang
-                            region._alignment = config.render.alignment
-                            region._direction = config.render.direction
-                    translated_contexts.append((ctx, config))
-                    
-                    # 每页翻译后都清理内存
-                    import gc
-                    gc.collect()
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                    elif torch.xpu.is_available():
-                        torch.xpu.empty_cache()
-                        
-                except Exception as individual_error:
-                    logger.error(f'Individual page translation failed: {individual_error}')
-                    translated_contexts.append((ctx, config))
-        
-        # 完成翻译后的处理
-        logger.debug('Starting post-processing phase...')
-        for i, (ctx, config) in enumerate(translated_contexts):
-            try:
-                if ctx.text_regions:
-                    # 恢复预处理阶段保存的图片上下文，确保使用相同的文件夹
-                    # 通过图片计算MD5来恢复上下文
-                    from .utils.generic import get_image_md5
-                    image = ctx.input  # 从context中获取原始图片
-                    image_md5 = get_image_md5(image)
-                    if not self._restore_image_context(image_md5):
-                        # 如果恢复失败，作为fallback重新设置（理论上不应该发生）
-                        logger.warning(f"Failed to restore image context for MD5 {image_md5}, creating new context")
-                        self._set_image_context(config, image)
-                    ctx = await self._complete_translation_pipeline(ctx, config)
-                results.append(ctx)
-                logger.debug(f'Image {i+1} post-processing completed')
-            except Exception as e:
-                logger.error(f'Image {i+1} post-processing error: {e}')
-                results.append(ctx)
-        
-        logger.info(f'Batch translation completed: processed {len(results)} images')
-
-        # 批处理完成后，保存所有页面的最终翻译结果
-        for ctx in results:
-            if ctx.text_regions:
-                # 汇总本页翻译，供下一页做上文
-                page_translations = {r.text_raw if hasattr(r, "text_raw") else r.text: r.translation
-                                     for r in ctx.text_regions}
-                self.all_page_translations.append(page_translations)
-
-                # 同时保存原文用于并发模式的上下文
-                page_original_texts = {i: (r.text_raw if hasattr(r, "text_raw") else r.text)
-                                      for i, r in enumerate(ctx.text_regions)}
-                self._original_page_texts.append(page_original_texts)
-
-        # 清理批量处理的图片上下文缓存
-        self._saved_image_contexts.clear()
-        
-        return results
-
-    async def _translate_until_translation(self, image: Image.Image, config: Config) -> Context:
-        """
-        执行翻译之前的所有步骤（彩色化、上采样、检测、OCR、文本行合并）
-        """
-        ctx = Context()
-        ctx.input = image
-        ctx.result = None
-        
-        # 保存原始输入图片用于调试
-        if self.verbose:
-            try:
-                input_img = np.array(image)
-                if len(input_img.shape) == 3:  # 彩色图片，转换BGR顺序
-                    input_img = cv2.cvtColor(input_img, cv2.COLOR_RGB2BGR)
-                result_path = self._result_path('input.png')
-                success = cv2.imwrite(result_path, input_img)
-                if not success:
-                    logger.warning(f"Failed to save debug image: {result_path}")
-            except Exception as e:
-                logger.error(f"Error saving input.png debug image: {e}")
-                logger.debug(f"Exception details: {traceback.format_exc()}")
-
-        # preload and download models (not strictly necessary, remove to lazy load)
-        if ( self.models_ttl == 0 ):
-            logger.info('Loading models')
-            if config.upscale.upscale_ratio:
-                await prepare_upscaling(config.upscale.upscaler, self._model_progress_callback('图像放大模型'))
-            await prepare_detection(config.detector.detector, self._model_progress_callback('文本检测模型'))
-            await prepare_ocr(config.ocr.ocr, self.device, self._model_progress_callback('OCR 模型'))
-            await prepare_inpainting(config.inpainter.inpainter, self.device, self._model_progress_callback('背景修复模型'))
-            await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'), config.translator)
-            if config.colorizer.colorizer != Colorizer.none:
-                await prepare_colorization(config.colorizer.colorizer, self._model_progress_callback('上色模型'))
-
-        # Start the background cleanup job once if not already started.
-        if self._detector_cleanup_task is None:
-            self._detector_cleanup_task = asyncio.create_task(self._detector_cleanup_job())
-
-        # -- Colorization
-        if config.colorizer.colorizer != Colorizer.none:
-            await self._report_progress('colorizing')
-            try:
-                ctx.img_colorized = await self._run_colorizer(config, ctx)
-            except Exception as e:  
-                logger.error(f"Error during colorizing:\n{traceback.format_exc()}")  
-                if not self.ignore_errors:  
-                    raise  
-                ctx.img_colorized = ctx.input
-        else:
-            ctx.img_colorized = ctx.input
-
-        # -- Upscaling
-        if config.upscale.upscale_ratio:
-            await self._report_progress('upscaling')
-            try:
-                ctx.upscaled = await self._run_upscaling(config, ctx)
-            except Exception as e:  
-                logger.error(f"Error during upscaling:\n{traceback.format_exc()}")  
-                if not self.ignore_errors:  
-                    raise  
-                ctx.upscaled = ctx.img_colorized
-        else:
-            ctx.upscaled = ctx.img_colorized
-
-        ctx.img_rgb, ctx.img_alpha = load_image(ctx.upscaled)
-
-        # -- Detection
-        await self._report_progress('detection')
-        try:
-            ctx.textlines, ctx.mask_raw, ctx.mask = await self._run_detection(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during detection:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.textlines = [] 
-            ctx.mask_raw = None
-            ctx.mask = None
-
-        if self.verbose and ctx.mask_raw is not None:
-            cv2.imwrite(self._result_path('mask_raw.png'), ctx.mask_raw)
-
-        if not ctx.textlines:
-            await self._report_progress('skip-no-regions', True)
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-
-        if self.verbose:
-            img_bbox_raw = np.copy(ctx.img_rgb)
-            for txtln in ctx.textlines:
-                cv2.polylines(img_bbox_raw, [txtln.pts], True, color=(255, 0, 0), thickness=2)
-            cv2.imwrite(self._result_path('bboxes_unfiltered.png'), cv2.cvtColor(img_bbox_raw, cv2.COLOR_RGB2BGR))
-
-        # -- OCR
-        await self._report_progress('ocr')
-        try:
-            ctx.textlines = await self._run_ocr(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during ocr:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.textlines = []
-
-        if not ctx.textlines:
-            await self._report_progress('skip-no-text', True)
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-
-        # -- Textline merge
-        await self._report_progress('textline_merge')
-        try:
-            ctx.text_regions = await self._run_textline_merge(config, ctx)
-        except Exception as e:  
-            logger.error(f"Error during textline_merge:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise 
-            ctx.text_regions = []
-
-        if self.verbose and ctx.text_regions:
-            show_panels = not config.force_simple_sort  # 当不使用简单排序时显示panel
-            bboxes = visualize_textblocks(cv2.cvtColor(ctx.img_rgb, cv2.COLOR_BGR2RGB), ctx.text_regions, 
-                                        show_panels=show_panels, img_rgb=ctx.img_rgb, right_to_left=config.render.rtl)
-            cv2.imwrite(self._result_path('bboxes.png'), bboxes)
-
-        # Apply pre-dictionary after textline merge
-        pre_dict = load_dictionary(self.pre_dict)
-        pre_replacements = []
-        for region in ctx.text_regions:
-            original = region.text  
-            region.text = apply_dictionary(region.text, pre_dict)
-            if original != region.text:
-                pre_replacements.append(f"{original} => {region.text}")
-
-        if pre_replacements:
-            logger.info("Pre-translation replacements:")
-            for replacement in pre_replacements:
-                logger.info(replacement)
-        else:
-            logger.info("No pre-translation replacements made.")
-
-        # 保存当前图片上下文到ctx中，用于并发翻译时的路径管理
-        if self._current_image_context:
-            ctx.image_context = self._current_image_context.copy()
-
-        return ctx
 
     async def _batch_translate_contexts(self, contexts_with_configs: List[tuple], batch_size: int) -> List[tuple]:
         """
@@ -2183,215 +1191,24 @@ class MangaTranslator:
                 results.extend(batch)
                 
             # 强制垃圾回收以释放内存
-            import gc
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            elif torch.xpu.is_available():
-                torch.xpu.empty_cache()
+            self._release_translation_batch_memory()
                 
         return results
 
-    async def _concurrent_translate_contexts(self, contexts_with_configs: List[tuple]) -> List[tuple]:
+    def _release_translation_batch_memory(self) -> None:
+        """Reclaim host/device memory after a translation batch.
+
+        Desktop pipeline instances skip this: cloud translation overlaps GPU
+        stages, and empty_cache() here would stall detection/OCR/inpaint.
         """
-        并发处理翻译步骤，为每个图片单独发送翻译请求，避免合并大批次
-        """
-
-        # 在并发模式下，先保存所有页面的原文用于上下文
-        batch_original_texts = []  # 存储当前批次的原文
-        if self.context_size > 0:
-            for i, (ctx, config) in enumerate(contexts_with_configs):
-                if ctx.text_regions:
-                    # 保存当前页面的原文
-                    page_texts = {}
-                    for j, region in enumerate(ctx.text_regions):
-                        page_texts[j] = region.text
-                    batch_original_texts.append(page_texts)
-
-                    # 确保 _original_page_texts 有足够的长度
-                    while len(self._original_page_texts) <= len(self.all_page_translations) + i:
-                        self._original_page_texts.append({})
-
-                    self._original_page_texts[len(self.all_page_translations) + i] = page_texts
-                else:
-                    batch_original_texts.append({})
-
-        async def translate_single_context(ctx_config_pair_with_index):
-            """翻译单个context的异步函数"""
-            ctx, config, page_index, batch_index = ctx_config_pair_with_index
-            try:
-                if not ctx.text_regions:
-                    return ctx, config
-
-                # 收集该context的所有文本
-                texts = [region.text for region in ctx.text_regions]
-
-                if not texts:
-                    return ctx, config
-
-                logger.debug(f'Translating {len(texts)} regions for single image in concurrent mode (page {page_index}, batch {batch_index})')
-
-                # 单独翻译这一张图片的文本，传递页面索引和批次索引用于正确的上下文
-                translated_texts = await self._batch_translate_texts(
-                    texts, config, ctx,
-                    page_index=page_index,
-                    batch_index=batch_index,
-                    batch_original_texts=batch_original_texts
-                )
-
-                # 将翻译结果分配回各个region
-                for i, region in enumerate(ctx.text_regions):
-                    if i < len(translated_texts):
-                        region.translation = translated_texts[i]
-                        region.target_lang = config.translator.target_lang
-                        region._alignment = config.render.alignment
-                        region._direction = config.render.direction
-                
-                # 应用后处理逻辑（括号修正、过滤等）
-                if ctx.text_regions:
-                    ctx.text_regions = await self._apply_post_translation_processing(ctx, config)
-                
-                # 单页目标语言检查（如果启用）
-                if config.translator.enable_post_translation_check and ctx.text_regions:
-                    page_lang_check_result = await self._check_target_language_ratio(
-                        ctx.text_regions,
-                        config.translator.target_lang,
-                        min_ratio=0.3  # 对单页使用更宽松的阈值
-                    )
-                    
-                    if not page_lang_check_result:
-                        logger.warning(f"Page-level target language check failed for single image")
-                        
-                        # 单页重试逻辑
-                        max_retry = config.translator.post_check_max_retry_attempts
-                        retry_count = 0
-                        
-                        while retry_count < max_retry and not page_lang_check_result:
-                            retry_count += 1
-                            logger.info(f"Retrying single image translation {retry_count}/{max_retry}")
-                            
-                            # 重新翻译
-                            original_texts = [region.text for region in ctx.text_regions if hasattr(region, 'text') and region.text]
-                            if original_texts:
-                                try:
-                                    new_translations = await self._batch_translate_texts(original_texts, config, ctx)
-                                    
-                                    # 更新翻译结果
-                                    text_idx = 0
-                                    for region in ctx.text_regions:
-                                        if hasattr(region, 'text') and region.text and text_idx < len(new_translations):
-                                            old_translation = region.translation
-                                            region.translation = new_translations[text_idx]
-                                            logger.debug(f"Region translation updated: '{old_translation}' -> '{new_translations[text_idx]}'")
-                                            text_idx += 1
-                                    
-                                    # 重新检查
-                                    page_lang_check_result = await self._check_target_language_ratio(
-                                        ctx.text_regions,
-                                        config.translator.target_lang,
-                                        min_ratio=0.3
-                                    )
-                                    
-                                    if page_lang_check_result:
-                                        logger.info(f"Single image target language check passed after retry {retry_count}")
-                                        break
-                                        
-                                except Exception as e:
-                                    logger.error(f"Error during single image retry {retry_count}: {e}")
-                                    break
-                            else:
-                                break
-                        
-                        if not page_lang_check_result:
-                            logger.warning(f"Single image target language check failed after all {max_retry} retries")
-                
-                # 过滤逻辑
-                if ctx.text_regions:
-                    new_text_regions = []
-                    for region in ctx.text_regions:
-                        should_filter = False
-                        filter_reason = ""
-
-                        trans_str = str(region.translation or "").strip()
-                        if not trans_str:
-                            should_filter = True
-                            filter_reason = "Translation contain blank areas"
-                        elif config.translator.translator != Translator.none:
-                            if trans_str.isnumeric():
-                                should_filter = True
-                                filter_reason = "Numeric translation"
-                            elif config.filter_text and matches_filter_text(config.re_filter_text, trans_str):
-                                should_filter = True
-                                filter_reason = f"Matched filter text: {config.filter_text}"
-                            elif not config.translator.translator == Translator.original:
-                                text_equal = str(region.text or "").lower().strip() == trans_str.lower()
-                                if text_equal and (config.translator.target_lang or '').upper() not in _CJK_TARGET_LANGS:
-                                    should_filter = True
-                                    filter_reason = "Translation identical to original"
-
-                        if should_filter:
-                            if region.translation.strip():
-                                logger.info(f'Filtered out: {region.translation}')
-                                logger.info(f'Reason: {filter_reason}')
-                        else:
-                            new_text_regions.append(region)
-                    ctx.text_regions = new_text_regions
-                
-                return ctx, config
-                
-            except Exception as e:
-                logger.error(f"Error in concurrent translation for single image: {e}")
-                if not self.ignore_errors:
-                    raise
-                # 错误时保持原文
-                if ctx.text_regions:
-                    for region in ctx.text_regions:
-                        region.translation = region.text
-                        region.target_lang = config.translator.target_lang
-                        region._alignment = config.render.alignment
-                        region._direction = config.render.direction
-                return ctx, config
-        
-        # 创建并发任务，为每个任务添加页面索引和批次索引
-        tasks = []
-        for i, ctx_config_pair in enumerate(contexts_with_configs):
-            # 计算当前页面在整个翻译序列中的索引
-            page_index = len(self.all_page_translations) + i
-            batch_index = i  # 在当前批次中的索引
-            ctx_config_pair_with_index = (*ctx_config_pair, page_index, batch_index)
-            task = asyncio.create_task(translate_single_context(ctx_config_pair_with_index))
-            tasks.append(task)
-        
-        logger.info(f'Starting concurrent translation of {len(tasks)} images...')
-        
-        # 等待所有任务完成
-        try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        except Exception as e:
-            logger.error(f"Error in concurrent translation gather: {e}")
-            raise
-        
-        # 处理结果，检查是否有异常
-        final_results = []
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(f"Image {i+1} concurrent translation failed: {result}")
-                if not self.ignore_errors:
-                    raise result
-                # 创建失败的占位符
-                ctx, config = contexts_with_configs[i]
-                if ctx.text_regions:
-                    for region in ctx.text_regions:
-                        region.translation = region.text
-                        region.target_lang = config.translator.target_lang
-                        region._alignment = config.render.alignment
-                        region._direction = config.render.direction
-                final_results.append((ctx, config))
-            else:
-                final_results.append(result)
-        
-        logger.info(f'Concurrent translation completed: {len(final_results)} images processed')
-        return final_results
+        if self.defer_cuda_empty_cache:
+            return
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif torch.xpu.is_available():
+            torch.xpu.empty_cache()
 
     async def _batch_translate_texts(self, texts: List[str], config: Config, ctx: Context, batch_contexts: List[Context] = None, page_index: int = None, batch_index: int = None, batch_original_texts: List[dict] = None) -> List[str]:
         """
@@ -2662,101 +1479,6 @@ class MangaTranslator:
 
         return ctx.text_regions
 
-    async def _complete_translation_pipeline(self, ctx: Context, config: Config) -> Context:
-        """
-        完成翻译后的处理步骤（掩码细化、修复、渲染）
-        """
-        await self._report_progress('after-translating')
-
-        if not ctx.text_regions:
-            await self._report_progress('error-translating', True)
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-        elif ctx.text_regions == 'cancel':
-            await self._report_progress('cancelled', True)
-            ctx.result = ctx.upscaled
-            return await self._revert_upscale(config, ctx)
-
-        # -- Mask refinement
-        if ctx.mask is None:
-            await self._report_progress('mask-generation')
-            try:
-                ctx.mask = await self._run_mask_refinement(config, ctx)
-            except Exception as e:  
-                logger.error(f"Error during mask-generation:\n{traceback.format_exc()}")  
-                if not self.ignore_errors:  
-                    raise 
-                ctx.mask = ctx.mask_raw if ctx.mask_raw is not None else np.zeros_like(ctx.img_rgb, dtype=np.uint8)[:,:,0]
-
-        if self.verbose and ctx.mask is not None:
-            try:
-                inpaint_input_img = await dispatch_inpainting(Inpainter.none, ctx.img_rgb, ctx.mask, config.inpainter,config.inpainter.inpainting_size,
-                                                              self.device, self.verbose)
-                
-                # 保存inpaint_input.png
-                inpaint_input_path = self._result_path('inpaint_input.png')
-                success1 = cv2.imwrite(inpaint_input_path, cv2.cvtColor(inpaint_input_img, cv2.COLOR_RGB2BGR))
-                if not success1:
-                    logger.warning(f"Failed to save debug image: {inpaint_input_path}")
-                
-                # 保存mask_final.png
-                mask_final_path = self._result_path('mask_final.png')
-                success2 = cv2.imwrite(mask_final_path, ctx.mask)
-                if not success2:
-                    logger.warning(f"Failed to save debug image: {mask_final_path}")
-            except Exception as e:
-                logger.error(f"Error saving debug images (inpaint_input.png, mask_final.png): {e}")
-                logger.debug(f"Exception details: {traceback.format_exc()}")
-
-        # -- Inpainting
-        await self._report_progress('inpainting')
-        try:
-            ctx.img_inpainted = await self._run_inpainting(config, ctx)
-
-        except Exception as e:  
-            logger.error(f"Error during inpainting:\n{traceback.format_exc()}")  
-            if not self.ignore_errors:  
-                raise
-            else:
-                ctx.img_inpainted = ctx.img_rgb
-        ctx.gimp_mask = np.dstack((cv2.cvtColor(ctx.img_inpainted, cv2.COLOR_RGB2BGR), ctx.mask))
-
-        if self.verbose:
-            try:
-                inpainted_path = self._result_path('inpainted.png')
-                success = cv2.imwrite(inpainted_path, cv2.cvtColor(ctx.img_inpainted, cv2.COLOR_RGB2BGR))
-                if not success:
-                    logger.warning(f"Failed to save debug image: {inpainted_path}")
-            except Exception as e:
-                logger.error(f"Error saving inpainted.png debug image: {e}")
-                logger.debug(f"Exception details: {traceback.format_exc()}")
-
-        # -- Rendering
-        await self._report_progress('rendering')
-
-        # 在rendering状态后立即发送文件夹信息，用于前端精确检查final.png
-        if hasattr(self, '_progress_hooks') and self._current_image_context:
-            folder_name = self._current_image_context['subfolder']
-            # 发送特殊格式的消息，前端可以解析
-            await self._report_progress(f'rendering_folder:{folder_name}')
-
-        try:
-            ctx.img_rendered = await self._run_text_rendering(config, ctx)
-        except Exception as e:
-            logger.error(f"Error during rendering:\n{traceback.format_exc()}")
-            if not self.ignore_errors:
-                raise
-            ctx.img_rendered = ctx.img_inpainted
-
-        await self._report_progress('finished', True)
-        ctx.result = dump_image(ctx.input, ctx.img_rendered, ctx.img_alpha)
-        
-        # 保存debug文件夹信息到Context中（用于Web模式的缓存访问）
-        if self.verbose:
-            ctx.debug_folder = self._get_image_subfolder()
-
-        return await self._revert_upscale(config, ctx)
-    
     async def _check_repetition_hallucination(self, text: str, threshold: int = 5, silent: bool = False) -> bool:
         """
         检查文本是否包含重复内容（模型幻觉）

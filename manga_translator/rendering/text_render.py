@@ -1,5 +1,6 @@
 import os
 import re
+import io
 import cv2
 import numpy as np
 import freetype
@@ -25,43 +26,20 @@ CJK_H2V = {
     "―": "|",
     "–": "︲",
     "_": "︳",
-    "_": "︴",
-    "(": "︵",
-    ")": "︶",
-    "（": "︵",
-    "）": "︶",
-    "{": "︷",
-    "}": "︸",
-    "〔": "︹",
-    "〕": "︺",
-    "【": "︻",
-    "】": "︼",
-    "《": "︽",
-    "》": "︾",
-    "〈": "︿",
-    "〉": "﹀",
-    "⟨": "︿",   
-    "⟩": "﹀",   
-    "⟪": "︿",   
-    "⟫": "﹀",       
-    "「": "﹁",
-    "」": "﹂",
-    "『": "﹃",
-    "』": "﹄",
+    "~": "︴",
+    "〜": "︴",
+    "～": "︴",
+    "〰": "︴",
+    "!": "︕",
+    "?": "︖",
+    "؟": "︖",
+    "¿": "︖",
+    "¡": "︕",
+    "-": "︲",
+    "−": "︲",
+    "・": "·",
     "﹑": "﹅",
     "﹆": "﹆",
-    "[": "﹇",
-    "]": "﹈",
-    "⦅": "︵",   
-    "⦆": "︶",   
-    "❨": "︵",          
-    "❩": "︶",   
-    "❪": "︷",   
-    "❫": "︸",   
-    "❬": "﹇",   
-    "❭": "﹈",   
-    "❮": "︿",   
-    "❯": "﹀",    
     "﹉": "﹉",
     "﹊": "﹊",
     "﹋": "﹋",
@@ -69,56 +47,32 @@ CJK_H2V = {
     "﹍": "﹍",
     "﹎": "﹎",
     "﹏": "﹏",
-    "…": "⋮",
-    "⋯": "︙", 
-    "⋰": "⋮",    
-    "⋱": "⋮",           
-    """: "﹁",   
-    """: "﹂",   
-    "'": "﹁",   
-    "'": "﹂",   
-    "″": "﹂",   
-    "‴": "﹂",   
-    "‶": "﹁",   
-    "‷": "﹁",   
-    "~": "︴",   
-    "〜": "︴",   
-    "～": "︴",   
-    "~": "≀",
-    "〰": "︴",
-    "!": "︕",    
-    "?": "︖",    
-    "؟": "︖",    
-    "¿": "︖",    
-    "¡": "︕",    
-    ".": "︒",    
-    "。": "︒",   
-    ";": "︔",    
-    "；": "︔",   
-    ":": "︓",    
-    "：": "︓",  
-    ",": "︐",    
-    "，": "︐",   
-    # "､": "︐",    
-    "‚": "︐",    
-    "„": "︐",    
-    #"、": "︑",    
-    "-": "︲",    
-    "−": "︲",
-    "・": "·",          
 }
 
-CJK_V2H = {
-    **dict(zip(CJK_H2V.items(), CJK_H2V.keys())),
+CJK_V2H = {v: k for k, v in CJK_H2V.items()}
+
+ROTATABLE_CHARS_V = {
+    'ー': 90,
+    '…': 90,
+    '⋯': 90,
+    '（': 90, '）': 90, '(': 90, ')': 90,
+    '「': 90, '」': 90, '『': 90, '』': 90,
+    '【': 90, '】': 90, '〔': 90, '〕': 90,
+    '《': 90, '》': 90, '〈': 90, '〉': 90,
+    '[': 90, ']': 90, '{': 90, '}': 90,
+    '⟨': 90, '⟩': 90, '⟪': 90, '⟫': 90,
+    '⦅': 90, '⦆': 90, '❨': 90, '❩': 90,
+    '❪': 90, '❫': 90, '❬': 90, '❭': 90,
+    '❮': 90, '❯': 90,
 }
 
-logger = logging.getLogger(__name__)  
-logger.addHandler(logging.NullHandler())  
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 def CJK_Compatibility_Forms_translate(cdpt: str, direction: int):
     """direction: 0 - horizontal, 1 - vertical"""
-    if cdpt == 'ー' and direction == 1:
-        return 'ー', 90
+    if direction == 1 and cdpt in ROTATABLE_CHARS_V:
+        return cdpt, ROTATABLE_CHARS_V[cdpt]
     if cdpt in CJK_V2H:
         if direction == 0:
             # translate
@@ -207,7 +161,12 @@ def add_color(bw_char_map, color, stroke_char_map, stroke_color):
     #alpha_char_map[alpha_char_map > 0] = 255
     return bg#, alpha_char_map
 
-FALLBACK_FONTS = [
+# Some historical font choices are intentionally ignored by git because their
+# licenses do not permit redistributing them.  Do not treat those local-only
+# files as runtime requirements: the bundled ChillRound font is the portable
+# baseline available in both development and packaged builds.
+BUNDLED_DEFAULT_FONT = os.path.join(BASE_PATH, 'fonts/hanhua/ChillRoundF-v3.0.ttf')
+FALLBACK_FONTS = [BUNDLED_DEFAULT_FONT,
     os.path.join(BASE_PATH, 'fonts/msyh.ttc'),
     os.path.join(BASE_PATH, 'fonts/Arial-Unicode-Regular.ttf'),
     os.path.join(BASE_PATH, 'fonts/msgothic.ttc'),
@@ -227,15 +186,24 @@ def get_cached_font(path: str) -> freetype.Face:
     if not font_cache.get(path):
         # To circumvent a bug with non ascii paths in windows use memory fonts
         # https://github.com/rougier/freetype-py/issues/157#issuecomment-1683713726
-        font_cache[path] = freetype.Face(Path(path).open('rb'))
-    return font_cache[path]
+        font_bytes = io.BytesIO(Path(path).read_bytes())
+        font_cache[path] = (freetype.Face(font_bytes), font_bytes)
+    return font_cache[path][0]
+
+def get_default_font_path() -> str:
+    """Return a font shipped with the application, or fail with a clear error."""
+    if os.path.isfile(BUNDLED_DEFAULT_FONT):
+        return BUNDLED_DEFAULT_FONT
+    raise FileNotFoundError(
+        f'Bundled default font is missing: {BUNDLED_DEFAULT_FONT}. '
+        'Reinstall the application or restore the fonts resource.')
 
 def set_font(font_path: str):
     global FONT_SELECTION
-    if font_path:
-        selection = [font_path] + FALLBACK_FONTS
-    else:
-        selection = FALLBACK_FONTS
+    candidates = ([font_path] if font_path else []) + FALLBACK_FONTS
+    selection = list(dict.fromkeys(path for path in candidates if path and os.path.isfile(path)))
+    if not selection:
+        selection = [get_default_font_path()]
     FONT_SELECTION = [get_cached_font(p) for p in selection]
 
 def set_font_for_language(font_path: str, language: str):
@@ -244,7 +212,7 @@ def set_font_for_language(font_path: str, language: str):
         set_font(font_path)
         return
     profile = LANGUAGE_FONTS.get((language or '').upper())
-    set_font(profile or '')
+    set_font(profile if profile and os.path.isfile(profile) else '')
 
 class namespace:
     pass
@@ -271,9 +239,13 @@ class Glyph:
 @functools.lru_cache(maxsize = 1024, typed = True)
 def get_char_glyph(cdpt: str, font_size: int, direction: int) -> Glyph:
     global FONT_SELECTION
+    if not FONT_SELECTION:
+        set_font('')
     for i, face in enumerate(FONT_SELECTION):
         if face.get_char_index(cdpt) == 0 and i != len(FONT_SELECTION) - 1:
             continue
+        if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
+            cdpt = CJK_V2H[cdpt]
         if direction == 0:
             face.set_pixel_sizes(0, font_size)
         elif direction == 1:
@@ -284,9 +256,13 @@ def get_char_glyph(cdpt: str, font_size: int, direction: int) -> Glyph:
 #@functools.lru_cache(maxsize = 1024, typed = True)
 def get_char_border(cdpt: str, font_size: int, direction: int):
     global FONT_SELECTION
+    if not FONT_SELECTION:
+        set_font('')
     for i, face in enumerate(FONT_SELECTION):
         if face.get_char_index(cdpt) == 0 and i != len(FONT_SELECTION) - 1:
             continue
+        if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
+            cdpt = CJK_V2H[cdpt]
         if direction == 0:
             face.set_pixel_sizes(0, font_size)
         elif direction == 1:
@@ -324,13 +300,18 @@ def calc_vertical(font_size: int, text: str, max_height: int):
         cdpt, rot_degree = CJK_Compatibility_Forms_translate(cdpt, 1)
         ckpt = get_char_glyph(cdpt, font_size, 1)
         bitmap = ckpt.bitmap
-        # spaces, etc
         if bitmap.rows * bitmap.width == 0 or len(bitmap.buffer) != bitmap.rows * bitmap.width:
             char_offset_y = ckpt.metrics.vertBearingY >> 6
         else:
             char_offset_y = ckpt.metrics.vertAdvance >> 6
-        char_width = bitmap.width
-        char_bearing_x = ckpt.metrics.vertBearingX >> 6
+        if char_offset_y <= 0:
+            char_offset_y = font_size
+        if rot_degree == 90:
+            char_width = bitmap.rows
+            char_bearing_x = -(char_width // 2)
+        else:
+            char_width = bitmap.width
+            char_bearing_x = ckpt.metrics.vertBearingX >> 6
         if line_height + char_offset_y > max_height:
             line_text_list.append(line_str)
             line_height_list.append(line_height)
@@ -420,17 +401,25 @@ def put_char_vertical(font_size: int, cdpt: str, pen_l: Tuple[int, int], canvas_
     # 这里的 char_offset_y 应该是最终的垂直步进  
     # Here char_offset_y should be the final vertical advance  
     char_offset_y = slot.metrics.vertAdvance >> 6  
+    if char_offset_y <= 0:
+        char_offset_y = font_size
 
     # 将位图缓冲区转换为NumPy数组  
     # Convert bitmap buffer to NumPy array  
     bitmap_char = np.array(bitmap.buffer, dtype=np.uint8).reshape((char_bitmap_rows, char_bitmap_width))  
 
-    # --- 计算原始字符在画布上的放置位置 (左上角) ---  
-    # --- Calculate the placement position of the original character on canvas (top-left corner) ---  
-    # 注意：这里的 pen[0] 和 pen[1] 是放置 bitmap_char 的左上角参考点  
-    # Note: pen[0] and pen[1] are the top-left reference points for placing bitmap_char  
-    char_place_x = pen[0] + (slot.metrics.vertBearingX >> 6)  
-    char_place_y = pen[1] + (slot.metrics.vertBearingY >> 6)   
+    if rot_degree == 90:
+        bitmap_char = np.rot90(bitmap_char, -1)
+        char_bitmap_rows, char_bitmap_width = bitmap_char.shape
+        char_place_x = pen[0] - (char_bitmap_width // 2)
+        char_place_y = pen[1] + max(0, (char_offset_y - char_bitmap_rows) // 2)
+    else:
+        # --- 计算原始字符在画布上的放置位置 (左上角) ---  
+        # --- Calculate the placement position of the original character on canvas (top-left corner) ---  
+        # 注意：这里的 pen[0] 和 pen[1] 是放置 bitmap_char 的左上角参考点  
+        # Note: pen[0] and pen[1] are the top-left reference points for placing bitmap_char  
+        char_place_x = pen[0] + (slot.metrics.vertBearingX >> 6)  
+        char_place_y = pen[1] + (slot.metrics.vertBearingY >> 6)   
 
     # 在 canvas_text 上放置原始字符  
     # Place the original character on canvas_text  
@@ -486,6 +475,10 @@ def put_char_vertical(font_size: int, cdpt: str, pen_l: Tuple[int, int], canvas_
             # 将描边位图缓冲区转换为NumPy数组  
             # Convert border bitmap buffer to NumPy array  
             bitmap_border = np.array(bitmap_b.buffer, dtype=np.uint8).reshape((border_bitmap_rows, border_bitmap_width))  
+
+            if rot_degree == 90:
+                bitmap_border = np.rot90(bitmap_border, -1)
+                border_bitmap_rows, border_bitmap_width = bitmap_border.shape
 
             # --- 计算描边位图放置位置，使其中心与原始字符位图中心对齐 ---  
             # --- Calculate border bitmap placement position to align its center with the original character bitmap center ---  

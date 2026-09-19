@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Icon } from "@iconify/react";
 import { getBlobUrl, retryBlobUrl } from "@/utils/blobUrlCache";
 
@@ -7,6 +7,8 @@ interface CompareStageProps {
   originalFile: Blob | File | null;
   resultBlob: Blob | null;
   onFallbackLoadOriginal?: () => Promise<Blob | null>;
+  isTranslating?: boolean;
+  isLoadingResult?: boolean;
 }
 
 export const CompareStage: React.FC<CompareStageProps> = ({
@@ -14,6 +16,8 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   originalFile,
   resultBlob,
   onFallbackLoadOriginal,
+  isTranslating = false,
+  isLoadingResult = false,
 }) => {
   const [activeOriginal, setActiveOriginal] = useState<Blob | File | null>(originalFile);
   const [originalUrl, setOriginalUrl] = useState<string | null>(() => getBlobUrl(originalFile));
@@ -21,40 +25,81 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   const [originalErr, setOriginalErr] = useState(false);
   const [resultErr, setResultErr] = useState(false);
 
-  useEffect(() => {
-    setActiveOriginal(originalFile);
-    setOriginalUrl(getBlobUrl(originalFile));
-    setOriginalErr(false);
-  }, [originalFile]);
+  const retryOriginalCountRef = useRef(0);
+  const isRetryingOriginalRef = useRef(false);
+  const retryResultCountRef = useRef(0);
 
   useEffect(() => {
+    retryOriginalCountRef.current = 0;
+    setActiveOriginal(originalFile);
+    const url = getBlobUrl(originalFile);
+    setOriginalUrl(url);
+    setOriginalErr(false);
+
+    // If original URL cannot be generated, try fallback load immediately
+    if (!url && onFallbackLoadOriginal) {
+      void onFallbackLoadOriginal().then((recovered) => {
+        if (recovered && recovered.size > 0) {
+          setActiveOriginal(recovered);
+          setOriginalUrl(getBlobUrl(recovered));
+        }
+      });
+    }
+  }, [originalFile, onFallbackLoadOriginal]);
+
+  useEffect(() => {
+    retryResultCountRef.current = 0;
     setResultUrl(getBlobUrl(resultBlob));
     setResultErr(false);
   }, [resultBlob]);
 
   const handleRetryOriginal = async () => {
-    setOriginalErr(false);
-    const retried = retryBlobUrl(activeOriginal);
-    if (retried) {
-      setOriginalUrl(retried);
+    if (isRetryingOriginalRef.current || retryOriginalCountRef.current >= 2) {
+      setOriginalErr(true);
       return;
     }
-    if (onFallbackLoadOriginal) {
-      const recovered = await onFallbackLoadOriginal();
-      if (recovered) {
-        setActiveOriginal(recovered);
-        setOriginalUrl(getBlobUrl(recovered));
-        return;
+    isRetryingOriginalRef.current = true;
+    retryOriginalCountRef.current += 1;
+
+    try {
+      if (onFallbackLoadOriginal) {
+        const recovered = await onFallbackLoadOriginal();
+        if (recovered && recovered.size > 0) {
+          setActiveOriginal(recovered);
+          setOriginalUrl(getBlobUrl(recovered));
+          setOriginalErr(false);
+          return;
+        }
       }
+      if (activeOriginal && activeOriginal.size > 0) {
+        const retried = retryBlobUrl(activeOriginal);
+        if (retried) {
+          setOriginalUrl(retried);
+          setOriginalErr(false);
+          return;
+        }
+      }
+      setOriginalErr(true);
+    } finally {
+      isRetryingOriginalRef.current = false;
     }
-    setOriginalErr(true);
   };
 
   const handleRetryResult = () => {
-    setResultErr(false);
-    const retried = retryBlobUrl(resultBlob);
-    if (retried) setResultUrl(retried);
-    else setResultErr(true);
+    if (retryResultCountRef.current >= 2) {
+      setResultErr(true);
+      return;
+    }
+    retryResultCountRef.current += 1;
+    if (resultBlob && resultBlob.size > 0) {
+      const retried = retryBlobUrl(resultBlob);
+      if (retried) {
+        setResultUrl(retried);
+        setResultErr(false);
+        return;
+      }
+    }
+    setResultErr(true);
   };
 
   if (effectiveMode === "split") {
@@ -70,7 +115,7 @@ export const CompareStage: React.FC<CompareStageProps> = ({
               src={originalUrl}
               alt="RAW 原始原图"
               onError={() => void handleRetryOriginal()}
-              className="max-h-full max-w-full object-contain rounded shadow-lg"
+              className="w-full h-full object-contain rounded shadow-lg"
             />
           ) : (
             <div className="flex flex-col items-center text-slate-400 text-xs gap-2">
@@ -97,8 +142,19 @@ export const CompareStage: React.FC<CompareStageProps> = ({
               src={resultUrl}
               alt="TRANSLATED 汉化成品"
               onError={handleRetryResult}
-              className="max-h-full max-w-full object-contain rounded shadow-lg"
+              className="w-full h-full object-contain rounded shadow-lg"
             />
+          ) : isTranslating ? (
+            <div className="flex flex-col items-center text-indigo-400 text-xs gap-3 p-4 text-center">
+              <Icon icon="carbon:circle-dash" className="w-8 h-8 animate-spin text-indigo-500" />
+              <span className="font-medium text-slate-200">正在翻译当前页面...</span>
+              <span className="text-[11px] text-slate-500">文字识别、涂抹擦除与嵌字翻译中</span>
+            </div>
+          ) : isLoadingResult ? (
+            <div className="flex flex-col items-center text-indigo-400 text-xs gap-3 p-4 text-center">
+              <Icon icon="carbon:circle-dash" className="w-8 h-8 animate-spin text-indigo-500" />
+              <span className="font-medium text-slate-200">正在读取已保存的汉化结果...</span>
+            </div>
           ) : (
             <div className="text-slate-500 text-xs">暂无汉化结果</div>
           )}
@@ -108,8 +164,9 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   }
 
   // Single View Mode (Translated or Original)
-  const singleUrl = effectiveMode === "translated" ? (resultUrl || originalUrl) : originalUrl;
-  const singleErr = effectiveMode === "translated" ? resultErr : originalErr;
+  const isTranslated = effectiveMode === "translated";
+  const singleUrl = isTranslated ? (resultUrl || originalUrl) : originalUrl;
+  const singleErr = isTranslated ? (resultUrl ? resultErr : originalErr) : originalErr;
 
   return (
     <div className="h-full w-full flex items-center justify-center relative">
@@ -121,8 +178,19 @@ export const CompareStage: React.FC<CompareStageProps> = ({
           src={singleUrl}
           alt={effectiveMode}
           onError={effectiveMode === "translated" ? handleRetryResult : () => void handleRetryOriginal()}
-          className="max-h-full max-w-full object-contain rounded-lg shadow-2xl"
+          className="w-full h-full object-contain rounded-lg shadow-2xl"
         />
+      ) : isTranslated && isTranslating ? (
+        <div className="flex flex-col items-center text-indigo-400 text-xs gap-3 p-6 text-center">
+          <Icon icon="carbon:circle-dash" className="w-10 h-10 animate-spin text-indigo-500" />
+          <span className="font-medium text-slate-200 text-sm">正在翻译当前页面...</span>
+          <span className="text-xs text-slate-500">文字识别、涂抹擦除与嵌字翻译中</span>
+        </div>
+      ) : isTranslated && isLoadingResult ? (
+        <div className="flex flex-col items-center text-indigo-400 text-xs gap-3 p-6 text-center">
+          <Icon icon="carbon:circle-dash" className="w-10 h-10 animate-spin text-indigo-500" />
+          <span className="font-medium text-slate-200 text-sm">正在读取已保存的汉化结果...</span>
+        </div>
       ) : (
         <div className="flex flex-col items-center text-slate-400 text-xs gap-2">
           <Icon icon="carbon:warning" className="w-7 h-7 text-amber-400" />

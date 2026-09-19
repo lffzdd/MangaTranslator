@@ -179,6 +179,75 @@ class Model48pxOCR(OfflineOCR):
             return out_regions
         return textlines
 
+    supports_page_batch = True
+
+    async def recognize_batch(self, requests):
+        """Recognize regions from several pages in shared padded tensors.
+
+        Each item is ``(image, textlines, config)``.  Crop ownership is kept
+        alongside the tensor row, so decoding a batch can never mix page
+        contexts even when rows are sorted by width.
+        """
+        text_height = 48
+        max_chunk_size = 16
+        entries = []
+        page_modes = []
+        for page_index, (image, textlines, config) in enumerate(requests):
+            quadrilaterals = list(self._generate_text_direction(textlines))
+            page_modes.append(bool(quadrilaterals and isinstance(quadrilaterals[0][0], Quadrilateral)))
+            for region, direction in quadrilaterals:
+                entries.append((page_index, region, direction, region.get_transformed_region(image, direction, text_height), config))
+
+        accepted = [[] for _ in requests]
+        for chunk in chunks(sorted(entries, key=lambda item: item[3].shape[1]), max_chunk_size):
+            widths = [entry[3].shape[1] for entry in chunk]
+            max_width = 4 * (max(widths) + 7) // 4
+            regions = np.zeros((len(chunk), text_height, max_width, 3), dtype=np.uint8)
+            for index, entry in enumerate(chunk):
+                regions[index, :, :widths[index], :] = entry[3]
+            tensor = (torch.from_numpy(regions).float() - 127.5) / 127.5
+            tensor = einops.rearrange(tensor, 'n h w c -> n c h w')
+            if self.use_gpu:
+                tensor = tensor.to(self.device)
+            with torch.no_grad():
+                decoded = self.model.infer_beam_batch_tensor(tensor, widths, beams_k=5, max_seq_length=255)
+            for entry, result in zip(chunk, decoded):
+                page_index, region, _, _, config = entry
+                pred_chars_index, probability, fg_pred, bg_pred, fg_ind_pred, bg_ind_pred = result
+                threshold = 0.2 if config.prob is None else config.prob
+                if probability < threshold:
+                    continue
+                has_fg = fg_ind_pred[:, 1] > fg_ind_pred[:, 0]
+                has_bg = bg_ind_pred[:, 1] > bg_ind_pred[:, 0]
+                characters = []
+                fr, fg, fb, br, bg, bb = AvgMeter(), AvgMeter(), AvgMeter(), AvgMeter(), AvgMeter(), AvgMeter()
+                for character_id, fg_tensor, bg_tensor, has_foreground, has_background in zip(pred_chars_index, fg_pred, bg_pred, has_fg, has_bg):
+                    character = self.model.dictionary[character_id]
+                    if character == '<S>':
+                        continue
+                    if character == '</S>':
+                        break
+                    characters.append(' ' if character == '<SP>' else character)
+                    if has_foreground.item():
+                        fr(int(fg_tensor[0] * 255)); fg(int(fg_tensor[1] * 255)); fb(int(fg_tensor[2] * 255))
+                    if has_background.item():
+                        br(int(bg_tensor[0] * 255)); bg(int(bg_tensor[1] * 255)); bb(int(bg_tensor[2] * 255))
+                    else:
+                        br(int(fg_tensor[0] * 255)); bg(int(fg_tensor[1] * 255)); bb(int(fg_tensor[2] * 255))
+                foreground = [min(max(int(value()), 0), 255) for value in (fr, fg, fb)]
+                background = [min(max(int(value()), 0), 255) for value in (br, bg, bb)]
+                if isinstance(region, Quadrilateral):
+                    region.text = ''.join(characters)
+                    region.prob = probability
+                    region.fg_r, region.fg_g, region.fg_b = foreground
+                    region.bg_r, region.bg_g, region.bg_b = background
+                else:
+                    region.text.append(''.join(characters))
+                    region.update_font_colors(np.array(foreground), np.array(background))
+                accepted[page_index].append(region)
+        return [accepted[index] if page_modes[index] else requests[index][1] for index in range(len(requests))]
+
+
 class ConvNeXtBlock(nn.Module):
     r""" ConvNeXt Block. There are two equivalent implementations:
     (1) DwConv -> LayerNorm (channels_first) -> 1x1 Conv -> GELU -> 1x1 Conv; all in (N, C, H, W)

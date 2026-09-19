@@ -24,6 +24,7 @@ TORCH_DTYPE_MAP = {
 
 
 class LamaMPEInpainter(OfflineInpainter):
+    supports_page_batch = True
 
     '''
     Better mark as deprecated and replace with lama large
@@ -116,6 +117,73 @@ class LamaMPEInpainter(OfflineInpainter):
             img_inpainted = cv2.resize(img_inpainted, (width, height), interpolation = cv2.INTER_LINEAR)
         ans = img_inpainted * mask_original + img_original * (1 - mask_original)
         return ans
+
+    async def inpaint_batch(self, requests):
+        """Inpaint a compatible page bucket with one model forward pass.
+
+        The scheduler supplies identical image-size, model, precision and
+        inpainting-size buckets.  We deliberately reject mixed geometries
+        instead of resizing one page to another page's aspect ratio.
+        """
+        if not requests:
+            return []
+        prepared_images, prepared_masks, originals, original_masks, sizes = [], [], [], [], []
+        for image, mask, config, inpainting_size in requests:
+            original = np.copy(image)
+            binary_mask = np.copy(mask)
+            binary_mask[binary_mask < 127] = 0
+            binary_mask[binary_mask >= 127] = 1
+            original_mask = binary_mask[:, :, None]
+            height, width = image.shape[:2]
+            if max(height, width) > inpainting_size:
+                image = resize_keep_aspect(image, inpainting_size)
+                mask = resize_keep_aspect(mask, inpainting_size)
+            height2, width2 = image.shape[:2]
+            padded_h = height2 + (-height2 % 8)
+            padded_w = width2 + (-width2 % 8)
+            if (padded_h, padded_w) != (height2, width2):
+                image = cv2.resize(image, (padded_w, padded_h), interpolation=cv2.INTER_LINEAR)
+                mask = cv2.resize(mask, (padded_w, padded_h), interpolation=cv2.INTER_LINEAR)
+            prepared_images.append(image)
+            prepared_masks.append(mask)
+            originals.append(original)
+            original_masks.append(original_mask)
+            sizes.append((height, width, padded_h, padded_w))
+        if len({item.shape for item in prepared_images}) != 1:
+            raise ValueError("Lama batch requires one geometry bucket")
+
+        images = torch.from_numpy(np.stack(prepared_images)).permute(0, 3, 1, 2).float()
+        if isinstance(self.model, LamaFourier):
+            images = images / 255.
+        else:
+            images = images / 127.5 - 1.0
+        masks = torch.from_numpy(np.stack(prepared_masks)).unsqueeze(1).float() / 255.0
+        masks[masks < 0.5] = 0
+        masks[masks >= 0.5] = 1
+        if self.device.startswith('cuda') or self.device == 'mps' or self.device == 'xpu':
+            images, masks = images.to(self.device), masks.to(self.device)
+        precision = TORCH_DTYPE_MAP[str(requests[0][2].inpainting_precision)]
+        if precision == torch.float16:
+            precision = torch.bfloat16
+        with torch.no_grad():
+            images = images * (1 - masks)
+            if self.device.startswith('cuda'):
+                with torch.autocast(device_type='cuda', dtype=precision):
+                    output = self.model(images, masks)
+            else:
+                output = self.model(images, masks)
+        output = output.to(torch.float32).cpu()
+        results = []
+        for index, (height, width, padded_h, padded_w) in enumerate(sizes):
+            image = output[index].permute(1, 2, 0).numpy()
+            if isinstance(self.model, LamaFourier):
+                image = (image * 255.).astype(np.uint8)
+            else:
+                image = ((image + 1.0) * 127.5).astype(np.uint8)
+            if (padded_h, padded_w) != (height, width):
+                image = cv2.resize(image, (width, height), interpolation=cv2.INTER_LINEAR)
+            results.append(image * original_masks[index] + originals[index] * (1 - original_masks[index]))
+        return results
     
 
 class LamaLargeInpainter(LamaMPEInpainter):

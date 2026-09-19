@@ -6,7 +6,6 @@ import type {
   StatusKey,
   ComicProject,
   FinishedImage,
-  TranslationSettings,
 } from "@/types";
 import {
   loadProjectPagesDB,
@@ -17,14 +16,14 @@ import {
   deleteProjectPageDB,
 } from "@/utils/indexedDb";
 import { connectBackend, quickCheckBackend, type BackendState } from "@/utils/backend";
-import { addFinishedImage } from "@/utils/localStorage";
 import {
   commandJob,
   createTranslationJob,
-  fetchPageBlob,
+  fetchPageThumbnail,
   streamJobEvents,
   type JobEvent,
 } from "@/api/client";
+import { getBlobUrl } from "@/utils/blobUrlCache";
 
 function friendlyTranslationError(message: string): string {
   const normalized = message.toLowerCase();
@@ -42,13 +41,21 @@ function friendlyTranslationError(message: string): string {
   return message;
 }
 
+export interface BatchTimingInfo {
+  elapsedMs: number;
+  speedSec: number | null;
+  remainingSec: number | null;
+  finishedCount: number;
+  totalCount: number;
+}
+
 export interface UseTranslationTaskOptions {
   backend: BackendState;
   setBackend: (state: BackendState) => void;
   buildTranslationConfig: () => string;
   canStartTranslation: boolean;
   maxConcurrency: number;
-  credentialHandle?: string;
+  credentialHandle?: import("@/types").CredentialHandle;
   vramProfile?: import("@/types").VramProfile;
   onProjectUpdated?: (project: ComicProject) => void;
   onFinishedImageAdded?: (img: FinishedImage) => void;
@@ -61,18 +68,30 @@ export function useTranslationTask({
   canStartTranslation,
   credentialHandle,
   onProjectUpdated,
-  onFinishedImageAdded,
+  onFinishedImageAdded: _onFinishedImageAdded,
 }: UseTranslationTaskOptions) {
   const [taskState, setTaskState] = useState<TaskState>("idle");
   const [files, setFiles] = useState<QueuedFile[]>([]);
   const [fileStatuses, setFileStatuses] = useState<Map<string, FileStatus>>(new Map());
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
+  const [batchTiming, setBatchTiming] = useState<BatchTimingInfo | null>(null);
 
+  const pageLoadRequestRef = useRef<number>(0);
   const cancelRequestedRef = useRef(false);
   const pauseRequestedRef = useRef(false);
   const requestControllersRef = useRef(new Map<string, AbortController>());
   const jobIdsRef = useRef(new Map<string, string>());
   const resultsRef = useRef(new Map<string, Blob>());
+
+  const batchStartTimeRef = useRef<number | null>(null);
+  const batchTotalCountRef = useRef<number>(0);
+  const batchFinishedCountRef = useRef<number>(0);
+  // Completion receipts are intentionally separate from result-blob hydration.
+  // A slow IndexedDB write must never make the visible job progress lag SSE.
+  const completionTimesRef = useRef<number[]>([]);
+  const completedPageIdsRef = useRef(new Set<string>());
+  const projectStatsSyncTimerRef = useRef<number | null>(null);
 
   // Micro-buffer for high-frequency SSE status updates to prevent frame drops
   const pendingUpdatesRef = useRef(new Map<string, Partial<FileStatus>>());
@@ -102,7 +121,7 @@ export function useTranslationTask({
   const queueStatusUpdate = useCallback(
     (fileId: string, update: Partial<FileStatus>, immediate = false) => {
       const existing = pendingUpdatesRef.current.get(fileId) || {};
-      pendingUpdatesRef.current.set(fileId, { ...existing, ...update });
+      pendingUpdatesRef.current.set(fileId, { ...existing, ...update, updatedAt: Date.now() });
 
       if (immediate) {
         if (flushTimerRef.current !== null) {
@@ -120,13 +139,69 @@ export function useTranslationTask({
     [flushStatusUpdates]
   );
 
+  const refreshBatchTiming = useCallback((now = Date.now(), isTerminal = false) => {
+    const startedAt = batchStartTimeRef.current;
+    if (!startedAt) return;
+
+    const finished = batchFinishedCountRef.current;
+    const total = batchTotalCountRef.current;
+    const recentCompletions = completionTimesRef.current.filter((time) => now - time <= 30_000);
+    completionTimesRef.current = recentCompletions;
+
+    // ETA uses recent completed-page throughput, not elapsed/finished. The
+    // latter is distorted by model warm-up and by pages running in parallel.
+    let speedSec: number | null = null;
+    let remainingSec: number | null = null;
+    if (recentCompletions.length >= 2) {
+      const first = recentCompletions[0];
+      const last = recentCompletions[recentCompletions.length - 1];
+      const windowSec = Math.max(1, (last - first) / 1000);
+      speedSec = windowSec / (recentCompletions.length - 1);
+      remainingSec = Math.max(0, Math.round(speedSec * Math.max(0, total - finished)));
+    }
+
+    setBatchTiming({
+      elapsedMs: now - startedAt,
+      speedSec,
+      remainingSec: isTerminal ? 0 : remainingSec,
+      finishedCount: finished,
+      totalCount: total,
+    });
+  }, []);
+
+  const scheduleProjectStatsSync = useCallback(() => {
+    if (!activeProjectId || projectStatsSyncTimerRef.current !== null) return;
+    projectStatsSyncTimerRef.current = window.setTimeout(() => {
+      projectStatsSyncTimerRef.current = null;
+      void syncProjectStatsDB(activeProjectId)
+        .then((project) => {
+          if (project && onProjectUpdated) onProjectUpdated(project);
+        })
+        .catch((error) => console.error("Unable to update project statistics:", error));
+    }, 200);
+  }, [activeProjectId, onProjectUpdated]);
+
   useEffect(() => {
     return () => {
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
       }
+      if (projectStatsSyncTimerRef.current !== null) {
+        window.clearTimeout(projectStatsSyncTimerRef.current);
+      }
     };
   }, []);
+
+  // Batch timing ticker effect during active translation runs
+  useEffect(() => {
+    if (taskState !== "running") return;
+
+    const interval = window.setInterval(() => {
+      refreshBatchTiming();
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [refreshBatchTiming, taskState]);
 
   // Workspace processing computed flags
   const isProcessing = useMemo(() => {
@@ -152,69 +227,85 @@ export function useTranslationTask({
   // Load pages and detect interrupted/paused project states
   const loadPages = useCallback(
     async (projectId: string, volumeId: string | null = null) => {
+      const requestId = ++pageLoadRequestRef.current;
+      setIsLoadingPages(true);
       setActiveProjectId(projectId);
       resultsRef.current.clear();
       pendingUpdatesRef.current.clear();
 
-      const project = await loadProjectByIdDB(projectId);
-      const dbPages = await loadProjectPagesDB(projectId, volumeId || undefined);
+      try {
+        const project = await loadProjectByIdDB(projectId);
+        const dbPages = await loadProjectPagesDB(projectId, volumeId || undefined);
 
-      const loadedFiles: QueuedFile[] = dbPages.map((p) => {
-        let fileObj: File;
-        if (p.originalBlob instanceof File) {
-          fileObj = p.originalBlob;
-        } else if (p.originalBlob instanceof Blob) {
-          fileObj = new File([p.originalBlob], p.name, {
-            type: p.originalBlob.type || "image/png",
-          });
-        } else {
-          fileObj = new File([], p.name, { type: "image/png" });
-        }
-        return {
-          id: p.id,
-          file: fileObj,
-          sourcePath: p.sourcePath,
-          groupId: p.volumeId,
-          pageIndex: p.pageIndex,
-        };
-      });
+        if (requestId !== pageLoadRequestRef.current) return;
 
-      const loadedStatuses = new Map<string, FileStatus>();
-      let hasUnfinished = false;
-      let hasInterrupted = false;
-
-      for (const p of dbPages) {
-        loadedStatuses.set(p.id, {
-          status: p.status,
-          progress: p.progress || null,
-          queuePos: p.queuePos || null,
-          result: p.resultBlob || null,
-          error: p.error || null,
+        const loadedFiles: QueuedFile[] = dbPages.map((p) => {
+          let fileObj: File;
+          if (p.originalBlob instanceof File) {
+            fileObj = p.originalBlob;
+          } else if (p.originalBlob instanceof Blob) {
+            fileObj = new File([p.originalBlob], p.name, {
+              type: p.originalBlob.type || "image/png",
+            });
+          } else {
+            fileObj = new File([], p.name, { type: "image/png" });
+          }
+          return {
+            id: p.id,
+            file: fileObj,
+            sourcePath: p.sourcePath,
+            groupId: p.volumeId,
+            pageIndex: p.pageIndex,
+            originalThumbnail: p.originalThumbnail,
+            resultThumbnail: p.resultThumbnail,
+            originalThumbnailUrl: p.originalThumbnailUrl,
+            resultThumbnailUrl: p.resultThumbnailUrl,
+          };
         });
-        if (p.resultBlob) {
-          resultsRef.current.set(p.id, p.resultBlob);
-        }
-        if (p.status !== "finished") {
-          hasUnfinished = true;
-        }
-        if (p.status === "interrupted") hasInterrupted = true;
-      }
 
-      setFiles(loadedFiles);
-      setFileStatuses(loadedStatuses);
+        const loadedStatuses = new Map<string, FileStatus>();
+        let hasUnfinished = false;
+        let hasInterrupted = false;
 
-      // Detect interrupted crash / reload
-      if (project) {
-        if (project.status === "translating" || hasInterrupted) {
-          // It was closed or reloaded mid-batch!
-          setTaskState(hasUnfinished ? "interrupted" : "finished");
-        } else if (project.status === "paused") {
-          setTaskState("paused");
+        for (const p of dbPages) {
+          loadedStatuses.set(p.id, {
+            status: p.status,
+            progress: p.progress || null,
+            queuePos: p.queuePos || null,
+            result: p.resultBlob || null,
+            error: p.error || null,
+            durationMs: p.durationMs || null,
+            phaseBreakdown: p.phaseBreakdown || null,
+          });
+          if (p.resultBlob) {
+            resultsRef.current.set(p.id, p.resultBlob);
+          }
+          if (p.status !== "finished") {
+            hasUnfinished = true;
+          }
+          if (p.status === "interrupted") hasInterrupted = true;
+        }
+
+        setFiles(loadedFiles);
+        setFileStatuses(loadedStatuses);
+
+        // Detect interrupted crash / reload
+        if (project) {
+          if (project.status === "translating" || hasInterrupted) {
+            // It was closed or reloaded mid-batch!
+            setTaskState(hasUnfinished ? "interrupted" : "finished");
+          } else if (project.status === "paused") {
+            setTaskState("paused");
+          } else {
+            setTaskState("idle");
+          }
         } else {
           setTaskState("idle");
         }
-      } else {
-        setTaskState("idle");
+      } finally {
+        if (requestId === pageLoadRequestRef.current) {
+          setIsLoadingPages(false);
+        }
       }
     },
     []
@@ -227,7 +318,9 @@ export function useTranslationTask({
     for (const { id } of queuedFiles) {
       requestControllersRef.current.set(id, controller);
       queueStatusUpdate(id, {
-        status: "upload",
+        // Originals are already persisted before a job is created. Until the
+        // backend grants this page a concurrency slot it is genuinely queued.
+        status: "pending",
         progress: null,
         queuePos: null,
         error: null,
@@ -245,35 +338,70 @@ export function useTranslationTask({
       });
       for (const { id } of queuedFiles) jobIdsRef.current.set(id, job.id);
       let terminal: string | null = null;
-      const handleEvent = async (event: JobEvent) => {
+      const resultHydrations = new Set<Promise<void>>();
+      const trackResultHydration = (task: Promise<void>) => {
+        resultHydrations.add(task);
+        void task.finally(() => resultHydrations.delete(task));
+      };
+      const handleEvent = (event: JobEvent) => {
         const queuedFile = event.pageId ? byId.get(event.pageId) : undefined;
         if (event.pageId && !queuedFile) return;
         if (event.phase === "failed" && event.pageId) {
           const message = friendlyTranslationError(event.error || "翻译失败");
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
-          await updateProjectPageDB(event.pageId, { status: "error", error: message });
+          void updateProjectPageDB(event.pageId, { status: "error", error: message })
+            .catch((error) => console.error("Unable to persist failed page status:", error));
+          scheduleProjectStatsSync();
           return;
         }
         if (event.phase === "completed" && event.pageId && queuedFile) {
-          const resultBlob = await fetchPageBlob(backend, event.pageId, "result");
-          resultsRef.current.set(event.pageId, resultBlob);
-          queueStatusUpdate(event.pageId, { status: "finished", result: resultBlob, error: null }, true);
-          await updateProjectPageDB(event.pageId, { resultBlob, status: "finished", error: null });
-          if (activeProjectId) {
-            const project = await syncProjectStatsDB(activeProjectId);
-            if (project && onProjectUpdated) onProjectUpdated(project);
-          }
-          const finishedImage: FinishedImage = {
-            id: `${event.pageId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            originalName: queuedFile.file.name,
-            result: resultBlob,
-            finishedAt: new Date(),
-            settings: {} as TranslationSettings,
-            groupId: activeProjectId || undefined,
-            pageIndex: queuedFile.pageIndex,
-          };
-          addFinishedImage(finishedImage);
-          onFinishedImageAdded?.(finishedImage);
+          // A reconnect may replay completion events. Count and hydrate each
+          // page once, using SSE receipt time as the actual progress source.
+          if (completedPageIdsRef.current.has(event.pageId)) return;
+          completedPageIdsRef.current.add(event.pageId);
+          const receivedAt = Date.now();
+          batchFinishedCountRef.current += 1;
+          completionTimesRef.current.push(receivedAt);
+          refreshBatchTiming(receivedAt);
+          const durationMs = event.durationMs ?? null;
+          const phaseBreakdown = event.phaseBreakdown ?? null;
+          queueStatusUpdate(event.pageId, {
+            status: "finished",
+            // The task is complete as soon as the backend says so. Result
+            // transfer/persistence continues independently and must not hold
+            // up later SSE progress events.
+            result: null,
+            error: null,
+            durationMs,
+            phaseBreakdown,
+          }, true);
+          trackResultHydration((async () => {
+            try {
+              const resultThumb = await fetchPageThumbnail(backend, event.pageId!, "result");
+              const resultThumbUrl = getBlobUrl(resultThumb);
+              setFiles((prev) =>
+                prev.map((file) =>
+                  file.id === event.pageId
+                    ? { ...file, resultThumbnail: resultThumb, resultThumbnailUrl: resultThumbUrl }
+                    : file
+                )
+              );
+              await updateProjectPageDB(event.pageId!, {
+                status: "finished",
+                error: null,
+                durationMs,
+                phaseBreakdown,
+              });
+              scheduleProjectStatsSync();
+            } catch (error) {
+              const message = error instanceof Error ? `结果保存失败：${error.message}` : "结果保存失败";
+              console.error("Unable to hydrate completed page result:", error);
+              queueStatusUpdate(event.pageId!, { status: "error", error: message }, true);
+              await updateProjectPageDB(event.pageId!, { status: "error", error: message })
+                .catch((persistError) => console.error("Unable to persist result download failure:", persistError));
+              scheduleProjectStatsSync();
+            }
+          })());
           return;
         }
         if (event.pageId === null && ["completed", "failed", "canceled", "interrupted"].includes(event.phase)) {
@@ -289,7 +417,7 @@ export function useTranslationTask({
           mask: "mask-generation",
           inpainting: "inpainting",
           rendering: "rendering",
-          running: "pending",
+          running: "running_pre_translation_hooks",
           paused: "pending",
         };
         const status = phaseMap[event.phase];
@@ -298,6 +426,10 @@ export function useTranslationTask({
         }
       };
       await streamJobEvents(backend, job.id, handleEvent, controller.signal);
+      // Keep persisted project pages reliable without ever stalling the live
+      // event stream above. These transfers normally finish while later pages
+      // are still being processed.
+      await Promise.allSettled(resultHydrations);
       if (terminal === "failed") return;
       if (terminal !== "completed" && !controller.signal.aborted && !cancelRequestedRef.current) {
         throw new Error("翻译任务结束但未生成结果");
@@ -329,6 +461,19 @@ export function useTranslationTask({
     pauseRequestedRef.current = false;
     setTaskState("running");
 
+    batchStartTimeRef.current = Date.now();
+    batchTotalCountRef.current = selectedFiles.length;
+    batchFinishedCountRef.current = 0;
+    completionTimesRef.current = [];
+    completedPageIdsRef.current.clear();
+    setBatchTiming({
+      elapsedMs: 0,
+      speedSec: null,
+      remainingSec: null,
+      finishedCount: 0,
+      totalCount: selectedFiles.length,
+    });
+
     // Persist project active translating state in IndexedDB
     if (activeProjectId) {
       const proj = await loadProjectByIdDB(activeProjectId);
@@ -347,6 +492,10 @@ export function useTranslationTask({
     } catch (err) {
       console.error("Batch translation completed with errors:", err);
     } finally {
+      if (batchStartTimeRef.current) {
+        refreshBatchTiming(Date.now(), true);
+      }
+
       // Determine final task state
       if (pauseRequestedRef.current) {
         setTaskState("paused");
@@ -403,7 +552,7 @@ export function useTranslationTask({
     });
   };
 
-  const start = async () => {
+  const start = async (requestedFiles?: QueuedFile[]) => {
     if (files.length === 0 || isProcessing) return;
     if (!canStartTranslation) return;
 
@@ -420,10 +569,15 @@ export function useTranslationTask({
       return;
     }
 
-    const uncompleted = files.filter(
-      (f) => fileStatuses.get(f.id)?.status !== "finished"
-    );
-    const targetFiles = uncompleted.length > 0 ? uncompleted : files;
+    let targetFiles: QueuedFile[];
+    if (requestedFiles && requestedFiles.length > 0) {
+      targetFiles = requestedFiles;
+    } else {
+      const uncompleted = files.filter(
+        (f) => fileStatuses.get(f.id)?.status !== "finished"
+      );
+      targetFiles = uncompleted.length > 0 ? uncompleted : files;
+    }
     resetFileStatuses(targetFiles);
     await processTranslation(targetFiles);
   };
@@ -541,6 +695,8 @@ export function useTranslationTask({
     taskState,
     files,
     fileStatuses,
+    isLoadingPages,
+    batchTiming,
     isProcessing,
     isProcessingAllFinished,
     finishedCountInWorkspace,

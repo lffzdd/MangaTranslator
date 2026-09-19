@@ -43,5 +43,20 @@ async def dispatch(detector_key: Detector, image: np.ndarray, detect_size: int, 
         await detector.load(device)
     return await detector.detect(image, detect_size, text_threshold, box_threshold, unclip_ratio, invert, gamma_correct, rotate, auto_rotate, verbose)
 
+
+def supports_page_batch(detector_key: Detector) -> bool:
+    """Whether this detector has a genuine multi-page tensor implementation."""
+    return bool(getattr(DETECTORS.get(detector_key), "supports_page_batch", False))
+
+
+async def dispatch_batch(detector_key: Detector, requests, device: str = 'cpu'):
+    """Dispatch a compatible page batch without falling back to fake gather."""
+    detector = get_detector(detector_key)
+    if not getattr(detector, "supports_page_batch", False):
+        raise NotImplementedError(f"detector {detector_key} does not support page batching")
+    if isinstance(detector, OfflineDetector):
+        await detector.load(device)
+    return await detector.detect_batch(requests)
+
 async def unload(detector_key: Detector):
     detector_cache.pop(detector_key, None)

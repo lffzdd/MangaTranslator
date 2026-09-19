@@ -30,7 +30,7 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
     inpainter,
     upscaler,
     colorizer,
-    llmApiKey,
+    credentialFor,
     setLlmModel,
     activeKeyProfileId,
     onUseKey,
@@ -102,7 +102,7 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
   const modelManager = useModelManager({
     backend,
     translator,
-    llmApiKey,
+    credentialHandle: credentialFor(translator),
     activeKeyProfileId,
     setLlmModel,
     textDetector,

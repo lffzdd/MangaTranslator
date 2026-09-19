@@ -5,7 +5,8 @@ export interface ArchivedPage {
   id: string;
   pageIndex: number;
   name: string;
-  resultBlob: Blob;
+  resultBlob?: Blob | null;
+  resultThumbnail?: Blob | null;
   originalBlob?: Blob | null;
   volumeId?: string;
   volumeName?: string;
@@ -52,9 +53,7 @@ export async function buildArchivedBooks(
         loadProjectPagesDB(project.id),
       ]);
 
-      const finishedPages = pages.filter(
-        (p) => p.status === "finished" && p.resultBlob instanceof Blob
-      );
+      const finishedPages = pages.filter((p) => p.status === "finished");
       if (finishedPages.length === 0) continue;
 
       const volMap = new Map<string, ProjectVolume>(vols.map((v) => [v.id, v]));
@@ -67,7 +66,8 @@ export async function buildArchivedBooks(
           id: p.id,
           pageIndex: p.pageIndex,
           name: p.name,
-          resultBlob: p.resultBlob!,
+          resultBlob: p.resultBlob,
+          resultThumbnail: p.resultThumbnail,
           originalBlob: p.originalBlob,
           volumeId: p.volumeId,
           volumeName: volMap.get(vId)?.name || "默认分卷",
@@ -89,7 +89,7 @@ export async function buildArchivedBooks(
       }
       volumes.sort((a, b) => a.order - b.order);
 
-      const firstCover = volumes[0]?.pages[0]?.resultBlob || null;
+      const firstCover = volumes[0]?.pages[0]?.resultThumbnail || volumes[0]?.pages[0]?.resultBlob || null;
 
       books.push({
         id: project.id,

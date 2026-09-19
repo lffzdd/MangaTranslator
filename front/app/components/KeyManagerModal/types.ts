@@ -1,6 +1,9 @@
 import type { KeyProfile } from "@/utils/backend";
+import type { CredentialBinding, KeyProfileId } from "@/types";
+import type { ManagedKeyProvider } from "@/config";
 
-export type KeyProvider = "gemini" | "deepseek" | "custom_openai";
+/** Only the providers the desktop keychain can store; see config.managedKeyProviders. */
+export type KeyProvider = ManagedKeyProvider;
 
 export interface ProviderMeta {
   name: string;
@@ -44,7 +47,12 @@ export interface Notice {
 export interface KeyManagerModalProps {
   provider: KeyProvider;
   backend: { status: "ready"; baseUrl: string; nonce?: string } | null;
-  activeProfileId: string | null;
-  onUse: (credentialHandle: string, profileId: string | null) => void;
+  activeProfileId: KeyProfileId | null;
+  /**
+   * Reports the profile the user selected, or null when the active key was
+   * removed. The profile id, its provider and the engine handle travel together
+   * so no caller has to guess which one the engine wants.
+   */
+  onUse: (binding: CredentialBinding | null) => void;
   onClose: () => void;
 }

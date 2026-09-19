@@ -34,8 +34,8 @@
       "../manga_translator",
       "../fonts",
       "../runtime",
-      "../resources/model-manifest.v1.json",
-      "../requirements-uv.txt",
+      "../resources/model-manifest.json",
+      "../resources/pipeline-limits.json",
       "../README.md",
       "../pyproject.toml",
       "../uv.lock"

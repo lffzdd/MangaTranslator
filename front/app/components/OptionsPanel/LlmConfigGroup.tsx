@@ -1,6 +1,7 @@
 import React from "react";
 import { Icon } from "@iconify/react";
 import { useSettings } from "@/context/SettingsContext";
+import { getTranslatorLabel } from "@/config";
 import { PromptSettingsDrawer } from "./PromptSettingsDrawer";
 
 interface LlmConfigGroupProps {
@@ -18,7 +19,8 @@ export const LlmConfigGroup: React.FC<LlmConfigGroupProps> = ({
   refreshModels,
   modelNotice,
 }) => {
-  const { llmApiKey, llmModel, setLlmModel, activeKeyProfileId } = useSettings();
+  const { activeBinding, llmModel, setLlmModel, translator } = useSettings();
+  const isMounted = activeBinding !== null;
 
   return (
     <div className="space-y-3 pt-2 border-t border-slate-100">
@@ -40,15 +42,20 @@ export const LlmConfigGroup: React.FC<LlmConfigGroupProps> = ({
 
         <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200/80 rounded-lg">
           <div className="min-w-0 flex-1">
-            {llmApiKey ? (
+            {isMounted && activeBinding ? (
               <div className="flex items-center gap-1.5 text-xs text-emerald-700 font-medium">
                 <Icon icon="carbon:checkmark-filled" className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">已挂载: {activeKeyProfileId || "已就绪"}</span>
+                <span className="truncate">
+                  已挂载: {activeBinding.label}
+                  <span className="text-emerald-600/70 font-normal">（{activeBinding.provider}）</span>
+                </span>
               </div>
             ) : (
               <div className="flex items-center gap-1.5 text-xs text-amber-700 font-medium">
                 <Icon icon="carbon:warning-filled" className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">未挂载 Key，请先配置</span>
+                <span className="truncate">
+                  未挂载 Key，请先为 {getTranslatorLabel(translator)} 配置
+                </span>
               </div>
             )}
           </div>
@@ -71,7 +78,7 @@ export const LlmConfigGroup: React.FC<LlmConfigGroupProps> = ({
           <button
             type="button"
             onClick={() => refreshModels(true)}
-            disabled={isRefreshingModels || !llmApiKey}
+            disabled={isRefreshingModels || !isMounted}
             className="text-xs font-medium text-indigo-600 hover:text-indigo-800 flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Icon

@@ -3,8 +3,8 @@ import { Icon } from "@iconify/react";
 import type { BackendState } from "@/utils/backend";
 
 interface HeaderProps {
-  activeTab: "workspace" | "archive";
-  setActiveTab: (tab: "workspace" | "archive") => void;
+  activeTab: "workspace" | "lab" | "archive";
+  setActiveTab: (tab: "workspace" | "lab" | "archive") => void;
   workspaceCount: number;
   archiveCount: number;
   isInspectorOpen: boolean;
@@ -66,6 +66,19 @@ export const Header: React.FC<HeaderProps> = ({
                 {workspaceCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("lab")}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition font-semibold ${
+              activeTab === "lab"
+                ? "bg-white text-indigo-700 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Icon icon="carbon:chemistry" className="w-3.5 h-3.5" />
+            调参实验室
           </button>
 
           <button

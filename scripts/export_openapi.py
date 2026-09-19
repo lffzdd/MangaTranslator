@@ -15,7 +15,7 @@ from server.api import create_app  # noqa: E402
 
 
 def main() -> None:
-    destination = ROOT / "resources" / "openapi.v1.json"
+    destination = ROOT / "resources" / "openapi.json"
     with tempfile.TemporaryDirectory() as temporary:
         app = create_app(data_dir=Path(temporary), nonce="schema-export")
         destination.parent.mkdir(parents=True, exist_ok=True)

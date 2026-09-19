@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import tarfile
 import tempfile
 import unittest
@@ -29,7 +30,11 @@ class RuntimeBuilderTests(unittest.TestCase):
                 names = bundle.getnames()
                 member = bundle.getmember("python/bin/python3")
             self.assertIn("python/bin/python3", names)
-            self.assertEqual(member.mode & 0o777, 0o755)
+            # Windows filesystems do not retain POSIX executable bits. The
+            # runtime archive is produced on its target platform in CI, where
+            # this invariant is meaningful for macOS and Linux.
+            if os.name != "nt":
+                self.assertEqual(member.mode & 0o777, 0o755)
             checksum = archive.with_suffix(".gz.sha256").read_text(encoding="ascii")
             self.assertRegex(checksum, rf"^[0-9a-f]{{64}}  {archive.name}\n$")
 

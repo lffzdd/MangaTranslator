@@ -1,582 +1,1282 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
+
 import type {
+
   ComicProject,
+
   ProjectVolume,
+
   OutputFormat,
+
   ComicProjectPage,
+
 } from "@/types";
+
 import {
+
   loadAllProjectsDB,
+
   saveProjectDB,
+
   deleteProjectDB,
+
   saveVolumeDB,
+
   saveVolumesBatchDB,
+
   loadVolumesByProjectDB,
+
   deleteVolumeDB,
+
   saveProjectPagesBatchDB,
+
   loadProjectPagesDB,
+
+  loadProjectPageResultBlobDB,
+
   syncProjectStatsDB,
+
 } from "@/utils/indexedDb";
-import { exportPages } from "@/utils/exportUtils";
+
+import { exportPages, exportProjectDirectly, revealFile } from "@/utils/exportUtils";
+import type { BackendState } from "@/utils/backend";
+
 import { importComicInputs, type ImportProgress } from "@/utils/comicArchive";
+
+
 
 const COVER_THUMBNAIL_VERSION = 2;
 
+
+
 async function generateCoverThumbnail(file: File): Promise<string> {
+
   return new Promise((resolve) => {
+
     const url = URL.createObjectURL(file);
+
     const img = new Image();
+
     img.onload = () => {
+
       URL.revokeObjectURL(url);
+
       const max = 480;
+
       let w = img.width;
+
       let h = img.height;
+
       if (w > max || h > max) {
+
         if (w > h) {
+
           h = Math.round((h * max) / w);
+
           w = max;
+
         } else {
+
           w = Math.round((w * max) / h);
+
           h = max;
+
         }
+
       }
+
       const canvas = document.createElement("canvas");
+
       canvas.width = Math.max(1, w);
+
       canvas.height = Math.max(1, h);
+
       const ctx = canvas.getContext("2d");
+
       if (ctx) {
+
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
         resolve(canvas.toDataURL("image/jpeg", 0.88));
+
       } else {
+
         resolve("");
+
       }
+
     };
+
     img.onerror = () => {
+
       URL.revokeObjectURL(url);
+
       resolve("");
+
     };
+
     img.src = url;
+
   });
+
 }
+
+
 
 const volumeNameCollator = new Intl.Collator(undefined, {
+
   numeric: true,
+
   sensitivity: "base",
+
 });
 
+
+
 function sortVolumesNaturally(volumes: ProjectVolume[]): ProjectVolume[] {
+
   return [...volumes].sort(
+
     (a, b) =>
+
       volumeNameCollator.compare(a.name, b.name) ||
+
       a.createdAt - b.createdAt ||
+
       a.id.localeCompare(b.id)
+
   );
+
 }
+
+
 
 function normalizeVolumeOrder(volumes: ProjectVolume[]): ProjectVolume[] {
+
   return volumes.map((volume, index) =>
+
     volume.order === index
+
       ? volume
+
       : { ...volume, order: index, updatedAt: Date.now() }
+
   );
+
 }
 
+
+
 export function useProjectManager(
-  onProjectLoaded?: (projectId: string, volumeId: string | null) => Promise<void>
+
+  onProjectLoaded?: (projectId: string, volumeId: string | null) => Promise<void>,
+
+  backend?: BackendState
+
 ) {
+
   const [projects, setProjects] = useState<ComicProject[]>([]);
+
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+
   const [volumes, setVolumes] = useState<ProjectVolume[]>([]);
+
   const [activeVolumeId, setActiveVolumeId] = useState<string | null>(null);
+
   const [viewMode, setViewMode] = useState<
+
     "dashboard" | "project_home" | "project_studio"
+
   >("dashboard");
+
   const [importNotice, setImportNotice] = useState<string | null>(null);
+
   const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
 
+
+
   const activeProject = useMemo(
+
     () => projects.find((p) => p.id === activeProjectId) || null,
+
     [projects, activeProjectId]
+
   );
+
+
 
   const refreshProjects = useCallback(async () => {
+
     const all = await loadAllProjectsDB();
+
     const synced = (await Promise.all(all.map(async (project) => {
+
       const syncedProject = await syncProjectStatsDB(project.id);
+
       if (!syncedProject || syncedProject.coverThumbnailVersion === COVER_THUMBNAIL_VERSION) {
+
         return syncedProject;
+
       }
+
       const pages = await loadProjectPagesDB(project.id);
+
       const firstPage = pages[0];
+
       if (!firstPage) return syncedProject;
-      const coverFile = new File([firstPage.originalBlob], firstPage.name, {
-        type: firstPage.originalBlob.type || "image/png",
-      });
-      const coverThumbnailUrl = await generateCoverThumbnail(coverFile);
-      const updatedProject = {
-        ...syncedProject,
-        coverThumbnailUrl,
-        coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
-      };
-      await saveProjectDB(updatedProject);
-      return updatedProject;
-    })))
-      .filter((project): project is ComicProject => project !== null)
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    setProjects(synced);
-    return synced;
-  }, []);
 
-  // Initial load
-  useEffect(() => {
-    void refreshProjects();
-    const refresh = () => void refreshProjects();
-    window.addEventListener("manga-engine-repository-ready", refresh);
-    return () => window.removeEventListener("manga-engine-repository-ready", refresh);
-  }, [refreshProjects]);
-
-  const loadProjectStudio = useCallback(
-    async (projectId: string, volumeId: string) => {
-      const syncedProject = await syncProjectStatsDB(projectId);
-      if (syncedProject) {
-        setProjects((previous) =>
-          previous.map((project) =>
-            project.id === projectId ? syncedProject : project
-          )
-        );
-      }
-      const projectVols = await loadVolumesByProjectDB(projectId);
-      if (!projectVols.some((volume) => volume.id === volumeId)) return;
-
-      setActiveProjectId(projectId);
-      setActiveVolumeId(volumeId);
-      setVolumes(projectVols);
-      setViewMode("project_studio");
-
-      if (onProjectLoaded) {
-        await onProjectLoaded(projectId, volumeId);
-      }
-    },
-    [onProjectLoaded]
-  );
-
-  const loadProjectHome = useCallback(async (projectId: string) => {
-    const syncedProject = await syncProjectStatsDB(projectId);
-    if (syncedProject) {
-      setProjects((previous) =>
-        previous.map((project) => (project.id === projectId ? syncedProject : project))
-      );
-    }
-    const projectVols = await loadVolumesByProjectDB(projectId);
-    const pages = await loadProjectPagesDB(projectId);
-    const firstPageByVolume = new Map<string, ComicProjectPage>();
-    for (const page of pages) {
-      const current = firstPageByVolume.get(page.volumeId);
-      if (!current || page.pageIndex < current.pageIndex) {
-        firstPageByVolume.set(page.volumeId, page);
-      }
-    }
-    const hydratedVolumes = await Promise.all(
-      projectVols.map(async (volume) => {
-        const firstPage = firstPageByVolume.get(volume.id);
-        if (
-          volume.coverThumbnailUrl &&
-          volume.coverThumbnailVersion === COVER_THUMBNAIL_VERSION
-        ) return volume;
-        if (!firstPage) return volume;
+      let coverThumbnailUrl = firstPage.originalThumbnailUrl || "";
+      if (!coverThumbnailUrl && firstPage.originalBlob) {
         const coverFile = new File([firstPage.originalBlob], firstPage.name, {
           type: firstPage.originalBlob.type || "image/png",
         });
-        return {
-          ...volume,
-          coverThumbnailUrl: await generateCoverThumbnail(coverFile),
-          coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
-        };
-      })
-    );
-    const sortMode = syncedProject?.volumeSortMode ?? "auto";
-    const sortedVolumes = sortMode === "auto"
-      ? sortVolumesNaturally(hydratedVolumes)
-      : [...hydratedVolumes].sort((a, b) => a.order - b.order);
-    const orderedVolumes = normalizeVolumeOrder(sortedVolumes);
-    if (orderedVolumes.some((volume, index) => volume !== projectVols[index])) {
-      await saveVolumesBatchDB(orderedVolumes);
-    }
-    setActiveProjectId(projectId);
-    setActiveVolumeId(null);
-    setVolumes(orderedVolumes);
-    setViewMode("project_home");
+        coverThumbnailUrl = await generateCoverThumbnail(coverFile);
+      }
+
+      const updatedProject = {
+
+        ...syncedProject,
+
+        coverThumbnailUrl,
+
+        coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
+
+      };
+
+      await saveProjectDB(updatedProject);
+
+      return updatedProject;
+
+    })))
+
+      .filter((project): project is ComicProject => project !== null)
+
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    setProjects(synced);
+
+    return synced;
+
   }, []);
 
-  const handleSelectVolume = useCallback(
-    async (volumeId: string) => {
-      if (!activeProjectId) return;
-      await loadProjectStudio(activeProjectId, volumeId);
-    },
-    [activeProjectId, loadProjectStudio]
-  );
 
-  const handleBackToDashboard = useCallback(async () => {
-    setViewMode("dashboard");
-    setActiveVolumeId(null);
-    await refreshProjects();
+
+  // Initial load
+
+  useEffect(() => {
+
+    void refreshProjects();
+
+    const refresh = () => void refreshProjects();
+
+    window.addEventListener("manga-engine-repository-ready", refresh);
+
+    return () => window.removeEventListener("manga-engine-repository-ready", refresh);
+
   }, [refreshProjects]);
 
-  const handleCreateProject = useCallback(
-    async (title: string, format: OutputFormat): Promise<string> => {
-      const projId = crypto.randomUUID();
-      const newProj: ComicProject = {
-        id: projId,
-        title,
-        sourceKind: "epub",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        outputFormat: format,
-        volumeCount: 0,
-        pageCount: 0,
-        finishedCount: 0,
-        status: "idle",
-        volumeSortMode: "auto",
-      };
-      await saveProjectDB(newProj);
-      await refreshProjects();
-      await loadProjectHome(projId);
-      return projId;
+
+
+  const loadProjectStudio = useCallback(
+
+    async (projectId: string, volumeId: string) => {
+
+      const syncedProject = await syncProjectStatsDB(projectId);
+
+      if (syncedProject) {
+
+        setProjects((previous) =>
+
+          previous.map((project) =>
+
+            project.id === projectId ? syncedProject : project
+
+          )
+
+        );
+
+      }
+
+      const projectVols = await loadVolumesByProjectDB(projectId);
+
+      if (!projectVols.some((volume) => volume.id === volumeId)) return;
+
+
+
+      setActiveProjectId(projectId);
+
+      setActiveVolumeId(volumeId);
+
+      setVolumes(projectVols);
+
+      setViewMode("project_studio");
+
+
+
+      if (onProjectLoaded) {
+
+        await onProjectLoaded(projectId, volumeId);
+
+      }
+
     },
-    [refreshProjects, loadProjectHome]
+
+    [onProjectLoaded]
+
   );
+
+
+
+  const loadProjectHome = useCallback(async (projectId: string) => {
+
+    const syncedProject = await syncProjectStatsDB(projectId);
+
+    if (syncedProject) {
+
+      setProjects((previous) =>
+
+        previous.map((project) => (project.id === projectId ? syncedProject : project))
+
+      );
+
+    }
+
+    const projectVols = await loadVolumesByProjectDB(projectId);
+
+    // Once volume covers have been persisted, opening a project needs only
+
+    // project/volume metadata. Avoid even thumbnail reads on subsequent visits.
+
+    const needsCover = projectVols.some(
+
+      (volume) => !volume.coverThumbnailUrl || volume.coverThumbnailVersion !== COVER_THUMBNAIL_VERSION
+
+    );
+
+    const pages = needsCover ? await loadProjectPagesDB(projectId) : [];
+
+    const firstPageByVolume = new Map<string, ComicProjectPage>();
+
+    for (const page of pages) {
+
+      const current = firstPageByVolume.get(page.volumeId);
+
+      if (!current || page.pageIndex < current.pageIndex) {
+
+        firstPageByVolume.set(page.volumeId, page);
+
+      }
+
+    }
+
+    const hydratedVolumes = await Promise.all(
+
+      projectVols.map(async (volume) => {
+
+        const firstPage = firstPageByVolume.get(volume.id);
+
+        if (
+
+          volume.coverThumbnailUrl &&
+
+          volume.coverThumbnailVersion === COVER_THUMBNAIL_VERSION
+
+        ) return volume;
+
+        if (!firstPage) return volume;
+
+        let coverThumbnailUrl = firstPage.originalThumbnailUrl || "";
+        if (!coverThumbnailUrl && firstPage.originalBlob) {
+          const coverFile = new File([firstPage.originalBlob], firstPage.name, {
+            type: firstPage.originalBlob.type || "image/png",
+          });
+          coverThumbnailUrl = await generateCoverThumbnail(coverFile);
+        }
+        return {
+          ...volume,
+          coverThumbnailUrl,
+          coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
+        };
+
+      })
+
+    );
+
+    const sortMode = syncedProject?.volumeSortMode ?? "auto";
+
+    const sortedVolumes = sortMode === "auto"
+
+      ? sortVolumesNaturally(hydratedVolumes)
+
+      : [...hydratedVolumes].sort((a, b) => a.order - b.order);
+
+    const orderedVolumes = normalizeVolumeOrder(sortedVolumes);
+
+    if (orderedVolumes.some((volume, index) => volume !== projectVols[index])) {
+
+      await saveVolumesBatchDB(orderedVolumes);
+
+    }
+
+    setActiveProjectId(projectId);
+
+    setActiveVolumeId(null);
+
+    setVolumes(orderedVolumes);
+
+    setViewMode("project_home");
+
+  }, []);
+
+
+
+  const handleSelectVolume = useCallback(
+
+    async (volumeId: string) => {
+
+      if (!activeProjectId) return;
+
+      await loadProjectStudio(activeProjectId, volumeId);
+
+    },
+
+    [activeProjectId, loadProjectStudio]
+
+  );
+
+
+
+  const handleBackToDashboard = useCallback(async () => {
+
+    setViewMode("dashboard");
+
+    setActiveVolumeId(null);
+
+    await refreshProjects();
+
+  }, [refreshProjects]);
+
+
+
+  const handleCreateProject = useCallback(
+
+    async (title: string, format: OutputFormat): Promise<string> => {
+
+      const projId = crypto.randomUUID();
+
+      const newProj: ComicProject = {
+
+        id: projId,
+
+        title,
+
+        sourceKind: "epub",
+
+        createdAt: Date.now(),
+
+        updatedAt: Date.now(),
+
+        outputFormat: format,
+
+        volumeCount: 0,
+
+        pageCount: 0,
+
+        finishedCount: 0,
+
+        status: "idle",
+
+        volumeSortMode: "auto",
+
+      };
+
+      await saveProjectDB(newProj);
+
+      await refreshProjects();
+
+      await loadProjectHome(projId);
+
+      return projId;
+
+    },
+
+    [refreshProjects, loadProjectHome]
+
+  );
+
+
 
   const handleDeleteProject = useCallback(
+
     async (projectId: string) => {
+
       await deleteProjectDB(projectId);
+
       await refreshProjects();
+
       if (activeProjectId === projectId) {
+
         setViewMode("dashboard");
+
         setActiveProjectId(null);
+
         setVolumes([]);
+
       }
+
     },
+
     [activeProjectId, refreshProjects]
+
   );
+
+
 
   const handleRenameProject = useCallback(
+
     async (projectId: string, newTitle: string) => {
+
       const target = projects.find((p) => p.id === projectId);
+
       if (!target) return;
+
       const updated: ComicProject = {
+
         ...target,
+
         title: newTitle,
+
         updatedAt: Date.now(),
+
       };
+
       await saveProjectDB(updated);
+
       setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+
     },
+
     [projects]
+
   );
+
+
 
   const handleRenameVolume = useCallback(
+
     async (volumeId: string, newName: string) => {
+
       const trimmed = newName.trim();
+
       if (!activeProjectId || !trimmed) return;
+
       const target = volumes.find((volume) => volume.id === volumeId);
+
       if (!target || target.name === trimmed) return;
+
       const updatedVolume = { ...target, name: trimmed, updatedAt: Date.now() };
+
       await saveVolumeDB(updatedVolume);
+
       setVolumes((previous) =>
+
         previous.map((volume) => (volume.id === volumeId ? updatedVolume : volume))
+
       );
+
       const project = activeProject
+
         ? { ...activeProject, updatedAt: Date.now() }
+
         : null;
+
       if (project) {
+
         await saveProjectDB(project);
+
         setProjects((previous) =>
+
           previous.map((item) => (item.id === project.id ? project : item))
+
         );
+
       }
+
     },
+
     [activeProject, activeProjectId, volumes]
+
   );
+
+
 
   const handleSetVolumeSortMode = useCallback(
+
     async (mode: "auto" | "manual") => {
+
       if (!activeProjectId || !activeProject) return;
+
       const ordered = mode === "auto"
+
         ? normalizeVolumeOrder(sortVolumesNaturally(volumes))
+
         : normalizeVolumeOrder([...volumes].sort((a, b) => a.order - b.order));
+
       await saveVolumesBatchDB(ordered);
+
       const updatedProject = {
+
         ...activeProject,
+
         volumeSortMode: mode,
+
         updatedAt: Date.now(),
+
       };
+
       await saveProjectDB(updatedProject);
+
       setProjects((previous) =>
+
         previous.map((project) =>
+
           project.id === updatedProject.id ? updatedProject : project
+
         )
+
       );
+
       setVolumes(ordered);
+
     },
+
     [activeProject, activeProjectId, volumes]
+
   );
+
+
 
   const handleMoveVolume = useCallback(
+
     async (volumeId: string, direction: "up" | "down") => {
+
       if (
+
         !activeProjectId ||
+
         !activeProject ||
+
         activeProject.volumeSortMode !== "manual"
+
       ) return;
+
       const ordered = [...volumes].sort((a, b) => a.order - b.order);
+
       const index = ordered.findIndex((volume) => volume.id === volumeId);
+
       const nextIndex = direction === "up" ? index - 1 : index + 1;
+
       if (index < 0 || nextIndex < 0 || nextIndex >= ordered.length) return;
+
       [ordered[index], ordered[nextIndex]] = [ordered[nextIndex], ordered[index]];
+
       const reordered = normalizeVolumeOrder(ordered);
+
       await saveVolumesBatchDB(reordered);
+
       const updatedProject = { ...activeProject, updatedAt: Date.now() };
+
       await saveProjectDB(updatedProject);
+
       setProjects((previous) =>
+
         previous.map((project) =>
+
           project.id === updatedProject.id ? updatedProject : project
+
         )
+
       );
+
       setVolumes(reordered);
+
     },
+
     [activeProject, activeProjectId, volumes]
+
   );
+
+
 
   const handleExportProject = useCallback(
+
     async (projectToExport: ComicProject, volumeId?: string) => {
-      const pages = await loadProjectPagesDB(projectToExport.id, volumeId);
-      const finishedPages = pages.filter((p) => p.resultBlob instanceof Blob);
-      if (finishedPages.length === 0) {
-        setImportNotice(`作品 "${projectToExport.title}" 暂无已完成的翻译页可供导出`);
-        return;
-      }
-      const exportItems = finishedPages.map((p) => ({
-        name: p.name,
-        blob: p.resultBlob!,
-        pageIndex: p.pageIndex,
-      }));
 
       const exportTitle = volumeId
+
         ? `${projectToExport.title}_分卷导出`
+
         : projectToExport.title;
 
-      await exportPages(projectToExport.outputFormat, exportItems, exportTitle);
-    },
-    []
-  );
 
-  const handleAddVolumeInputs = useCallback(
-    async (inputs: File[]) => {
-      if (!activeProjectId || !activeProject) return;
 
-      try {
-        const result = await importComicInputs(inputs, (prog) => setImportProgress(prog));
-        if (!result.files.length) {
-          setImportNotice(result.errors.length ? result.errors.join("；") : null);
+      // 1. High-performance direct engine packaging + native dialog if backend is ready
+
+      if (backend && backend.status === "ready") {
+
+        setImportNotice("正在打包导出作品…");
+
+        const res = await exportProjectDirectly(
+
+          backend,
+
+          projectToExport.id,
+
+          volumeId,
+
+          projectToExport.outputFormat,
+
+          exportTitle
+
+        );
+
+
+
+        if (res.status === "cancelled") {
+
+          setImportNotice(null);
+
           return;
+
         }
 
-        const existingVols = await loadVolumesByProjectDB(activeProjectId);
-        const existingPages = await loadProjectPagesDB(activeProjectId);
-        let orderIndex = existingVols.length;
-        let addedPagesCount = 0;
-        const addedVolumeNames: string[] = [];
 
-        for (const group of result.groups) {
-          const groupPages = result.files.filter((f) => f.groupId === group.id);
-          if (!groupPages.length) continue;
 
-          const volumeId = crypto.randomUUID();
-          addedVolumeNames.push(group.name);
-          const volume: ProjectVolume = {
-            id: volumeId,
-            projectId: activeProjectId,
-            name: group.name,
-            sourceKind: group.kind,
-            coverThumbnailUrl: await generateCoverThumbnail(groupPages[0].file),
-            coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
-            order: orderIndex++,
-            pageCount: groupPages.length,
-            finishedCount: 0,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
+        if (res.status === "error") {
+
+          setImportNotice(`导出失败: ${res.message || "未知错误"}`);
+
+          return;
+
+        }
+
+
+
+        if (res.status === "ok") {
+
+          if (res.targetPath) {
+
+            setImportNotice(`导出成功！已保存至：${res.targetPath}`);
+
+            void revealFile(backend, res.targetPath);
+
+          } else {
+
+            setImportNotice("导出成功！已开始下载。");
+
+          }
+
+          return;
+
+        }
+
+      }
+
+
+
+      // 2. Client-side fallback for offline/browser mode
+
+      const pages = await loadProjectPagesDB(projectToExport.id, volumeId);
+
+      const finishedPages = pages.filter(
+
+        (p) => p.status === "finished" || p.resultBlob instanceof Blob || Boolean(p.resultThumbnailUrl)
+
+      );
+
+
+
+      if (finishedPages.length === 0) {
+
+        setImportNotice(`作品 "${projectToExport.title}" 暂无已完成的翻译页可供导出`);
+
+        return;
+
+      }
+
+
+
+      // Ensure full-resolution result blobs are loaded for high-quality export
+
+      const exportItems = await Promise.all(
+
+        finishedPages.map(async (p) => {
+
+          let blob = p.resultBlob instanceof Blob ? p.resultBlob : null;
+
+          if (!blob) {
+
+            blob = await loadProjectPageResultBlobDB(p.id);
+
+          }
+
+          return {
+
+            name: p.name,
+
+            blob: blob!,
+
+            pageIndex: p.pageIndex,
+
           };
 
-          const dbPages: ComicProjectPage[] = groupPages.map((p, pIdx) => ({
-            id: p.id,
+        })
+
+      );
+
+
+
+      const validItems = exportItems.filter((item) => item.blob instanceof Blob && item.blob.size > 0);
+
+      if (validItems.length === 0) {
+
+        setImportNotice(`作品 "${projectToExport.title}" 暂无有效的已完成翻译页可供导出`);
+
+        return;
+
+      }
+
+
+
+      await exportPages(projectToExport.outputFormat, validItems, exportTitle);
+
+      setImportNotice("导出完成！");
+
+    },
+
+    [backend]
+
+  );
+
+
+
+  const handleAddVolumeInputs = useCallback(
+
+    async (inputs: File[]) => {
+
+      if (!activeProjectId || !activeProject) return;
+
+
+
+      try {
+
+        const result = await importComicInputs(inputs, (prog) => setImportProgress(prog));
+
+        if (!result.files.length) {
+
+          setImportNotice(result.errors.length ? result.errors.join("；") : null);
+
+          return;
+
+        }
+
+
+
+        const existingVols = await loadVolumesByProjectDB(activeProjectId);
+
+        const existingPages = await loadProjectPagesDB(activeProjectId);
+
+        let orderIndex = existingVols.length;
+
+        let addedPagesCount = 0;
+
+        const addedVolumeNames: string[] = [];
+
+
+
+        for (const group of result.groups) {
+
+          const groupPages = result.files.filter((f) => f.groupId === group.id);
+
+          if (!groupPages.length) continue;
+
+
+
+          const volumeId = crypto.randomUUID();
+
+          addedVolumeNames.push(group.name);
+
+          const volume: ProjectVolume = {
+
+            id: volumeId,
+
             projectId: activeProjectId,
-            volumeId,
-            pageIndex: pIdx,
-            globalOrder: existingPages.length + addedPagesCount + pIdx,
-            name: p.file.name,
-            sourcePath: p.sourcePath,
-            originalBlob: p.file,
-            resultBlob: null,
-            status: null,
+
+            name: group.name,
+
+            sourceKind: group.kind,
+
+            coverThumbnailUrl: await generateCoverThumbnail(groupPages[0].file),
+
+            coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
+
+            order: orderIndex++,
+
+            pageCount: groupPages.length,
+
+            finishedCount: 0,
+
+            createdAt: Date.now(),
+
             updatedAt: Date.now(),
+
+          };
+
+
+
+          const dbPages: ComicProjectPage[] = groupPages.map((p, pIdx) => ({
+
+            id: p.id,
+
+            projectId: activeProjectId,
+
+            volumeId,
+
+            pageIndex: pIdx,
+
+            globalOrder: existingPages.length + addedPagesCount + pIdx,
+
+            name: p.file.name,
+
+            sourcePath: p.sourcePath,
+
+            originalBlob: p.file,
+
+            resultBlob: null,
+
+            status: null,
+
+            updatedAt: Date.now(),
+
           }));
 
+
+
           await saveVolumeDB(volume);
+
           await saveProjectPagesBatchDB(dbPages);
+
           addedPagesCount += groupPages.length;
+
         }
+
+
 
         await syncProjectStatsDB(activeProjectId);
 
+
+
         // Imports create volumes. Return to the project home so the new volume
+
         // is visible as a card and must be explicitly opened by the user.
+
         await loadProjectHome(activeProjectId);
+
         const summary =
+
           addedVolumeNames.length === 1
+
             ? `已将“${addedVolumeNames[0]}”作为新分卷加入，当前仅显示这一卷。`
+
             : `已加入 ${addedVolumeNames.length} 个新分卷，当前显示“${addedVolumeNames[0]}”。`;
+
         setImportNotice([summary, ...result.errors].join("；"));
+
       } finally {
+
         setImportProgress(null);
+
       }
+
     },
+
     [activeProjectId, activeProject, loadProjectHome]
+
   );
+
+
 
   const handleDeleteVolume = useCallback(
+
     async (volumeId: string) => {
+
       if (!activeProjectId || !activeProject) return;
 
+
+
       await deleteVolumeDB(volumeId);
+
       await syncProjectStatsDB(activeProjectId);
 
+
+
       await loadProjectHome(activeProjectId);
+
     },
+
     [activeProjectId, activeProject, loadProjectHome]
+
   );
+
+
 
   const handleDashboardImport = useCallback(
+
     async (inputs: File[]) => {
+
       try {
+
         const result = await importComicInputs(inputs, (prog) => setImportProgress(prog));
+
         if (!result.files.length) {
+
           setImportNotice(result.errors.length ? result.errors.join("；") : null);
+
           return;
+
         }
+
+
 
         const projectId = crypto.randomUUID();
+
         const firstGroupName = result.groups[0].name;
+
         const title = result.groups.length === 1 ? firstGroupName : `${firstGroupName} 等多卷作品`;
 
+
+
         let coverUrl = "";
+
         try {
+
           coverUrl = await generateCoverThumbnail(result.files[0].file);
+
         } catch {}
 
+
+
         const newProj: ComicProject = {
+
           id: projectId,
+
           title,
+
           sourceKind: result.groups[0].kind,
+
           createdAt: Date.now(),
+
           updatedAt: Date.now(),
+
           outputFormat: result.groups[0].kind === "epub" ? "epub" : "cbz",
+
           volumeCount: result.groups.length,
+
           pageCount: result.files.length,
+
           finishedCount: 0,
+
           coverThumbnailUrl: coverUrl,
+
           coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
+
           status: "idle",
+
           volumeSortMode: "auto",
+
         };
+
         await saveProjectDB(newProj);
 
+
+
         let globalOrder = 0;
+
         for (let i = 0; i < result.groups.length; i++) {
+
           const group = result.groups[i];
+
           const groupPages = result.files.filter((f) => f.groupId === group.id);
+
           if (!groupPages.length) continue;
 
+
+
           const volumeId = crypto.randomUUID();
+
           const volume: ProjectVolume = {
+
             id: volumeId,
+
             projectId,
+
             name: group.name,
+
             sourceKind: group.kind,
+
             coverThumbnailUrl: await generateCoverThumbnail(groupPages[0].file),
+
             coverThumbnailVersion: COVER_THUMBNAIL_VERSION,
+
             order: i,
+
             pageCount: groupPages.length,
+
             finishedCount: 0,
+
             createdAt: Date.now(),
+
             updatedAt: Date.now(),
+
           };
 
+
+
           const dbPages: ComicProjectPage[] = groupPages.map((p, pIdx) => ({
+
             id: p.id,
+
             projectId,
+
             volumeId,
+
             pageIndex: pIdx,
+
             globalOrder: globalOrder++,
+
             name: p.file.name,
+
             sourcePath: p.sourcePath,
+
             originalBlob: p.file,
+
             resultBlob: null,
+
             status: null,
+
             updatedAt: Date.now(),
+
           }));
 
+
+
           await saveVolumeDB(volume);
+
           await saveProjectPagesBatchDB(dbPages);
+
         }
 
+
+
         await syncProjectStatsDB(projectId);
+
         await refreshProjects();
+
         await loadProjectHome(projectId);
+
         setImportNotice(result.errors.length ? result.errors.join("；") : null);
+
       } finally {
+
         setImportProgress(null);
+
       }
+
     },
+
     [loadProjectHome, refreshProjects]
+
   );
+
+
 
   const handleChangeOutputFormat = useCallback(
+
     async (format: OutputFormat) => {
+
       if (!activeProject || !activeProjectId) return;
+
       const updated = { ...activeProject, outputFormat: format, updatedAt: Date.now() };
+
       await saveProjectDB(updated);
+
       setProjects((prev) => prev.map((p) => (p.id === activeProjectId ? updated : p)));
+
     },
+
     [activeProject, activeProjectId]
+
   );
 
+
+
   return {
+
     projects,
+
     setProjects,
+
     activeProjectId,
+
     activeProject,
+
     volumes,
+
     activeVolumeId,
+
     viewMode,
+
     setViewMode,
+
     importNotice,
+
     setImportNotice,
+
     importProgress,
+
     loadProjectStudio,
+
     loadProjectHome,
+
     handleSelectVolume,
+
     handleBackToDashboard,
+
     handleCreateProject,
+
     handleDeleteProject,
+
     handleRenameProject,
+
     handleRenameVolume,
+
     handleSetVolumeSortMode,
+
     handleMoveVolume,
+
     handleExportProject,
+
     handleAddVolumeInputs,
+
     handleDeleteVolume,
+
     handleDashboardImport,
+
     handleChangeOutputFormat,
+
     refreshProjects,
+
   };
+
 }
+

@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from PIL import Image, ImageOps
+
 
 SCHEMA_VERSION = 1
+LAB_PROJECT_ID = "__lab__"
+LAB_VOLUME_ID = "__lab_volume__"
 
 
 def now_ms() -> int:
@@ -109,6 +115,8 @@ class Storage:
                     status TEXT,
                     progress TEXT,
                     error TEXT,
+                    duration_ms INTEGER,
+                    phase_breakdown_json TEXT,
                     updated_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS pages_project_order
@@ -140,6 +148,7 @@ class Storage:
                     phase TEXT NOT NULL,
                     progress REAL,
                     error TEXT,
+                    extra_json TEXT,
                     created_at INTEGER NOT NULL,
                     PRIMARY KEY(job_id, seq)
                 );
@@ -150,6 +159,15 @@ class Storage:
                 );
                 """
             )
+            page_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(pages)").fetchall()}
+            if "duration_ms" not in page_cols:
+                self._connection.execute("ALTER TABLE pages ADD COLUMN duration_ms INTEGER")
+            if "phase_breakdown_json" not in page_cols:
+                self._connection.execute("ALTER TABLE pages ADD COLUMN phase_breakdown_json TEXT")
+            event_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(job_events)").fetchall()}
+            if "extra_json" not in event_cols:
+                self._connection.execute("ALTER TABLE job_events ADD COLUMN extra_json TEXT")
+
             self._connection.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, now_ms()),
@@ -226,7 +244,7 @@ class Storage:
             FROM projects p ORDER BY p.updated_at DESC
             """
         )
-        return [self._project_dict(row) for row in rows]
+        return [self._project_dict(row) for row in rows if row["id"] != LAB_PROJECT_ID]
 
     def get_project(self, project_id: str) -> dict[str, Any]:
         rows = self._query(
@@ -291,7 +309,7 @@ class Storage:
                     cover_thumbnail_version=excluded.cover_thumbnail_version, updated_at=excluded.updated_at
                 """,
                 (payload["id"], payload["projectId"], payload["name"],
-                 payload.get("sourceKind", "folder"), int(payload.get("order", 0)),
+                 payload.get("sourceKind", "folder"), int(payload.get("order") or 0),
                  payload.get("coverThumbnailUrl"), payload.get("coverThumbnailVersion"),
                  int(payload.get("createdAt") or timestamp), int(payload.get("updatedAt") or timestamp)),
             )
@@ -333,9 +351,54 @@ class Storage:
         for relative in paths:
             self.resolve_file(relative).unlink(missing_ok=True)
 
+    def ensure_lab_workspace(self) -> tuple[str, str]:
+        """Hidden scratch project used by Playground trials and benchmarks."""
+        try:
+            self.get_project(LAB_PROJECT_ID)
+        except KeyError:
+            self.upsert_project({
+                "id": LAB_PROJECT_ID,
+                "title": "Playground Lab",
+                "sourceKind": "folder",
+                "outputFormat": "cbz",
+            })
+        try:
+            self.get_volume(LAB_VOLUME_ID)
+        except KeyError:
+            self.upsert_volume({
+                "id": LAB_VOLUME_ID,
+                "projectId": LAB_PROJECT_ID,
+                "name": "Scratch",
+                "order": 0,
+            })
+        return LAB_PROJECT_ID, LAB_VOLUME_ID
+
+    def clone_pages_to_lab(self, page_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """Copy original page bytes into the lab workspace without results."""
+        if not page_ids:
+            raise ValueError("at least one page is required")
+        project_id, volume_id = self.ensure_lab_workspace()
+        cloned: list[dict[str, Any]] = []
+        for index, page_id in enumerate(page_ids):
+            source = self.get_page(page_id)
+            original = self.read_page_file(page_id, "original").read_bytes()
+            cloned.append(self.save_page({
+                "id": f"lab-{uuid.uuid4().hex}",
+                "projectId": project_id,
+                "volumeId": volume_id,
+                "pageIndex": index,
+                "globalOrder": index,
+                "name": source["name"],
+            }, original))
+        return cloned
+
     def save_page(self, metadata: dict[str, Any], data: bytes, result: bytes | None = None) -> dict[str, Any]:
         page_id = metadata["id"]
-        project_id = metadata["projectId"]
+        project_id = metadata.get("projectId")
+        volume_id = metadata.get("volumeId")
+        if not project_id or not volume_id:
+            project_id, volume_id = self.ensure_lab_workspace()
+            metadata = {**metadata, "projectId": project_id, "volumeId": volume_id}
         extension = Path(metadata.get("name", "page.png")).suffix.lower() or ".bin"
         original_relative = f"projects/{project_id}/original/{page_id}{extension}"
         original_sha = self._write_verified(original_relative, data)
@@ -363,14 +426,20 @@ class Storage:
                     status=excluded.status, progress=excluded.progress, error=excluded.error,
                     updated_at=excluded.updated_at
                 """,
-                (page_id, project_id, metadata["volumeId"], int(metadata.get("pageIndex", 0)),
-                 int(metadata.get("globalOrder", 0)), metadata.get("name", page_id),
+                (page_id, project_id, metadata["volumeId"], int(metadata.get("pageIndex") or 0),
+                 int(metadata.get("globalOrder") or 0), metadata.get("name", page_id),
                  metadata.get("sourcePath", ""), original_relative, original_sha, len(data),
                  result_relative, result_sha, len(result) if result is not None else None,
                  metadata.get("status") or ("finished" if result is not None else None),
                  metadata.get("progress"), metadata.get("error"), timestamp),
             )
             connection.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (timestamp, project_id))
+        try:
+            self.ensure_page_thumbnail(page_id, "original")
+            if result is not None:
+                self.ensure_page_thumbnail(page_id, "result")
+        except Exception:
+            pass
         return self.get_page(page_id)
 
     def save_page_result(self, page_id: str, data: bytes) -> dict[str, Any]:
@@ -383,14 +452,46 @@ class Storage:
                     status='finished', progress=NULL, error=NULL, updated_at=? WHERE id=?""",
                 (relative, digest, len(data), now_ms(), page_id),
             )
+        try:
+            self.ensure_page_thumbnail(page_id, "result")
+        except Exception:
+            pass
         return self.get_page(page_id)
 
-    def update_page_state(self, page_id: str, status: str, progress: str | None = None, error: str | None = None) -> None:
+    def update_page_state(
+        self,
+        page_id: str,
+        status: str,
+        progress: str | None = None,
+        error: str | None = None,
+        duration_ms: int | None = None,
+        phase_breakdown: dict[str, Any] | None = None,
+    ) -> None:
         with self.transaction() as connection:
-            connection.execute(
-                "UPDATE pages SET status=?, progress=?, error=?, updated_at=? WHERE id=?",
-                (status, progress, error, now_ms(), page_id),
-            )
+            if duration_ms is not None or phase_breakdown is not None:
+                connection.execute(
+                    """
+                    UPDATE pages SET status=?, progress=?, error=?,
+                        duration_ms=COALESCE(?, duration_ms),
+                        phase_breakdown_json=COALESCE(?, phase_breakdown_json),
+                        updated_at=?
+                    WHERE id=?
+                    """,
+                    (
+                        status,
+                        progress,
+                        error,
+                        duration_ms,
+                        json.dumps(phase_breakdown) if phase_breakdown is not None else None,
+                        now_ms(),
+                        page_id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    "UPDATE pages SET status=?, progress=?, error=?, updated_at=? WHERE id=?",
+                    (status, progress, error, now_ms(), page_id),
+                )
 
     def patch_page(self, page_id: str, fields: dict[str, Any], result: bytes | None = None) -> dict[str, Any]:
         if result is not None:
@@ -398,8 +499,12 @@ class Storage:
         allowed = {
             "pageIndex": "page_index", "globalOrder": "global_order", "name": "name",
             "sourcePath": "source_path", "status": "status", "progress": "progress", "error": "error",
+            "durationMs": "duration_ms",
         }
         updates = [(column, fields[key]) for key, column in allowed.items() if key in fields]
+        if "phaseBreakdown" in fields:
+            breakdown_val = json.dumps(fields["phaseBreakdown"]) if fields["phaseBreakdown"] is not None else None
+            updates.append(("phase_breakdown_json", breakdown_val))
         if updates:
             assignments = ", ".join(f"{column}=?" for column, _ in updates)
             values = [value for _, value in updates]
@@ -428,13 +533,22 @@ class Storage:
 
     @staticmethod
     def _page_dict(row: sqlite3.Row) -> dict[str, Any]:
+        keys = row.keys()
+        phase_breakdown = None
+        if "phase_breakdown_json" in keys and row["phase_breakdown_json"]:
+            try:
+                phase_breakdown = json.loads(row["phase_breakdown_json"])
+            except Exception:
+                pass
         return {"id": row["id"], "projectId": row["project_id"], "volumeId": row["volume_id"],
                 "pageIndex": row["page_index"], "globalOrder": row["global_order"], "name": row["name"],
                 "sourcePath": row["source_path"], "originalPath": row["original_path"],
                 "originalSha256": row["original_sha256"], "originalSize": row["original_size"],
                 "resultPath": row["result_path"], "resultSha256": row["result_sha256"],
                 "resultSize": row["result_size"], "status": row["status"], "progress": row["progress"],
-                "error": row["error"], "updatedAt": row["updated_at"]}
+                "error": row["error"], "updatedAt": row["updated_at"],
+                "durationMs": row["duration_ms"] if "duration_ms" in keys else None,
+                "phaseBreakdown": phase_breakdown}
 
     def delete_page(self, page_id: str) -> None:
         page = self.get_page(page_id)
@@ -453,6 +567,59 @@ class Storage:
         if not path.is_file():
             raise KeyError(f"{page_id}:{variant}")
         return path
+
+    def _create_thumbnail(self, source: Path, destination: Path) -> None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        try:
+            with Image.open(source) as image:
+                if getattr(image, "format", "").upper() in ("JPEG", "JPG"):
+                    try:
+                        image.draft("RGB", (360, 360))
+                    except Exception:
+                        pass
+                rendered = ImageOps.exif_transpose(image).convert("RGB")
+                w, h = rendered.size
+                factor = min(w // 360, h // 360)
+                if factor > 1:
+                    rendered = rendered.reduce(factor)
+                rendered.thumbnail((360, 360), Image.Resampling.BILINEAR)
+                rendered.save(temporary, format="JPEG", quality=78)
+            temporary.replace(destination)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    def ensure_page_thumbnail(self, page_id: str, variant: str) -> Path:
+        page = self.get_page(page_id)
+        source = self.read_page_file(page_id, variant)
+        digest = page["resultSha256"] if variant == "result" else page["originalSha256"]
+        if not digest:
+            raise KeyError(f"{page_id}:{variant}")
+        directory = self.files_dir / page["projectId"] / "thumbnails"
+        thumbnail = directory / f"{page_id}-{variant}-{digest[:16]}.jpg"
+        if thumbnail.is_file():
+            return thumbnail
+        self._create_thumbnail(source, thumbnail)
+        return thumbnail
+
+    def read_page_thumbnail(self, page_id: str, variant: str) -> Path:
+        """Return a disk-cached JPEG thumbnail without exposing the full page."""
+        return self.ensure_page_thumbnail(page_id, variant)
+
+    def warm_thumbnails_for_pages(self, page_ids: Sequence[str], variant: str = "original") -> None:
+        """Asynchronously preheat page thumbnails in a background daemon thread."""
+        if not page_ids:
+            return
+
+        def _worker():
+            for pid in page_ids:
+                try:
+                    self.ensure_page_thumbnail(pid, variant)
+                except Exception:
+                    continue
+
+        threading.Thread(target=_worker, daemon=True, name="thumbnail-warmup").start()
 
     def create_job(self, job_id: str, project_id: str | None, page_ids: Sequence[str], config: dict[str, Any], credential_handle: str | None) -> dict[str, Any]:
         timestamp = now_ms()
@@ -488,19 +655,35 @@ class Storage:
         with self.transaction() as connection:
             connection.execute("UPDATE job_pages SET state=?, error=? WHERE job_id=? AND page_id=?", (state, error, job_id, page_id))
 
-    def append_event(self, job_id: str, page_id: str | None, phase: str, progress: float | None, error: str | None) -> dict[str, Any]:
+    def append_event(self, job_id: str, page_id: str | None, phase: str, progress: float | None, error: str | None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        extra_json = json.dumps(extra, ensure_ascii=False) if extra else None
         with self.transaction() as connection:
             seq = connection.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM job_events WHERE job_id=?", (job_id,)).fetchone()[0]
             connection.execute(
-                "INSERT INTO job_events(job_id, seq, page_id, phase, progress, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (job_id, seq, page_id, phase, progress, error, now_ms()),
+                "INSERT INTO job_events(job_id, seq, page_id, phase, progress, error, extra_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (job_id, seq, page_id, phase, progress, error, extra_json, now_ms()),
             )
-        return {"seq": seq, "jobId": job_id, "pageId": page_id, "phase": phase, "progress": progress, "error": error}
+        event = {"seq": seq, "jobId": job_id, "pageId": page_id, "phase": phase, "progress": progress, "error": error}
+        if extra:
+            event.update(extra)
+        return event
 
     def list_events(self, job_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
         rows = self._query("SELECT * FROM job_events WHERE job_id=? AND seq>? ORDER BY seq", (job_id, after_seq))
-        return [{"seq": row["seq"], "jobId": row["job_id"], "pageId": row["page_id"],
-                 "phase": row["phase"], "progress": row["progress"], "error": row["error"]} for row in rows]
+        events = []
+        for row in rows:
+            event = {"seq": row["seq"], "jobId": row["job_id"], "pageId": row["page_id"],
+                     "phase": row["phase"], "progress": row["progress"], "error": row["error"]}
+            extra_json = row["extra_json"] if "extra_json" in row.keys() else None
+            if extra_json:
+                try:
+                    extra = json.loads(extra_json)
+                except json.JSONDecodeError:
+                    extra = None
+                if isinstance(extra, dict):
+                    event.update(extra)
+            events.append(event)
+        return events
 
     def get_migration(self, name: str) -> dict[str, Any] | None:
         rows = self._query("SELECT payload_json, completed_at FROM migration_markers WHERE name=?", (name,))

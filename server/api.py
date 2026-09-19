@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -124,6 +123,24 @@ class MigrationCompletion(BaseModel):
     pages: list[dict[str, Any]]
 
 
+class ProjectExportPayload(BaseModel):
+    format: Literal["cbz", "zip", "epub"] = "cbz"
+    volumeId: str | None = None
+    targetPath: str | None = None
+    scope: Literal["finished_only", "all"] = "finished_only"
+
+
+class RevealFilePayload(BaseModel):
+    path: str
+
+
+class ClonePagesPayload(BaseModel):
+    pageIds: list[str] = Field(min_length=1)
+
+
+PAGE_FILE_HEADERS = {"Cache-Control": "private, no-store"}
+
+
 def _not_found(entity: str, identifier: str) -> HTTPException:
     return HTTPException(status_code=404, detail=f"{entity} '{identifier}' was not found")
 
@@ -158,7 +175,15 @@ def create_app(
     app.state.desktop_nonce = nonce
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["tauri://localhost", "http://tauri.localhost", "http://localhost:1420"],
+        allow_origins=[
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[DESKTOP_NONCE_HEADER, "Content-Type", "Last-Event-ID"],
@@ -175,6 +200,42 @@ def create_app(
     @app.get("/health")
     async def health():
         return {"status": "ok", "service": "manga-translator", "apiVersion": "v1"}
+
+    @app.get("/v1/system/info")
+    async def system_info():
+        from server.diagnostics import get_system_info
+        return get_system_info()
+
+    @app.post("/v1/system/reveal-file")
+    async def reveal_file(payload: RevealFilePayload):
+        import subprocess
+        import sys
+        target = Path(payload.path).resolve()
+        if not target.exists():
+            raise HTTPException(404, detail="指定的文件或路径不存在")
+        try:
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer.exe", f"/select,{str(target)}"])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target.parent)])
+            return {"status": "ok"}
+        except Exception as error:
+            raise HTTPException(500, detail=f"无法打开系统文件管理器: {error}") from error
+
+    @app.post("/v1/benchmark/diagnose")
+    async def benchmark_diagnose(payload: dict[str, Any]):
+        from server.diagnostics import generate_ai_diagnosis
+        metrics = payload.get("metrics") or {}
+        credential_handle = payload.get("credentialHandle")
+        translator_key = payload.get("translator")
+        return await generate_ai_diagnosis(
+            metrics=metrics,
+            credential_vault=vault,
+            credential_handle=credential_handle,
+            translator_key=translator_key,
+        )
 
     @app.get("/v1/logs")
     async def logs(since: float = 0, level: str = ""):
@@ -194,11 +255,7 @@ def create_app(
 
     @app.post("/v1/models/status")
     async def model_status(payload: dict[str, Any]):
-        from manga_translator import MangaTranslator
-
-        async with jobs.resource_lock:
-            translator = MangaTranslator({"model_dir": str(models), "use_gpu_limited": True})
-            return await asyncio.to_thread(translator.get_model_status, **payload)
+        return await runner.model_status(**payload)
 
     @app.post("/v1/models/download")
     async def model_download(payload: dict[str, Any]):
@@ -208,40 +265,8 @@ def create_app(
             raise HTTPException(422, detail="component and key are required")
 
         async def stream():
-            from manga_translator import MangaTranslator
-
-            queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-            async with jobs.resource_lock:
-                translator = MangaTranslator({"model_dir": str(models), "use_gpu_limited": True})
-
-                async def hook(state: str, _: bool) -> None:
-                    if state.startswith("model_download|"):
-                        queue.put_nowait({"type": "progress", "progress": state})
-
-                translator.add_progress_hook(hook)
-
-                async def run_download():
-                    try:
-                        result = await translator.download_model(component=component, key=key)
-                        queue.put_nowait({"type": "done", "status": result})
-                    except Exception as error:
-                        queue.put_nowait({"type": "error", "message": str(error)})
-
-                task = asyncio.create_task(run_download())
-                try:
-                    while True:
-                        event = await queue.get()
-                        yield json.dumps(event, ensure_ascii=False) + "\n"
-                        if event["type"] in {"done", "error"}:
-                            break
-                    await task
-                finally:
-                    if not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
+            async for event in runner.download_model(component, key):
+                yield json.dumps(event, ensure_ascii=False) + "\n"
 
         return StreamingResponse(stream(), media_type="application/x-ndjson")
 
@@ -299,14 +324,59 @@ def create_app(
 
     @app.get("/v1/projects/{project_id}/pages")
     async def list_pages(project_id: str, volumeId: str | None = None):
-        return {"pages": storage.list_pages(project_id, volumeId)}
+        pages = storage.list_pages(project_id, volumeId)
+        storage.warm_thumbnails_for_pages([page["id"] for page in pages], "original")
+        return {"pages": pages}
+
+    @app.post("/v1/lab/clone-pages", status_code=201)
+    async def clone_lab_pages(payload: ClonePagesPayload):
+        try:
+            return {"pages": storage.clone_pages_to_lab(payload.pageIds)}
+        except KeyError as error:
+            raise _not_found("page", str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error
+
+    @app.post("/v1/projects/{project_id}/export")
+    async def export_project(project_id: str, payload: ProjectExportPayload):
+        from server.exporter import export_project_archive
+        try:
+            out_path, count, size = export_project_archive(
+                storage=storage,
+                project_id=project_id,
+                volume_id=payload.volumeId,
+                format=payload.format,
+                target_path=payload.targetPath,
+                scope=payload.scope,
+            )
+            if payload.targetPath:
+                return {
+                    "status": "ok",
+                    "targetPath": str(out_path),
+                    "pageCount": count,
+                    "sizeBytes": size,
+                }
+            media_types = {
+                "cbz": "application/vnd.comicbook+zip",
+                "zip": "application/zip",
+                "epub": "application/epub+zip",
+            }
+            return FileResponse(
+                out_path,
+                media_type=media_types.get(payload.format, "application/zip"),
+                filename=out_path.name,
+            )
+        except KeyError as error:
+            raise _not_found("project", project_id) from error
+        except ValueError as error:
+            raise HTTPException(400, detail=str(error)) from error
 
     @app.post("/v1/pages", status_code=201)
     async def create_page(metadata: str = Form(...), original: UploadFile = File(...), result: UploadFile | None = File(None)):
         try:
             parsed = json.loads(metadata)
             return storage.save_page(parsed, await original.read(), await result.read() if result else None)
-        except (KeyError, ValueError, json.JSONDecodeError) as error:
+        except (KeyError, ValueError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
             raise HTTPException(422, detail=str(error)) from error
 
     @app.delete("/v1/pages/{page_id}", status_code=204)
@@ -325,10 +395,23 @@ def create_app(
         except json.JSONDecodeError as error:
             raise HTTPException(422, detail="invalid page metadata") from error
 
+    @app.get("/v1/pages/{page_id}/thumbnail/{variant}")
+    async def page_thumbnail(page_id: str, variant: Literal["original", "result"]):
+        try:
+            return FileResponse(
+                storage.read_page_thumbnail(page_id, variant),
+                media_type="image/jpeg",
+                headers=PAGE_FILE_HEADERS,
+            )
+        except KeyError as error:
+            raise _not_found("thumbnail", page_id) from error
+        except Exception as error:
+            raise HTTPException(404, detail=str(error)) from error
+
     @app.get("/v1/pages/{page_id}/{variant}")
     async def page_file(page_id: str, variant: Literal["original", "result"]):
         try:
-            return FileResponse(storage.read_page_file(page_id, variant))
+            return FileResponse(storage.read_page_file(page_id, variant), headers=PAGE_FILE_HEADERS)
         except KeyError as error:
             raise _not_found(variant, page_id) from error
 
