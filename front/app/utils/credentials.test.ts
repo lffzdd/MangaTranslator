@@ -48,6 +48,9 @@ describe("credential selection", () => {
     // quietly produce a handle either.
     // @ts-expect-error a raw keychain profile id is not a credential binding
     expect(() => credentialFor("deepseek-1", "deepseek")).toThrow();
+    expect(() =>
+      credentialFor({ provider: "deepseek", handle: "opaque-handle" } as never, "deepseek")
+    ).toThrow();
   });
 });
 

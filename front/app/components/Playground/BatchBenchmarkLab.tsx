@@ -181,9 +181,12 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
     return res;
   }, [phaseTotals]);
 
-  const avgQueueMs = useMemo(() => (
-    Object.values(queueTotals).reduce((total, entry) => total + (entry.totalMs / entry.count), 0)
-  ), [queueTotals]);
+  const avgQueueMs = useMemo(() => {
+    const entries = Object.values(queueTotals);
+    const totalMs = entries.reduce((sum, entry) => sum + entry.totalMs, 0);
+    const count = entries.reduce((sum, entry) => sum + entry.count, 0);
+    return count > 0 ? totalMs / count : 0;
+  }, [queueTotals]);
 
   // Compute overall PPM and avg latency
   const avgPageMs = useMemo(() => {
@@ -394,7 +397,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
     if (typeof patch.maxConcurrency === "number") {
       setMaxConcurrency(patch.maxConcurrency);
     }
-    if (typeof patch.vramProfile === "string" && (patch.vramProfile === "auto" || patch.vramProfile === "low")) {
+    if (typeof patch.vramProfile === "string" && (patch.vramProfile === "auto" || patch.vramProfile === "high" || patch.vramProfile === "low")) {
       setVramProfile(patch.vramProfile);
     }
     setIsDiagnosisOpen(false);
@@ -526,6 +529,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
               className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800"
             >
               <option value="auto">Auto (正常模式 / 充分利用缓存)</option>
+              <option value="high">High (极速并发 / 不限制 GPU 批处理)</option>
               <option value="low">Low (低显存模式 / 每页主动清空显存)</option>
             </select>
           </div>
