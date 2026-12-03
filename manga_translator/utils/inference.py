@@ -2,13 +2,53 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import re
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import torch
 import shutil
 import filecmp
 from abc import ABC, abstractmethod
 from functools import cached_property
+
+
+_GPU_EXECUTOR: ThreadPoolExecutor | None = None
+_GPU_EXECUTOR_LOCK = threading.Lock()
+_GPU_THREAD_STATE = threading.local()
+
+
+def _get_gpu_executor() -> ThreadPoolExecutor:
+    global _GPU_EXECUTOR
+    if _GPU_EXECUTOR is None:
+        with _GPU_EXECUTOR_LOCK:
+            if _GPU_EXECUTOR is None:
+                _GPU_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mt-gpu")
+    return _GPU_EXECUTOR
+
+
+def _run_marked_gpu(func, args, kwargs):
+    previous = getattr(_GPU_THREAD_STATE, "active", False)
+    _GPU_THREAD_STATE.active = True
+    try:
+        return func(*args, **kwargs)
+    finally:
+        _GPU_THREAD_STATE.active = previous
+
+
+async def run_in_gpu_thread(func, *args, **kwargs):
+    """Run synchronous PyTorch/accelerator work off the asyncio event loop on one dedicated thread."""
+    if getattr(_GPU_THREAD_STATE, "active", False):
+        return func(*args, **kwargs)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_get_gpu_executor(), _run_marked_gpu, func, args, kwargs)
+
+
+async def run_coro_in_gpu_thread(coro_func, *args, **kwargs):
+    """Run a local model coroutine (sync compute wrapped as async def) on the dedicated GPU thread."""
+    if getattr(_GPU_THREAD_STATE, "active", False):
+        return await coro_func(*args, **kwargs)
+    return await run_in_gpu_thread(lambda: asyncio.run(coro_func(*args, **kwargs)))
 
 from .generic import (
     BASE_PATH,
@@ -189,7 +229,7 @@ class ModelWrapper(ABC):
 
     async def _verify_file(self, sha256_pre_calculated: str, path: str):
         print(f' -- Verifying: "{path}"')
-        sha256_calculated = get_digest(path).lower()
+        sha256_calculated = (await asyncio.to_thread(get_digest, path)).lower()
         sha256_pre_calculated = sha256_pre_calculated.lower()
 
         if sha256_calculated != sha256_pre_calculated:
@@ -290,7 +330,7 @@ class ModelWrapper(ABC):
             if is_archive:
                 extracted_path = os.path.join(os.path.dirname(download_path), 'extracted')
                 print(f' -- Extracting files')
-                shutil.unpack_archive(download_path, extracted_path)
+                await asyncio.to_thread(shutil.unpack_archive, download_path, extracted_path)
 
                 def get_real_archive_files():
                     archive_files = []
@@ -402,12 +442,12 @@ class ModelWrapper(ABC):
         if not self.is_downloaded():
             await self.download(progress_callback=progress_callback)
         if not self.is_loaded():
-            await self._load(*args, **kwargs, device=device)
+            await run_coro_in_gpu_thread(self._load, *args, device=device, **kwargs)
             self._loaded = True
 
     async def unload(self):
         if self.is_loaded():
-            await self._unload()
+            await run_coro_in_gpu_thread(self._unload)
             self._loaded = False
 
     async def infer(self, *args, **kwargs):
@@ -417,7 +457,7 @@ class ModelWrapper(ABC):
         if not self.is_loaded():
             raise Exception(f'{self._key}: Tried to forward pass without having loaded the model.')
         
-        return await self._infer(*args, **kwargs)
+        return await run_coro_in_gpu_thread(self._infer, *args, **kwargs)
 
     @abstractmethod
     async def _load(self, device: str, *args, **kwargs):

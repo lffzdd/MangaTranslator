@@ -36,4 +36,6 @@ async def dispatch(upscaler_key: Upscaler, image_batch: List[Image.Image], upsca
     return await upscaler.upscale(image_batch, upscale_ratio)
 
 async def unload(upscaler_key: Upscaler):
-    upscaler_cache.pop(upscaler_key, None)
+    upscaler = upscaler_cache.pop(upscaler_key, None)
+    if isinstance(upscaler, OfflineUpscaler):
+        await upscaler.unload()

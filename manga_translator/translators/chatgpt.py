@@ -94,18 +94,14 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
         针对并发请求进行优化。
         """
         if self._MAX_REQUESTS_PER_MINUTE > 0:
-            now = time.time()
-            delay = 60.0 / self._MAX_REQUESTS_PER_MINUTE
-            elapsed = now - self._last_request_ts
-            
-            # 为并发请求添加额外的随机延迟，避免同时请求
-            # Add extra random delay for concurrent requests to avoid simultaneous requests
             import random
-            concurrent_jitter = random.uniform(0.1, 0.5)  # 100-500ms的随机延迟
-            
-            total_delay = delay + concurrent_jitter
-            if elapsed < total_delay:
-                await asyncio.sleep(total_delay - elapsed)
+            delay = (60.0 / self._MAX_REQUESTS_PER_MINUTE) + random.uniform(0.1, 0.5)
+            now = time.monotonic()
+            scheduled = max(now, getattr(self, '_next_request_ts', 0.0))
+            self._next_request_ts = scheduled + delay
+            wait = scheduled - now
+            if wait > 0:
+                await asyncio.sleep(wait)
             self._last_request_ts = time.time()
 
     def _assemble_prompts(self, from_lang: str, to_lang: str, queries: List[str]):
@@ -201,28 +197,8 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
             except Exception:
                 pass
 
-            from importlib import import_module
-            keys_mod = import_module("manga_translator.translators.keys")
-            original_model_const = getattr(keys_mod, "OPENAI_MODEL", None)
-
             try:
-                # 临时替换常量，使 _request_with_retry 使用回退模型
-                setattr(keys_mod, "OPENAI_MODEL", self._fallback_model)
-
-                # 若当前处于 ChatGPT2StageTranslator 第二阶段，需要同步切换 stage2_model
-                orig_stage2 = getattr(self, "stage2_model", None)
-                if getattr(self, "_is_stage2_translation", False) and hasattr(self, "stage2_model"):
-                    self.stage2_model = self._fallback_model
-
-                # 关闭 stage2 标志，强制 _request_translation 走 OPENAI_MODEL
-                orig_stage_flag = getattr(self, "_is_stage2_translation", False)
-                try:
-                    if orig_stage_flag:
-                        self._is_stage2_translation = False
-                    response_text_fb = await self._request_with_retry(to_lang, prompt)
-                finally:
-                    if orig_stage_flag:
-                        self._is_stage2_translation = orig_stage_flag
+                response_text_fb = await self._request_with_retry(to_lang, prompt, model_override=self._fallback_model)
 
                 fb_translations = [t.strip() for t in re.split(r'<\|\d+\|>', response_text_fb)]
                 if fb_translations and not fb_translations[0]:
@@ -259,13 +235,6 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
                     await asyncio.sleep(1)  # 重试前等待1秒
                 else:
                     self.logger.error(f"All fallback model requests failed")
-
-            finally:
-                # 恢复常量与 stage2_model
-                if original_model_const is not None:
-                    setattr(keys_mod, "OPENAI_MODEL", original_model_const)
-                if getattr(self, "_is_stage2_translation", False) and hasattr(self, "stage2_model") and orig_stage2 is not None:
-                    self.stage2_model = orig_stage2
 
         return False, []
 
@@ -597,46 +566,36 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
                 
             return False, partial_results  
 
-    async def _request_with_retry(self, to_lang: str, prompt: str) -> str:
+    async def _request_with_retry(self, to_lang: str, prompt: str, model_override: str | None = None) -> str:
         """
         结合重试、超时、限流处理的请求入口。
         """
-        # 这里演示3层重试: 
-        #   1) 如果请求超时 => 重新发起(最多 _TIMEOUT_RETRY_ATTEMPTS 次)
-        #   2) 如果返回 429 => 也做重试(最多 _RATELIMIT_RETRY_ATTEMPTS 次)
-        #   3) 其他错误 => 重试 _RETRY_ATTEMPTS 次
-        # 最终失败则抛异常
-        # 也可以将下面逻辑整合到 _translate_batch 里，但保持一次请求一次处理也行。
-
         timeout_attempt = 0
         ratelimit_attempt = 0
         server_error_attempt = 0
 
         while True:
             await self._ratelimit_sleep()
-            started = time.time()
-            req_task = asyncio.create_task(self._request_translation(to_lang, prompt))
-
             try:
-                # 等待请求
-                while not req_task.done():
-                    await asyncio.sleep(0.1)
-                    if time.time() - started > self._TIMEOUT:
-                        # 超时 => 取消请求并重试
-                        timeout_attempt += 1
-                        if timeout_attempt > self._TIMEOUT_RETRY_ATTEMPTS:
-                            raise TimeoutError(
-                                f"OpenAI request timed out after {self._TIMEOUT_RETRY_ATTEMPTS} attempts."
-                            )
-                        self.logger.warning(f"Request timed out, retrying... (attempt={timeout_attempt})")
-                        req_task.cancel()
-                        break
-                else:
-                    # 如果正常完成了
-                    return req_task.result()
+                if model_override is not None:
+                    return await asyncio.wait_for(
+                        self._request_translation(to_lang, prompt, model_override=model_override),
+                        timeout=self._TIMEOUT,
+                    )
+                return await asyncio.wait_for(
+                    self._request_translation(to_lang, prompt),
+                    timeout=self._TIMEOUT,
+                )
+
+            except asyncio.TimeoutError:
+                timeout_attempt += 1
+                if timeout_attempt > self._TIMEOUT_RETRY_ATTEMPTS:
+                    raise TimeoutError(
+                        f"OpenAI request timed out after {self._TIMEOUT_RETRY_ATTEMPTS} attempts."
+                    )
+                self.logger.warning(f"Request timed out, retrying... (attempt={timeout_attempt})")
 
             except openai.RateLimitError:
-                # 限流 => 重试
                 ratelimit_attempt += 1
                 if ratelimit_attempt > self._RATELIMIT_RETRY_ATTEMPTS:
                     raise
@@ -644,7 +603,6 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
                 await asyncio.sleep(2)
 
             except openai.APIError as e:
-                # 服务器错误 => 重试
                 server_error_attempt += 1
                 if server_error_attempt > self._RETRY_ATTEMPTS:
                     self.logger.error("Server error, giving up after several attempts.")
@@ -656,7 +614,7 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
                 self.logger.error(f"Unexpected error in _request_with_retry: {str(e)}")
                 raise
 
-    async def _request_translation(self, to_lang: str, prompt: str) -> str:
+    async def _request_translation(self, to_lang: str, prompt: str, model_override: str | None = None) -> str:
         """
         实际调用 openai.ChatCompletion 的请求部分。
         集成术语表功能。
@@ -718,7 +676,7 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
 
         # 发起请求 / Initiate the request
         response = await self.client.chat.completions.create(
-            model=OPENAI_MODEL,
+            model=model_override or OPENAI_MODEL,
             messages=messages,
             max_completion_tokens=self._MAX_TOKENS // 2,
             temperature=self.temperature,

@@ -147,7 +147,215 @@ class ProcessEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ocr_batch(Ocr.ocr48px))
         self.assertFalse(ocr_batch(Ocr.mocr))
         self.assertTrue(inpainter_batch(Inpainter.lama_large))
+        self.assertFalse(inpainter_batch(Inpainter.lama_mpe))
         self.assertFalse(inpainter_batch(Inpainter.sd))
+
+    async def test_preprocess_does_not_acquire_gpu_lock_when_colorize_and_upscale_disabled(self) -> None:
+        import asyncio
+        from PIL import Image
+        from manga_translator import Colorizer
+        from manga_translator.utils import Context
+        from server.pipeline import PageWork, PipelineEngine, PipelinePolicy, PipelineRunner
+
+        runner = PipelineRunner(Path("models"))
+        engine = PipelineEngine(runner)
+        engine.core = SimpleNamespace(device="cpu")
+
+        async def progress(*_args):
+            return None
+
+        work = PageWork(b"", JobConfig({}, None), None, progress, asyncio.Event(), asyncio.Event(), policy=PipelinePolicy(2, 2, 1, "auto", 4))
+        work.core_config = SimpleNamespace(
+            colorizer=SimpleNamespace(colorizer=Colorizer.none),
+            upscale=SimpleNamespace(upscale_ratio=None),
+        )
+        work.context = Context(input=Image.new("RGB", (16, 16), "white"), result=None)
+
+        async with engine.gpu:
+            result = await asyncio.wait_for(engine._preprocess([work]), timeout=1.0)
+        self.assertEqual(result, [work])
+        self.assertIsNotNone(work.context.img_rgb)
+
+    async def test_batched_detection_touches_model_usage(self) -> None:
+        import asyncio
+        import numpy as np
+        from manga_translator.utils import Context
+        from server.pipeline import PageWork, PipelineEngine, PipelinePolicy, PipelineRunner
+
+        touched: list[tuple[str, str]] = []
+        runner = PipelineRunner(Path("models"))
+        engine = PipelineEngine(runner)
+        engine.core = SimpleNamespace(device="cpu", touch_model_usage=lambda tool, model: touched.append((tool, model)))
+        detector = SimpleNamespace(detector="default", detection_size=1024, text_threshold=0.5, box_threshold=0.7, unclip_ratio=2.3)
+
+        async def progress(*_args):
+            return None
+
+        works = []
+        for _ in range(2):
+            work = PageWork(b"", JobConfig({}, None), None, progress, asyncio.Event(), asyncio.Event(), policy=PipelinePolicy(2, 2, 1, "auto", 4))
+            work.core_config = SimpleNamespace(detector=detector)
+            work.context = Context(img_rgb=np.zeros((16, 16, 3), dtype=np.uint8), upscaled=None, result=None)
+            works.append(work)
+
+        async def fake_dispatch(_key, requests, _device):
+            return [([], np.zeros((16, 16), dtype=np.uint8), None) for _ in requests]
+
+        with patch("manga_translator.detection.dispatch_batch", fake_dispatch):
+            await engine._detect(works)
+        self.assertEqual(touched, [("detection", "default")])
+
+    async def test_prepare_models_downloads_before_acquiring_gpu_lock(self) -> None:
+        from server.pipeline import PipelineRunner
+
+        runner = PipelineRunner(Path("models"))
+        observed: list[tuple[str, bool, bool]] = []
+
+        class TrackingTranslator:
+            async def download_models(self, _config) -> None:
+                observed.append(("download", runner.model_lock.locked(), runner.gpu_lock.locked()))
+
+            async def prepare_models(self, _config) -> None:
+                observed.append(("prepare", runner.model_lock.locked(), runner.gpu_lock.locked()))
+
+        await runner._prepare_models_once(TrackingTranslator(), object(), {"detector": {"detector": "default"}})
+        self.assertEqual(observed, [("download", True, False), ("prepare", True, True)])
+
+    async def test_offline_translation_fallback_preserves_locks(self) -> None:
+        import asyncio
+        from manga_translator import Translator
+        from manga_translator.utils import Context
+        from server.pipeline import PageWork, PipelineEngine, PipelinePolicy, PipelineRunner
+
+        runner = PipelineRunner(Path("models"))
+        engine = PipelineEngine(runner)
+        lock_states: list[tuple[int, bool]] = []
+
+        async def fake_translate_contexts(contexts, batch_size):
+            lock_states.append((batch_size, engine.gpu.locked()))
+            if batch_size > 1:
+                raise RuntimeError("transient batch error")
+            return contexts
+
+        engine.core = SimpleNamespace(using_gpu=True, translate_contexts=fake_translate_contexts)
+
+        async def progress(*_args):
+            return None
+
+        works = []
+        for _ in range(2):
+            work = PageWork(b"", JobConfig({}, None), None, progress, asyncio.Event(), asyncio.Event(), policy=PipelinePolicy(2, 2, 1, "auto", 4))
+            work.core_config = SimpleNamespace(
+                translator=SimpleNamespace(translator=Translator.sugoi, translator_gen=SimpleNamespace(has_offline=lambda: True))
+            )
+            work.context = Context(result=None)
+            works.append(work)
+
+        result = await engine._translate(works)
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all(locked for _, locked in lock_states), lock_states)
+        self.assertEqual([size for size, _ in lock_states], [2, 1, 1])
+
+    async def test_session_enforces_max_concurrency_on_translation_stage(self) -> None:
+        import asyncio
+        from manga_translator.utils import Context
+        from server.pipeline import PageWork, PipelineEngine, PipelinePolicy, PipelineRunner
+        from server.scheduler import StageScheduler
+
+        runner = PipelineRunner(Path("models"))
+        engine = PipelineEngine(runner)
+        active = 0
+        max_active = 0
+
+        async def fake_translate(works):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.03)
+            active -= 1
+            return list(works)
+
+        stage = StageScheduler("translation", fake_translate, queue_size=16, worker_concurrency=8, supports_batch=False)
+        await stage.start()
+        engine.stages = {"translation": stage}
+        try:
+            slots = asyncio.Semaphore(2)
+            policy = PipelinePolicy(max_concurrency=2, batch_size=2, worker_concurrency=1, vram_profile="auto", in_flight=4)
+
+            async def progress(*_args):
+                return None
+
+            works = []
+            for _ in range(4):
+                w = PageWork(
+                    b"", JobConfig({}, None), None, progress, asyncio.Event(), asyncio.Event(),
+                    policy=policy, translation_slots=slots,
+                )
+                w.core_config = SimpleNamespace(translator=SimpleNamespace(model_dump=lambda mode="json": {}))
+                w.context = Context(result=None)
+                works.append(w)
+
+            await asyncio.gather(*(engine._submit("translation", w) for w in works))
+            self.assertEqual(max_active, 2)
+        finally:
+            await stage.close()
+
+    async def test_translator_cache_isolates_prompt_temperature_and_paces_ratelimit(self) -> None:
+        import asyncio
+        import time
+        from manga_translator.config import Translator, TranslatorConfig
+        from manga_translator.translators import get_translator, translator_cache
+        from manga_translator.translators.common import CommonTranslator
+
+        translator_cache.clear()
+        cfg_a = TranslatorConfig(translator=Translator.none, target_lang="CHS", temperature=0.1, system_prompt="A")
+        cfg_b = TranslatorConfig(translator=Translator.none, target_lang="CHS", temperature=0.8, system_prompt="B")
+        self.assertIsNot(
+            get_translator(Translator.none, translator_config=cfg_a),
+            get_translator(Translator.none, translator_config=cfg_b),
+        )
+
+        class PacedTranslator(CommonTranslator):
+            _MAX_REQUESTS_PER_MINUTE = 1200  # 50ms spacing
+
+            async def _translate(self, from_lang, to_lang, queries):
+                return queries
+
+        paced = PacedTranslator()
+        stamps: list[float] = []
+
+        async def call_one():
+            await paced._ratelimit_sleep()
+            stamps.append(time.monotonic())
+
+        await asyncio.gather(call_one(), call_one(), call_one())
+        stamps.sort()
+        self.assertGreaterEqual(stamps[-1] - stamps[0], 0.08)
+
+    async def test_concurrent_text_rendering_across_threads_is_safe(self) -> None:
+        import asyncio
+        import numpy as np
+        from manga_translator.rendering import dispatch as dispatch_rendering, text_render
+        from manga_translator.utils import TextBlock
+
+        font_path = text_render.get_default_font_path()
+
+        async def render_one(text: str, lang: str) -> np.ndarray:
+            canvas = np.full((128, 256, 3), 255, dtype=np.uint8)
+            pts = np.array([[16, 16], [240, 16], [240, 112], [16, 112]], dtype=np.int32)
+            region = TextBlock([pts], [text], translation=text, target_lang=lang, font_size=24)
+            return await dispatch_rendering(canvas, [region], font_path=font_path)
+
+        outputs = await asyncio.gather(
+            render_one("你好世界", "CHS"),
+            render_one("Hello world", "ENG"),
+            render_one("测试并发渲染……", "CHS"),
+            render_one("Another page!", "ENG"),
+        )
+        self.assertEqual(len(outputs), 4)
+        for out in outputs:
+            self.assertEqual(out.shape, (128, 256, 3))
+            self.assertTrue(np.any(out < 255))
 
 
 class LowVramSessionTests(unittest.IsolatedAsyncioTestCase):
@@ -229,6 +437,29 @@ class IdleModelReaperTests(unittest.IsolatedAsyncioTestCase):
         engine.core = MutatingCore()
         await engine._reap_once()
         self.assertEqual(list(engine.core.model_usage), [("ocr", "48px")])
+
+    async def test_reaper_skips_model_refreshed_while_waiting_for_gpu_lock(self) -> None:
+        import asyncio
+        import time
+        from server.pipeline import PipelineEngine, PipelineRunner
+
+        class TrackingCore:
+            def __init__(self) -> None:
+                self.model_usage = {("detection", "default"): 0.0}
+                self.unloaded: list[tuple[str, str]] = []
+
+            async def unload_model(self, tool: str, model: str) -> None:
+                self.unloaded.append((tool, model))
+
+        engine = PipelineEngine(PipelineRunner(Path("models")))
+        engine.core = TrackingCore()
+        async with engine.gpu:
+            reap_task = asyncio.create_task(engine._reap_once())
+            await asyncio.sleep(0.01)
+            engine.core.model_usage[("detection", "default")] = time.time()
+        await reap_task
+        self.assertEqual(engine.core.unloaded, [])
+        self.assertIn(("detection", "default"), engine.core.model_usage)
 
 
 class StageContractTests(unittest.TestCase):

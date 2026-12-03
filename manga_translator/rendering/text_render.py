@@ -1,6 +1,7 @@
 import os
 import re
 import io
+import threading
 import cv2
 import numpy as np
 import freetype
@@ -180,15 +181,21 @@ LANGUAGE_FONTS = {
 }
 FONT_SELECTION: List[freetype.Face] = []
 font_cache = {}
+_FREETYPE_LOCK = threading.RLock()
+_FONT_THREAD_LOCAL = threading.local()
 DEFAULT_BORDER_RATIO = 0.04
+
+
 def get_cached_font(path: str) -> freetype.Face:
     path = path.replace('\\', '/')
-    if not font_cache.get(path):
-        # To circumvent a bug with non ascii paths in windows use memory fonts
-        # https://github.com/rougier/freetype-py/issues/157#issuecomment-1683713726
-        font_bytes = io.BytesIO(Path(path).read_bytes())
-        font_cache[path] = (freetype.Face(font_bytes), font_bytes)
-    return font_cache[path][0]
+    with _FREETYPE_LOCK:
+        if not font_cache.get(path):
+            # To circumvent a bug with non ascii paths in windows use memory fonts
+            # https://github.com/rougier/freetype-py/issues/157#issuecomment-1683713726
+            font_bytes = io.BytesIO(Path(path).read_bytes())
+            font_cache[path] = (freetype.Face(font_bytes), font_bytes)
+        return font_cache[path][0]
+
 
 def get_default_font_path() -> str:
     """Return a font shipped with the application, or fail with a clear error."""
@@ -198,13 +205,30 @@ def get_default_font_path() -> str:
         f'Bundled default font is missing: {BUNDLED_DEFAULT_FONT}. '
         'Reinstall the application or restore the fonts resource.')
 
+
+def _resolve_font_paths(font_path: str) -> Tuple[str, ...]:
+    candidates = ([font_path] if font_path else []) + FALLBACK_FONTS
+    selection = list(dict.fromkeys(path.replace('\\', '/') for path in candidates if path and os.path.isfile(path)))
+    if not selection:
+        selection = [get_default_font_path().replace('\\', '/')]
+    return tuple(selection)
+
+
+def _current_font_paths() -> Tuple[str, ...]:
+    paths = getattr(_FONT_THREAD_LOCAL, 'font_paths', None)
+    if not paths:
+        paths = _resolve_font_paths('')
+        _FONT_THREAD_LOCAL.font_paths = paths
+    return paths
+
+
 def set_font(font_path: str):
     global FONT_SELECTION
-    candidates = ([font_path] if font_path else []) + FALLBACK_FONTS
-    selection = list(dict.fromkeys(path for path in candidates if path and os.path.isfile(path)))
-    if not selection:
-        selection = [get_default_font_path()]
-    FONT_SELECTION = [get_cached_font(p) for p in selection]
+    paths = _resolve_font_paths(font_path)
+    _FONT_THREAD_LOCAL.font_paths = paths
+    faces = [get_cached_font(p) for p in paths]
+    FONT_SELECTION = faces
+
 
 def set_font_for_language(font_path: str, language: str):
     """Select an explicit font first, otherwise use a language profile."""
@@ -214,13 +238,17 @@ def set_font_for_language(font_path: str, language: str):
     profile = LANGUAGE_FONTS.get((language or '').upper())
     set_font(profile if profile and os.path.isfile(profile) else '')
 
+
 class namespace:
     pass
+
 
 class Glyph:
     def __init__(self, glyph):
         self.bitmap = namespace()
-        self.bitmap.buffer = glyph.bitmap.buffer
+        # Detach from FreeType's internal mutable buffer so cached glyphs are
+        # immutable and safe to read concurrently across worker threads.
+        self.bitmap.buffer = list(glyph.bitmap.buffer)
         self.bitmap.rows = glyph.bitmap.rows
         self.bitmap.width = glyph.bitmap.width
         self.advance = namespace()
@@ -236,40 +264,76 @@ class Glyph:
         self.metrics.horiAdvance = glyph.metrics.horiAdvance
         self.metrics.vertAdvance = glyph.metrics.vertAdvance
 
-@functools.lru_cache(maxsize = 1024, typed = True)
-def get_char_glyph(cdpt: str, font_size: int, direction: int) -> Glyph:
-    global FONT_SELECTION
-    if not FONT_SELECTION:
-        set_font('')
-    for i, face in enumerate(FONT_SELECTION):
-        if face.get_char_index(cdpt) == 0 and i != len(FONT_SELECTION) - 1:
-            continue
-        if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
-            cdpt = CJK_V2H[cdpt]
-        if direction == 0:
-            face.set_pixel_sizes(0, font_size)
-        elif direction == 1:
-            face.set_pixel_sizes(font_size, 0)
-        face.load_char(cdpt)
-        return Glyph(face.glyph)
 
-#@functools.lru_cache(maxsize = 1024, typed = True)
+@functools.lru_cache(maxsize=2048, typed=True)
+def _get_char_glyph_cached(font_paths: Tuple[str, ...], cdpt: str, font_size: int, direction: int) -> Glyph:
+    with _FREETYPE_LOCK:
+        faces = [get_cached_font(p) for p in font_paths]
+        for i, face in enumerate(faces):
+            if face.get_char_index(cdpt) == 0 and i != len(faces) - 1:
+                continue
+            if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
+                cdpt = CJK_V2H[cdpt]
+            if direction == 0:
+                face.set_pixel_sizes(0, font_size)
+            elif direction == 1:
+                face.set_pixel_sizes(font_size, 0)
+            face.load_char(cdpt)
+            return Glyph(face.glyph)
+
+
+def get_char_glyph(cdpt: str, font_size: int, direction: int) -> Glyph:
+    return _get_char_glyph_cached(_current_font_paths(), cdpt, font_size, direction)
+
+
 def get_char_border(cdpt: str, font_size: int, direction: int):
-    global FONT_SELECTION
-    if not FONT_SELECTION:
-        set_font('')
-    for i, face in enumerate(FONT_SELECTION):
-        if face.get_char_index(cdpt) == 0 and i != len(FONT_SELECTION) - 1:
-            continue
-        if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
-            cdpt = CJK_V2H[cdpt]
-        if direction == 0:
-            face.set_pixel_sizes(0, font_size)
-        elif direction == 1:
-            face.set_pixel_sizes(font_size, 0)
-        face.load_char(cdpt, freetype.FT_LOAD_DEFAULT | freetype.FT_LOAD_NO_BITMAP)
-        slot_border = face.glyph
-        return slot_border.get_glyph()
+    font_paths = _current_font_paths()
+    with _FREETYPE_LOCK:
+        faces = [get_cached_font(p) for p in font_paths]
+        for i, face in enumerate(faces):
+            if face.get_char_index(cdpt) == 0 and i != len(faces) - 1:
+                continue
+            if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
+                cdpt = CJK_V2H[cdpt]
+            if direction == 0:
+                face.set_pixel_sizes(0, font_size)
+            elif direction == 1:
+                face.set_pixel_sizes(font_size, 0)
+            face.load_char(cdpt, freetype.FT_LOAD_DEFAULT | freetype.FT_LOAD_NO_BITMAP)
+            slot_border = face.glyph
+            return slot_border.get_glyph()
+
+
+def _render_char_border_bitmap(cdpt: str, font_size: int, direction: int) -> Optional[np.ndarray]:
+    """Rasterize a stroked glyph border under _FREETYPE_LOCK so FT_Library stays thread-safe."""
+    font_paths = _current_font_paths()
+    with _FREETYPE_LOCK:
+        faces = [get_cached_font(p) for p in font_paths]
+        glyph_border = None
+        for i, face in enumerate(faces):
+            if face.get_char_index(cdpt) == 0 and i != len(faces) - 1:
+                continue
+            if face.get_char_index(cdpt) == 0 and cdpt in CJK_V2H and face.get_char_index(CJK_V2H[cdpt]) > 0:
+                cdpt = CJK_V2H[cdpt]
+            if direction == 0:
+                face.set_pixel_sizes(0, font_size)
+            elif direction == 1:
+                face.set_pixel_sizes(font_size, 0)
+            face.load_char(cdpt, freetype.FT_LOAD_DEFAULT | freetype.FT_LOAD_NO_BITMAP)
+            glyph_border = face.glyph.get_glyph()
+            break
+        if glyph_border is None:
+            return None
+        stroker = freetype.Stroker()
+        stroke_radius = 64 * max(int(0.07 * font_size), 1)
+        stroker.set(stroke_radius, freetype.FT_STROKER_LINEJOIN_ROUND, freetype.FT_STROKER_LINECAP_ROUND, 0)
+        glyph_border.stroke(stroker, destroy=True)
+        blyph = glyph_border.to_bitmap(freetype.FT_RENDER_MODE_NORMAL, freetype.Vector(0, 0), True)
+        bitmap_b = blyph.bitmap
+        rows, width = bitmap_b.rows, bitmap_b.width
+        if rows * width > 0 and len(bitmap_b.buffer) == rows * width:
+            return np.array(bitmap_b.buffer, dtype=np.uint8).reshape((rows, width))
+        return None
 
 # def get_char_kerning(cdpt, prev, font_size: int, direction: int):
 #     global FONT_SELECTION
@@ -446,35 +510,11 @@ def put_char_vertical(font_size: int, cdpt: str, pen_l: Tuple[int, int], canvas_
         if bitmap_char_slice.size > 0:       
             canvas_text[paste_y_start:paste_y_end, paste_x_start:paste_x_end] = bitmap_char_slice        
             
-    # --- 处理描边 / Process border ---  
-    if border_size > 0:  
-        # 获取字符描边  
-        # Get character border  
-        glyph_border = get_char_border(cdpt, font_size, 1)  
-        stroker = freetype.Stroker()  
-        
-        # 设置描边半径和样式  
-        # Set stroke radius and style  
-        stroke_radius = 64 * max(int(0.07 * font_size), 1)  # 基于字体大小的比例值 / Proportional value based on font size  
-        stroker.set(stroke_radius, freetype.FT_STROKER_LINEJOIN_ROUND, freetype.FT_STROKER_LINECAP_ROUND, 0)  
-        
-        # 应用描边效果  
-        # Apply stroke effect  
-        glyph_border.stroke(stroker, destroy=True)  
-        
-        # 渲染描边字形到位图  
-        # Render stroked glyph to bitmap  
-        blyph = glyph_border.to_bitmap(freetype.FT_RENDER_MODE_NORMAL, freetype.Vector(0, 0), True)  
-        bitmap_b = blyph.bitmap  # 这是描边后的 bitmap 对象 / This is the bitmap object after stroking  
-
-        # --- 获取描边位图信息 / Get border bitmap information ---  
-        border_bitmap_rows = bitmap_b.rows  
-        border_bitmap_width = bitmap_b.width  
-
-        if border_bitmap_rows * border_bitmap_width > 0 and len(bitmap_b.buffer) == border_bitmap_rows * border_bitmap_width:  
-            # 将描边位图缓冲区转换为NumPy数组  
-            # Convert border bitmap buffer to NumPy array  
-            bitmap_border = np.array(bitmap_b.buffer, dtype=np.uint8).reshape((border_bitmap_rows, border_bitmap_width))  
+    # --- 处理描边 / Process border ---
+    if border_size > 0:
+        bitmap_border = _render_char_border_bitmap(cdpt, font_size, 1)
+        if bitmap_border is not None:
+            border_bitmap_rows, border_bitmap_width = bitmap_border.shape
 
             if rot_degree == 90:
                 bitmap_border = np.rot90(bitmap_border, -1)
@@ -992,38 +1032,9 @@ def put_char_horizontal(font_size: int, cdpt: str, pen_l: Tuple[int, int], canva
     # --- Handle stroke rendering (if border_size > 0) ---
     # 处理描边渲染 (如果 border_size > 0)
     if border_size > 0:
-        # Get glyph outline for stroke 获取用于描边的字形轮廓
-        glyph_border = get_char_border(cdpt, font_size, 0)  # Same horizontal orientation 同样水平方向
-        
-        # Configure stroker 配置描边器
-        stroker = freetype.Stroker()
-        stroke_radius = 64 * max(int(0.07 * font_size), 1)  # In 1/64 pixel units 单位: 1/64 像素
-        stroker.set(stroke_radius, 
-                   freetype.FT_STROKER_LINEJOIN_ROUND,  # Round joins 圆角连接
-                   freetype.FT_STROKER_LINECAP_ROUND,   # Round line caps 圆头线帽
-                   0)
-        
-        # Apply stroke 应用描边
-        glyph_border.stroke(stroker, destroy=True)
-        
-        # Render stroked glyph to bitmap 将描边后的字形渲染到位图
-        blyph = glyph_border.to_bitmap(freetype.FT_RENDER_MODE_NORMAL, 
-                                      freetype.Vector(0, 0), True)
-        bitmap_b = blyph.bitmap  # Stroked bitmap 描边后的位图
-
-        # --- Process stroke bitmap ---
-        border_bitmap_rows = bitmap_b.rows
-        border_bitmap_width = bitmap_b.width
-
-        # Only proceed if stroke bitmap is valid
-        # 仅在描边位图有效时继续
-        if (border_bitmap_rows * border_bitmap_width > 0 and 
-            len(bitmap_b.buffer) == border_bitmap_rows * border_bitmap_width):
-            
-            # Convert stroke bitmap to numpy array
-            # 将描边位图缓冲区转为 numpy 数组
-            bitmap_border = np.array(bitmap_b.buffer, dtype=np.uint8
-                                   ).reshape((border_bitmap_rows, border_bitmap_width))
+        bitmap_border = _render_char_border_bitmap(cdpt, font_size, 0)
+        if bitmap_border is not None:
+            border_bitmap_rows, border_bitmap_width = bitmap_border.shape
 
             # --- Calculate stroke placement (center alignment logic) ---
             # 原始字符位图的尺寸

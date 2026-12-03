@@ -119,6 +119,7 @@ class CommonTranslator(InfererModule):
         super().__init__()
         self.mtpe_adapter = MTPEAdapter()
         self._last_request_ts = 0
+        self._next_request_ts = 0.0
 
 
     async def unload(self, device: str = None):
@@ -234,11 +235,16 @@ class CommonTranslator(InfererModule):
 
     async def _ratelimit_sleep(self):
         if self._MAX_REQUESTS_PER_MINUTE > 0:
-            now = time.time()
-            ratelimit_timeout = self._last_request_ts + 60 / self._MAX_REQUESTS_PER_MINUTE
-            if ratelimit_timeout > now:
-                self.logger.info(f'Ratelimit sleep: {(ratelimit_timeout-now):.2f}s')
-                await asyncio.sleep(ratelimit_timeout-now)
+            delay = 60.0 / self._MAX_REQUESTS_PER_MINUTE
+            now = time.monotonic()
+            # Reserve the next permitted slot atomically before yielding so
+            # concurrent callers space out instead of waking in a thundering herd.
+            scheduled = max(now, getattr(self, '_next_request_ts', 0.0))
+            self._next_request_ts = scheduled + delay
+            wait = scheduled - now
+            if wait > 0:
+                self.logger.info(f'Ratelimit sleep: {wait:.2f}s')
+                await asyncio.sleep(wait)
             self._last_request_ts = time.time()
 
     def _is_translation_invalid(self, query: str, trans: str) -> bool:

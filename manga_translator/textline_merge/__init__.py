@@ -1,3 +1,4 @@
+import asyncio
 import itertools
 import numpy as np
 from typing import List, Set
@@ -181,14 +182,7 @@ def merge_bboxes_text_region(bboxes: List[Quadrilateral], width, height):
         # yield overall bbox and sorted indices
         yield txtlns, (fg_r, fg_g, fg_b), (bg_r, bg_g, bg_b)
 
-async def dispatch(textlines: List[Quadrilateral], width: int, height: int, verbose: bool = False) -> List[TextBlock]:
-    # print(width, height)
-    # import re
-    # for l in textlines:
-    #     s = str(l.pts)
-    #     s = re.sub(r'([\d\]]) ', r'\1, ', s.replace('\n ', ', ')).replace(']]', ']],')
-    #     print(s)
-
+def _dispatch_sync(textlines: List[Quadrilateral], width: int, height: int, verbose: bool = False) -> List[TextBlock]:
     text_regions: List[TextBlock] = []
     for (txtlns, fg_color, bg_color) in merge_bboxes_text_region(textlines, width, height):
         total_logprobs = 0
@@ -206,3 +200,7 @@ async def dispatch(textlines: List[Quadrilateral], width: int, height: int, verb
                            fg_color=fg_color, bg_color=bg_color)
         text_regions.append(region)
     return text_regions
+
+
+async def dispatch(textlines: List[Quadrilateral], width: int, height: int, verbose: bool = False) -> List[TextBlock]:
+    return await asyncio.to_thread(_dispatch_sync, textlines, width, height, verbose)

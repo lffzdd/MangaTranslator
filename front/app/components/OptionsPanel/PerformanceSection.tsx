@@ -153,7 +153,7 @@ export const PerformanceSection: React.FC<PerformanceSectionProps> = ({
                   <span>{MAX_CONCURRENCY} (极速)</span>
                 </div>
                 <p className="mt-2 text-[10px] leading-4 text-slate-500">
-                  在途窗口 {limits.inFlight} 页，GPU 批 {limits.batchSize}。提高并发主要用于重叠云端翻译等待；在途页会同时持有全分辨率图像拷贝。
+                  翻译并发 {limits.concurrency}，在途窗口 {limits.inFlight} 页，GPU 批 {limits.batchSize}。提高并发主要用于重叠云端翻译等待；在途页会同时持有全分辨率图像拷贝。
                 </p>
               </div>
             )}

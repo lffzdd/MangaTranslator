@@ -108,15 +108,18 @@ def derive_pipeline_limits(payload: dict[str, Any]) -> DerivedPipelineLimits:
         spec.min_value,
         spec.max_worker_concurrency,
     )
-    if "batch_size" in payload:
+    if "batch_size" in payload and payload.get("batch_size") is not None:
         batch_size = bounded(payload.get("batch_size"), spec.min_value, spec.max_batch_size)
+    elif profile == "high":
+        batch_size = min(spec.max_batch_size, concurrency)
     else:
         batch_size = min(spec.auto_batch_cap, concurrency)
     if profile == "auto":
         batch_size = min(batch_size, spec.auto_batch_cap)
 
-    in_flight = min(spec.max_in_flight, max(concurrency * spec.in_flight_factor, batch_size))
-    if "prefetch_concurrency" in payload:
+    base_in_flight = spec.min_value if concurrency <= spec.min_value else concurrency * spec.in_flight_factor
+    in_flight = min(spec.max_in_flight, max(base_in_flight, batch_size))
+    if "prefetch_concurrency" in payload and payload.get("prefetch_concurrency") is not None:
         prefetch = bounded(payload.get("prefetch_concurrency"), spec.min_value, spec.max_in_flight)
         in_flight = min(spec.max_in_flight, max(concurrency, prefetch))
     return DerivedPipelineLimits(profile, concurrency, batch_size, in_flight, workers)

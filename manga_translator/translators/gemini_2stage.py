@@ -164,10 +164,11 @@ class Gemini2StageTranslator(CommonTranslator):
         w, h = rgb_img.size
         query_regions = [ctx.text_regions[i] for i in query_indices]
 
-        base64_img, nw, nh = encode_image(rgb_img)
+        base64_img, nw, nh = await asyncio.to_thread(encode_image, rgb_img)
         refine_prompt = self.get_prompt(query_regions, w, h, nw, nh)
 
-        response = self.client.beta.chat.completions.parse(
+        response = (await asyncio.to_thread(
+            self.client.beta.chat.completions.parse,
             model=self.refine_model,
             messages=[
                 {"role": "system", "content": self._get_refine_system_instruction(from_lang)},
@@ -179,12 +180,13 @@ class Gemini2StageTranslator(CommonTranslator):
             temperature=self.refine_temperature,
             max_completion_tokens=self.max_tokens,
             response_format=self.refine_response_schema,
-        ).choices[0].message.parsed
+        )).choices[0].message.parsed
 
         refine_sentences = self.process_refine_output([r.corrected_text.replace("\n", " ") for r in response.bboxes])
         translate_prompt = self.get_prompt(query_regions, w, h, nw, nh, only_text=True, texts=refine_sentences)
 
-        response = self.client2.beta.chat.completions.parse(
+        response = (await asyncio.to_thread(
+            self.client2.beta.chat.completions.parse,
             model=self.translate_model,
             messages=[
                 {"role": "system", "content": self.get_translate_system_instruction(from_lang, to_lang)},
@@ -194,7 +196,7 @@ class Gemini2StageTranslator(CommonTranslator):
             max_completion_tokens=self.max_tokens,
             response_format=self.translate_response_schema,
             reasoning_effort='none',
-        ).choices[0].message.parsed
+        )).choices[0].message.parsed
         return [r.translated_text.replace("\n", " ") for r in response.translated_texts]
 
     def process_refine_output(self, refine_output: List[str]) -> List[str]:

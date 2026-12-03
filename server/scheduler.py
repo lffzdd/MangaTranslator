@@ -12,6 +12,7 @@ from typing import Awaitable, Callable, Generic, Hashable, Sequence, TypeVar
 T = TypeVar("T")
 R = TypeVar("R")
 BatchHandler = Callable[[Sequence[T]], Awaitable[Sequence[R]]]
+LockPredicate = Callable[[Sequence[T]], bool]
 
 
 def is_oom(error: BaseException) -> bool:
@@ -32,14 +33,16 @@ class _Request(Generic[T, R]):
     on_timing: Callable[[int, int], None] | None = None
     started_at: float | None = None
     execution_seconds: float = 0.0
+    in_pending: bool = True
 
 
 class StageScheduler(Generic[T, R]):
     """A persistent bounded stage worker with optional compatible batching.
 
     `handler` must return exactly one result for every received item.  The
-    scheduler owns queueing, batching, OOM split/retry, and per-item futures;
-    callers only submit a page-local value and await its own result.
+    scheduler owns queueing, batching, OOM split/retry, cancellation
+    propagation, optional resource locking, and per-item futures; callers
+    only submit a page-local value and await its own result.
     """
 
     def __init__(
@@ -53,41 +56,58 @@ class StageScheduler(Generic[T, R]):
         batch_wait_ms: int = 12,
         supports_batch: bool = False,
         empty_cache: Callable[[], Awaitable[None]] | None = None,
+        execution_lock: asyncio.Lock | None = None,
+        needs_lock: LockPredicate[T] | None = None,
     ) -> None:
         self.name = name
         self.handler = handler
-        self.queue: asyncio.Queue[_Request[T, R] | None] = asyncio.Queue(maxsize=max(1, queue_size))
+        self.queue_size = max(1, queue_size)
         self.worker_concurrency = max(1, worker_concurrency)
         self.batch_size = max(1, batch_size) if supports_batch else 1
         self.batch_wait_s = max(0, batch_wait_ms) / 1000
         self.supports_batch = supports_batch
         self.empty_cache = empty_cache
+        self.execution_lock = execution_lock
+        self.needs_lock = needs_lock
         self._tasks: list[asyncio.Task[None]] = []
-        self._deferred: deque[_Request[T, R]] = deque()
-        self._deferred_lock = asyncio.Lock()
+        self._pending: deque[_Request[T, R]] = deque()
+        self._condition: asyncio.Condition | None = None
         self._started = False
+        self._closed = False
+
+    def _get_condition(self) -> asyncio.Condition:
+        if self._condition is None:
+            self._condition = asyncio.Condition()
+        return self._condition
 
     async def start(self) -> None:
         if self._started:
             return
+        self._closed = False
+        self._condition = asyncio.Condition()
         self._started = True
-        self._tasks = [asyncio.create_task(self._worker(), name=f"stage:{self.name}:{index}") for index in range(self.worker_concurrency)]
+        self._tasks = [
+            asyncio.create_task(self._worker(), name=f"stage:{self.name}:{index}")
+            for index in range(self.worker_concurrency)
+        ]
 
     async def close(self) -> None:
         if not self._started:
             return
         self._started = False
-        for _ in self._tasks:
-            await self.queue.put(None)
+        self._closed = True
+        condition = self._get_condition()
+        async with condition:
+            while self._pending:
+                request = self._pending.popleft()
+                request.in_pending = False
+                if not request.future.done():
+                    request.future.cancel()
+            condition.notify_all()
         for task in self._tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks.clear()
-        async with self._deferred_lock:
-            while self._deferred:
-                request = self._deferred.popleft()
-                if not request.future.done():
-                    request.future.cancel()
 
     async def submit(
         self,
@@ -97,98 +117,227 @@ class StageScheduler(Generic[T, R]):
         batch_limit: int | None = None,
         on_timing: Callable[[int, int], None] | None = None,
     ) -> R:
-        if not self._started:
+        if not self._started or self._closed:
             raise RuntimeError(f"stage scheduler {self.name} is not started")
         loop = asyncio.get_running_loop()
         future: asyncio.Future[R] = loop.create_future()
-        # Awaiting put is deliberate: it is the backpressure point that stops
-        # an unbounded number of high-resolution pages accumulating in RAM.
-        await self.queue.put(_Request(
+        request = _Request(
             value,
             key,
             future,
             max(1, min(batch_limit or self.batch_size, self.batch_size)),
             time.perf_counter(),
             on_timing,
-        ))
-        return await future
+        )
+        condition = self._get_condition()
+        # Awaiting free capacity is deliberate: it is the backpressure point
+        # that stops an unbounded number of high-resolution pages accumulating
+        # in RAM.  Because mismatched-key items remain in `_pending` instead of
+        # being spilled to an unbounded side queue, backpressure stays strict.
+        async with condition:
+            self._prune_cancelled_locked()
+            while len(self._pending) >= self.queue_size and not self._closed:
+                await condition.wait()
+                self._prune_cancelled_locked()
+            if not self._started or self._closed:
+                raise RuntimeError(f"stage scheduler {self.name} is not started")
+            self._pending.append(request)
+            condition.notify_all()
+        try:
+            return await future
+        except asyncio.CancelledError:
+            if not future.done():
+                future.cancel()
+            if request.in_pending:
+                async with condition:
+                    if request.in_pending:
+                        with contextlib.suppress(ValueError):
+                            self._pending.remove(request)
+                        request.in_pending = False
+                        condition.notify_all()
+            raise
 
-    async def _next(self) -> _Request[T, R] | None:
-        async with self._deferred_lock:
-            if self._deferred:
-                return self._deferred.popleft()
-        return await self.queue.get()
-
-    async def _defer(self, request: _Request[T, R]) -> None:
-        async with self._deferred_lock:
-            self._deferred.append(request)
-
-    async def _collect(self, first: _Request[T, R]) -> list[_Request[T, R]]:
-        batch = [first]
-        limit = min(self.batch_size, first.batch_limit)
-        if limit == 1:
-            return batch
-        deadline = asyncio.get_running_loop().time() + self.batch_wait_s
-        while len(batch) < limit:
-            timeout = deadline - asyncio.get_running_loop().time()
-            if timeout <= 0:
-                break
-            try:
-                item = await asyncio.wait_for(self.queue.get(), timeout)
-            except asyncio.TimeoutError:
-                break
-            if item is None:
-                await self.queue.put(None)
-                break
-            if item.key == first.key:
-                batch.append(item)
+    def _prune_cancelled_locked(self) -> bool:
+        removed = False
+        if not self._pending:
+            return False
+        kept: deque[_Request[T, R]] = deque()
+        while self._pending:
+            item = self._pending.popleft()
+            if item.future.cancelled():
+                item.in_pending = False
+                removed = True
             else:
-                await self._defer(item)
-        return batch
+                kept.append(item)
+        self._pending = kept
+        return removed
 
-    async def _execute(self, batch: list[_Request[T, R]]) -> None:
+    def _drain_compatible_locked(self, batch: list[_Request[T, R]], limit: int) -> tuple[int, bool]:
+        """Collect compatible queued items without violating any item's batch limit."""
+        first_key = batch[0].key
+        removed_any = False
+        remaining: deque[_Request[T, R]] = deque()
+        while self._pending:
+            item = self._pending.popleft()
+            if item.future.cancelled():
+                item.in_pending = False
+                removed_any = True
+                continue
+            if len(batch) < limit and item.key == first_key:
+                combined_limit = min(limit, item.batch_limit)
+                if len(batch) + 1 <= combined_limit:
+                    item.in_pending = False
+                    batch.append(item)
+                    limit = combined_limit
+                    removed_any = True
+                    continue
+            remaining.append(item)
+        self._pending = remaining
+        return limit, removed_any
+
+    async def _collect_batch(self) -> list[_Request[T, R]]:
+        condition = self._get_condition()
+        loop = asyncio.get_running_loop()
+        async with condition:
+            while True:
+                if self._prune_cancelled_locked():
+                    condition.notify_all()
+                if self._pending:
+                    first = self._pending.popleft()
+                    first.in_pending = False
+                    condition.notify_all()
+                    break
+                if self._closed:
+                    return []
+                await condition.wait()
+
+            batch = [first]
+            limit = min(self.batch_size, first.batch_limit)
+            if limit <= 1:
+                return batch
+
+            limit, removed = self._drain_compatible_locked(batch, limit)
+            if removed:
+                condition.notify_all()
+
+            if len(batch) >= limit or self.batch_wait_s <= 0 or self._closed:
+                return batch
+
+            deadline = loop.time() + self.batch_wait_s
+            while len(batch) < limit and not self._closed:
+                timeout = deadline - loop.time()
+                if timeout <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(condition.wait(), timeout)
+                except asyncio.TimeoutError:
+                    break
+                limit, removed = self._drain_compatible_locked(batch, limit)
+                if removed:
+                    condition.notify_all()
+            return batch
+
+    async def _run_batch(self, batch: list[_Request[T, R]]) -> None:
+        active = [request for request in batch if not request.future.cancelled()]
+        if not active:
+            return
         started_at = time.perf_counter()
-        for request in batch:
+        for request in active:
             if request.started_at is None:
                 request.started_at = started_at
+
         def charge_execution() -> None:
             elapsed = time.perf_counter() - started_at
-            for request in batch:
+            for request in active:
                 request.execution_seconds += elapsed
+
         try:
-            results = list(await self.handler([request.value for request in batch]))
-            if len(results) != len(batch):
-                raise RuntimeError(f"stage {self.name} returned {len(results)} results for {len(batch)} requests")
+            results = list(await self.handler([request.value for request in active]))
+            if len(results) != len(active):
+                raise RuntimeError(
+                    f"stage {self.name} returned {len(results)} results for {len(active)} requests"
+                )
         except asyncio.CancelledError:
             charge_execution()
-            # Cancellation belongs to the submitted page, not to the
-            # persistent worker. Keep the worker alive for unrelated pages.
-            for request in batch:
+            for request in active:
                 if not request.future.done():
                     request.future.cancel()
                     self._record_timing(request)
+            raise
         except Exception as error:
             charge_execution()
-            if is_oom(error) and len(batch) > 1:
+            if is_oom(error) and len(active) > 1:
                 if self.empty_cache:
                     await self.empty_cache()
-                midpoint = len(batch) // 2
-                await self._execute(batch[:midpoint])
-                await self._execute(batch[midpoint:])
+                midpoint = len(active) // 2
+                await self._run_batch(active[:midpoint])
+                await self._run_batch(active[midpoint:])
                 return
-            for request in batch:
+            for request in active:
                 if not request.future.done():
                     request.future.set_exception(error)
                     self._record_timing(request)
         else:
             charge_execution()
-            for request, result in zip(batch, results):
+            for request, result in zip(active, results):
                 if not request.future.done():
                     if isinstance(result, BaseException):
                         request.future.set_exception(result)
                     else:
                         request.future.set_result(result)
                     self._record_timing(request)
+
+    async def _execute(self, batch: list[_Request[T, R]]) -> None:
+        if all(request.future.cancelled() for request in batch):
+            return
+
+        async def run_with_optional_lock() -> None:
+            use_lock = self.execution_lock is not None and (
+                self.needs_lock is None
+                or self.needs_lock([request.value for request in batch if not request.future.cancelled()])
+            )
+            if use_lock:
+                assert self.execution_lock is not None
+                async with self.execution_lock:
+                    await self._run_batch(batch)
+            else:
+                await self._run_batch(batch)
+
+        exec_task = asyncio.create_task(run_with_optional_lock(), name=f"stage:{self.name}:exec")
+
+        def cancel_if_all_gone(_future: asyncio.Future[R]) -> None:
+            if not exec_task.done() and all(request.future.cancelled() for request in batch):
+                exec_task.cancel()
+
+        for request in batch:
+            request.future.add_done_callback(cancel_if_all_gone)
+        if all(request.future.cancelled() for request in batch) and not exec_task.done():
+            exec_task.cancel()
+
+        try:
+            await exec_task
+        except asyncio.CancelledError:
+            if not exec_task.done():
+                # The worker task itself was cancelled externally; unwind the
+                # active execution task and propagate so the worker exits.
+                exec_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await exec_task
+                for request in batch:
+                    if not request.future.done():
+                        request.future.cancel()
+                raise
+            # Cancellation belonged to the submitted page(s), not to the
+            # persistent worker. Keep the worker alive for unrelated pages.
+            for request in batch:
+                if not request.future.done():
+                    request.future.cancel()
+                    self._record_timing(request)
+            if self._closed:
+                raise
+        finally:
+            for request in batch:
+                request.future.remove_done_callback(cancel_if_all_gone)
 
     @staticmethod
     def _record_timing(request: _Request[T, R]) -> None:
@@ -200,10 +349,7 @@ class StageScheduler(Generic[T, R]):
 
     async def _worker(self) -> None:
         while True:
-            first = await self._next()
-            if first is None:
+            batch = await self._collect_batch()
+            if not batch:
                 return
-            if first.future.cancelled():
-                continue
-            batch = await self._collect(first)
             await self._execute(batch)

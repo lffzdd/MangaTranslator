@@ -147,6 +147,33 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 422)
         self.assertNotIn("secret", response.text)
 
+    async def test_lifespan_shutdown_stops_active_jobs_and_closes_pipeline(self) -> None:
+        import asyncio
+
+        closed = False
+        started = asyncio.Event()
+
+        class TrackingPipeline(FakePipeline):
+            async def translate(self, source, config, credential, progress, cancellation, resume_gate):
+                started.set()
+                await asyncio.sleep(30)
+                return b"never"
+
+            async def close(self) -> None:
+                nonlocal closed
+                closed = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(data_dir=Path(tmp), nonce="nonce", pipeline=TrackingPipeline())
+            app.state.storage.upsert_project({"id": "p", "title": "Book"})
+            app.state.storage.upsert_volume({"id": "v", "projectId": "p", "name": "Volume"})
+            app.state.storage.save_page({"id": "pg", "projectId": "p", "volumeId": "v", "name": "1.png"}, b"x")
+            async with app.router.lifespan_context(app):
+                job = app.state.jobs.submit("p", ["pg"], {}, None)
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+            self.assertTrue(closed)
+            self.assertEqual(app.state.jobs._runtimes, {})
+
 
 if __name__ == "__main__":
     unittest.main()

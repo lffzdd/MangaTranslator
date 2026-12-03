@@ -17,10 +17,12 @@ VALID_STATES = {
     "queued", "running", "pausing", "paused", "canceling",
     "canceled", "completed", "failed", "interrupted",
 }
+SUBSCRIBER_QUEUE_MAXSIZE = 8192
 
 
 @dataclass(slots=True)
 class JobRuntime:
+    project_id: str | None = None
     task: asyncio.Task[None] | None = None
     cancellation: asyncio.Event = field(default_factory=asyncio.Event)
     resume_gate: asyncio.Event = field(default_factory=asyncio.Event)
@@ -34,6 +36,14 @@ class JobRuntime:
     def __post_init__(self) -> None:
         self.resume_gate.set()
         self.quiesced.set()
+
+    def pause(self) -> None:
+        self.resume_gate.clear()
+        self._refresh_quiesced()
+
+    def resume(self) -> None:
+        self.resume_gate.set()
+        self._refresh_quiesced()
 
     def enter_page(self) -> None:
         self.active_pages += 1
@@ -72,6 +82,37 @@ class JobManager:
         self.pause_quiesce_seconds = 5.0
         self._runtimes: dict[str, JobRuntime] = {}
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._page_locks: dict[str, asyncio.Lock] = {}
+        self._page_lock_refs: dict[str, int] = {}
+
+    @contextlib.asynccontextmanager
+    async def _page_guard(self, page_id: str) -> AsyncIterator[None]:
+        """Serialize concurrent jobs that target the exact same page_id."""
+        lock = self._page_locks.get(page_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._page_locks[page_id] = lock
+        self._page_lock_refs[page_id] = self._page_lock_refs.get(page_id, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = self._page_lock_refs.get(page_id, 1) - 1
+            if remaining <= 0:
+                self._page_lock_refs.pop(page_id, None)
+                self._page_locks.pop(page_id, None)
+            else:
+                self._page_lock_refs[page_id] = remaining
+
+    def _has_other_active_project_job(self, project_id: str | None, exclude_job_id: str) -> bool:
+        if not project_id:
+            return False
+        for other_id, runtime in self._runtimes.items():
+            if other_id == exclude_job_id or runtime.project_id != project_id:
+                continue
+            if runtime.task is not None and not runtime.task.done():
+                return True
+        return False
 
     def submit(self, project_id: str | None, page_ids: list[str], config: dict[str, Any], credential_handle: str | None = None) -> dict[str, Any]:
         if not page_ids:
@@ -90,7 +131,7 @@ class JobManager:
                 raise ValueError(f"page {page_id} does not belong to project {project_id}")
         job_id = str(uuid.uuid4())
         job = self.storage.create_job(job_id, project_id, page_ids, config, credential_handle)
-        runtime = JobRuntime()
+        runtime = JobRuntime(project_id=project_id)
         self._runtimes[job_id] = runtime
         runtime.task = asyncio.create_task(self._run(job_id, runtime), name=f"translation-job:{job_id}")
         return job
@@ -104,36 +145,43 @@ class JobManager:
         if state not in {"queued", "running"}:
             raise ValueError(f"cannot pause job in state {state}")
         self.storage.update_job_state(job_id, "pausing")
-        runtime.resume_gate.clear()
+        runtime.pause()
         # Mirror cancel(): the reported state must match reality. Wait for every
         # admitted page to park, bounded so an uninterruptible stage degrades to
         # the previous optimistic transition instead of hanging the request.
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(runtime.quiesced.wait(), self.pause_quiesce_seconds)
+        current = self.get(job_id)
+        # Do not overwrite a terminal or canceled transition that happened while
+        # waiting for in-flight pages to park.
+        if current["state"] != "pausing":
+            return current
         self.storage.update_job_state(job_id, "paused")
-        if self.get(job_id)["projectId"]:
-            self.storage.update_project_status(self.get(job_id)["projectId"], "paused")
+        if current["projectId"] and not self._has_other_active_project_job(current["projectId"], job_id):
+            self.storage.update_project_status(current["projectId"], "paused")
         await self._emit(job_id, None, "paused", None, None)
         return self.get(job_id)
 
     async def resume(self, job_id: str) -> dict[str, Any]:
         runtime = self._runtime(job_id)
-        if self.get(job_id)["state"] != "paused":
+        current = self.get(job_id)
+        if current["state"] != "paused":
             raise ValueError("only a paused job can be resumed")
         self.storage.update_job_state(job_id, "running")
-        if self.get(job_id)["projectId"]:
-            self.storage.update_project_status(self.get(job_id)["projectId"], "translating")
-        runtime.resume_gate.set()
+        if current["projectId"]:
+            self.storage.update_project_status(current["projectId"], "translating")
+        runtime.resume()
         await self._emit(job_id, None, "running", None, None)
         return self.get(job_id)
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
+        current = self.get(job_id)
+        if current["state"] in TERMINAL_STATES:
+            return current
         runtime = self._runtime(job_id)
-        if self.get(job_id)["state"] in TERMINAL_STATES:
-            return self.get(job_id)
         self.storage.update_job_state(job_id, "canceling")
         runtime.cancellation.set()
-        runtime.resume_gate.set()
+        runtime.resume()
         if runtime.task and not runtime.task.done():
             runtime.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -145,6 +193,13 @@ class JobManager:
             await self._emit(job_id, None, "canceled", None, None)
         return self.get(job_id)
 
+    async def shutdown(self) -> None:
+        """Cancel and unwind all active jobs cleanly during engine shutdown."""
+        active_ids = list(self._runtimes.keys())
+        for job_id in active_ids:
+            with contextlib.suppress(Exception):
+                await self.cancel(job_id)
+
     def retry_failed(self, job_id: str) -> dict[str, Any]:
         previous = self.get(job_id)
         failed = [page["pageId"] for page in previous["pages"] if page["state"] in {"failed", "interrupted"}]
@@ -154,7 +209,7 @@ class JobManager:
 
     async def events(self, job_id: str, after_seq: int = 0) -> AsyncIterator[dict[str, Any]]:
         self.storage.get_job(job_id)
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE_MAXSIZE)
         # Subscribe before replaying persisted events. Events emitted between
         # the history query and subscription are then received through the
         # queue and de-duplicated by sequence number instead of being lost.
@@ -199,7 +254,8 @@ class JobManager:
             # feed its bounded queues.
             if runtime.cancellation.is_set():
                 raise asyncio.CancelledError
-            self.storage.update_job_state(job_id, "running")
+            if self.get(job_id)["state"] in {"queued", "running"}:
+                self.storage.update_job_state(job_id, "running")
             if job["projectId"]:
                 self.storage.update_project_status(job["projectId"], "translating")
             await self._emit(job_id, None, "running", 0.0, None)
@@ -215,91 +271,96 @@ class JobManager:
 
             async def process_page(page_ref: dict[str, Any]) -> None:
                 nonlocal completed
+                page_id = page_ref["pageId"]
                 async with page_slots:
                     await runtime.park()
                     if runtime.cancellation.is_set():
                         raise asyncio.CancelledError
-                    page_id = page_ref["pageId"]
-                    self.storage.update_job_page(job_id, page_id, "running")
-                    self.storage.update_page_state(page_id, "running")
-                    # This is the authoritative transition from the job's
-                    # queued list into an actual page-concurrency slot.
-                    # The desktop UI uses it to distinguish pages waiting
-                    # in line from pages genuinely in the pipeline.
-                    await self._emit(job_id, page_id, "running", None, None)
-                    page_start = phase_start = time.time()
-                    current_phase_name = "preprocessing"
-                    # Residency includes a stage's queue wait. Keep it for
-                    # compatibility while the benchmark reports the two
-                    # components separately.
-                    residency_breakdown: dict[str, int] = {}
-                    execution_breakdown: dict[str, int] = {}
-                    queue_breakdown: dict[str, int] = {}
-
-                    async def progress(
-                        phase: str,
-                        amount: float | None,
-                        metadata: dict[str, Any] | None = None,
-                        *,
-                        _page_id: str = page_id,
-                    ) -> None:
-                        nonlocal phase_start, current_phase_name
-                        if phase == "_stage_timing":
-                            for name, duration in (metadata or {}).get("executionBreakdown", {}).items():
-                                execution_breakdown[name] = execution_breakdown.get(name, 0) + int(duration)
-                            for name, duration in (metadata or {}).get("queueBreakdown", {}).items():
-                                queue_breakdown[name] = queue_breakdown.get(name, 0) + int(duration)
-                            return
-                        now = time.time()
-                        residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
-                        current_phase_name, phase_start = phase, now
+                    async with self._page_guard(page_id):
                         await runtime.park()
                         if runtime.cancellation.is_set():
                             raise asyncio.CancelledError
-                        self.storage.update_page_state(_page_id, phase, phase)
-                        await self._emit(job_id, _page_id, phase, amount, None)
+                        self.storage.update_job_page(job_id, page_id, "running")
+                        self.storage.update_page_state(page_id, "running")
+                        # This is the authoritative transition from the job's
+                        # queued list into an actual page-concurrency slot.
+                        # The desktop UI uses it to distinguish pages waiting
+                        # in line from pages genuinely in the pipeline.
+                        await self._emit(job_id, page_id, "running", None, None)
+                        page_start = phase_start = time.time()
+                        current_phase_name = "preprocessing"
+                        # Residency includes a stage's queue wait. Keep it for
+                        # compatibility while the benchmark reports the two
+                        # components separately.
+                        residency_breakdown: dict[str, int] = {}
+                        execution_breakdown: dict[str, int] = {}
+                        queue_breakdown: dict[str, int] = {}
 
-                    # From here the page is genuinely inside the pipeline, so it
-                    # counts towards the set that pause must see parked.
-                    runtime.enter_page()
-                    try:
-                        # Resolving inside the page's own try keeps a bad or
-                        # mismatched handle a normal page failure: the page is
-                        # marked failed with the reason instead of being left
-                        # stuck in "running" while the job dies.
-                        provider = str((config.get("translator") or {}).get("translator", ""))
-                        credential = self.vault.resolve(job["credentialHandle"], provider)
-                        source = self.storage.read_page_file(page_id, "original").read_bytes()
-                        executor = session if session is not None else self.pipeline
-                        result = await executor.translate(source, JobConfig(config, job["credentialHandle"]), credential, progress, runtime.cancellation, runtime.resume_gate)
-                        now = time.time()
-                        residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - page_start) * 1000))
-                        duration_ms = max(1, int((now - page_start) * 1000))
-                        self.storage.save_page_result(page_id, result)
-                        self.storage.update_job_page(job_id, page_id, "completed")
-                        # Legacy callers receive an execution-only phase
-                        # breakdown; elapsed duration remains end-to-end.
-                        phase_breakdown = execution_breakdown or residency_breakdown
-                        self.storage.update_page_state(page_id, "finished", "finished", duration_ms=duration_ms, phase_breakdown=phase_breakdown)
-                        async with completion_lock:
-                            completed += 1
-                            ratio = completed / len(pages)
-                        await self._emit(job_id, page_id, "completed", ratio, None, extra={
-                            "durationMs": duration_ms,
-                            "phaseBreakdown": phase_breakdown,
-                            "queueBreakdown": queue_breakdown,
-                            "residencyBreakdown": residency_breakdown,
-                        })
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as error:
-                        duration_ms = max(1, int((time.time() - page_start) * 1000))
-                        message = str(error)
-                        self.storage.update_page_state(page_id, "error", error=message, duration_ms=duration_ms)
-                        self.storage.update_job_page(job_id, page_id, "failed", message)
-                        await self._emit(job_id, page_id, "failed", None, message, extra={"durationMs": duration_ms})
-                    finally:
-                        runtime.leave_page()
+                        async def progress(
+                            phase: str,
+                            amount: float | None,
+                            metadata: dict[str, Any] | None = None,
+                            *,
+                            _page_id: str = page_id,
+                        ) -> None:
+                            nonlocal phase_start, current_phase_name
+                            if phase == "_stage_timing":
+                                for name, duration in (metadata or {}).get("executionBreakdown", {}).items():
+                                    execution_breakdown[name] = execution_breakdown.get(name, 0) + int(duration)
+                                for name, duration in (metadata or {}).get("queueBreakdown", {}).items():
+                                    queue_breakdown[name] = queue_breakdown.get(name, 0) + int(duration)
+                                return
+                            now = time.time()
+                            residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
+                            current_phase_name, phase_start = phase, now
+                            await runtime.park()
+                            if runtime.cancellation.is_set():
+                                raise asyncio.CancelledError
+                            self.storage.update_page_state(_page_id, phase, phase)
+                            await self._emit(job_id, _page_id, phase, amount, None)
+
+                        # From here the page is genuinely inside the pipeline, so it
+                        # counts towards the set that pause must see parked.
+                        runtime.enter_page()
+                        try:
+                            # Resolving inside the page's own try keeps a bad or
+                            # mismatched handle a normal page failure: the page is
+                            # marked failed with the reason instead of being left
+                            # stuck in "running" while the job dies.
+                            provider = str((config.get("translator") or {}).get("translator", ""))
+                            credential = self.vault.resolve(job["credentialHandle"], provider)
+                            source_path = self.storage.read_page_file(page_id, "original")
+                            source = await asyncio.to_thread(source_path.read_bytes)
+                            executor = session if session is not None else self.pipeline
+                            result = await executor.translate(source, JobConfig(config, job["credentialHandle"]), credential, progress, runtime.cancellation, runtime.resume_gate)
+                            now = time.time()
+                            residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
+                            duration_ms = max(1, int((now - page_start) * 1000))
+                            await asyncio.to_thread(self.storage.save_page_result, page_id, result)
+                            self.storage.update_job_page(job_id, page_id, "completed")
+                            # Legacy callers receive an execution-only phase
+                            # breakdown; elapsed duration remains end-to-end.
+                            phase_breakdown = execution_breakdown or residency_breakdown
+                            self.storage.update_page_state(page_id, "finished", "finished", duration_ms=duration_ms, phase_breakdown=phase_breakdown)
+                            async with completion_lock:
+                                completed += 1
+                                ratio = completed / len(pages)
+                            await self._emit(job_id, page_id, "completed", ratio, None, extra={
+                                "durationMs": duration_ms,
+                                "phaseBreakdown": phase_breakdown,
+                                "queueBreakdown": queue_breakdown,
+                                "residencyBreakdown": residency_breakdown,
+                            })
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            duration_ms = max(1, int((time.time() - page_start) * 1000))
+                            message = str(error)
+                            self.storage.update_page_state(page_id, "error", error=message, duration_ms=duration_ms)
+                            self.storage.update_job_page(job_id, page_id, "failed", message)
+                            await self._emit(job_id, page_id, "failed", None, message, extra={"durationMs": duration_ms})
+                        finally:
+                            runtime.leave_page()
 
             tasks = [asyncio.create_task(process_page(page_ref)) for page_ref in pages]
             try:
@@ -314,20 +375,23 @@ class JobManager:
                     await session.close()
             final = "failed" if any(page["state"] == "failed" for page in self.get(job_id)["pages"]) else "completed"
             self.storage.update_job_state(job_id, final)
-            if job["projectId"]:
+            if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self.storage.update_project_status(job["projectId"], "error" if final == "failed" else "completed")
             await self._emit(job_id, None, final, 1.0, None)
         except asyncio.CancelledError:
             self.storage.update_job_state(job_id, "canceled")
-            if job["projectId"]:
+            if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self.storage.update_project_status(job["projectId"], "idle")
             await self._emit(job_id, None, "canceled", None, None)
             raise
         except Exception as error:
             self.storage.update_job_state(job_id, "failed", str(error))
-            if job["projectId"]:
+            if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self.storage.update_project_status(job["projectId"], "error")
             await self._emit(job_id, None, "failed", None, str(error))
+        finally:
+            if self._runtimes.get(job_id) is runtime:
+                self._runtimes.pop(job_id, None)
 
     async def _emit(
         self,
@@ -340,4 +404,12 @@ class JobManager:
     ) -> None:
         event = self.storage.append_event(job_id, page_id, phase, progress, error, extra=extra)
         for queue in tuple(self._subscribers.get(job_id, ())):
-            queue.put_nowait(event)
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                # Stalled subscriber: drop the oldest queued item so terminal
+                # events can still land and clients can replay via Last-Event-ID.
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait(event)

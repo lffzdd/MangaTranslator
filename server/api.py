@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -165,6 +166,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         yield
+        await jobs.shutdown()
+        if hasattr(runner, "close"):
+            await runner.close()
         vault.clear()
         storage.close()
 
@@ -204,7 +208,7 @@ def create_app(
     @app.get("/v1/system/info")
     async def system_info():
         from server.diagnostics import get_system_info
-        return get_system_info()
+        return await asyncio.to_thread(get_system_info)
 
     @app.post("/v1/system/reveal-file")
     async def reveal_file(payload: RevealFilePayload):
@@ -331,7 +335,7 @@ def create_app(
     @app.post("/v1/lab/clone-pages", status_code=201)
     async def clone_lab_pages(payload: ClonePagesPayload):
         try:
-            return {"pages": storage.clone_pages_to_lab(payload.pageIds)}
+            return {"pages": await asyncio.to_thread(storage.clone_pages_to_lab, payload.pageIds)}
         except KeyError as error:
             raise _not_found("page", str(error)) from error
         except ValueError as error:
@@ -341,7 +345,8 @@ def create_app(
     async def export_project(project_id: str, payload: ProjectExportPayload):
         from server.exporter import export_project_archive
         try:
-            out_path, count, size = export_project_archive(
+            out_path, count, size = await asyncio.to_thread(
+                export_project_archive,
                 storage=storage,
                 project_id=project_id,
                 volume_id=payload.volumeId,
@@ -375,7 +380,9 @@ def create_app(
     async def create_page(metadata: str = Form(...), original: UploadFile = File(...), result: UploadFile | None = File(None)):
         try:
             parsed = json.loads(metadata)
-            return storage.save_page(parsed, await original.read(), await result.read() if result else None)
+            original_bytes = await original.read()
+            result_bytes = await result.read() if result else None
+            return await asyncio.to_thread(storage.save_page, parsed, original_bytes, result_bytes)
         except (KeyError, ValueError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
             raise HTTPException(422, detail=str(error)) from error
 
@@ -389,7 +396,9 @@ def create_app(
     @app.patch("/v1/pages/{page_id}")
     async def update_page(page_id: str, metadata: str = Form("{}"), result: UploadFile | None = File(None)):
         try:
-            return storage.patch_page(page_id, json.loads(metadata), await result.read() if result else None)
+            parsed = json.loads(metadata)
+            result_bytes = await result.read() if result else None
+            return await asyncio.to_thread(storage.patch_page, page_id, parsed, result_bytes)
         except KeyError as error:
             raise _not_found("page", page_id) from error
         except json.JSONDecodeError as error:
@@ -398,8 +407,9 @@ def create_app(
     @app.get("/v1/pages/{page_id}/thumbnail/{variant}")
     async def page_thumbnail(page_id: str, variant: Literal["original", "result"]):
         try:
+            thumbnail_path = await asyncio.to_thread(storage.read_page_thumbnail, page_id, variant)
             return FileResponse(
-                storage.read_page_thumbnail(page_id, variant),
+                thumbnail_path,
                 media_type="image/jpeg",
                 headers=PAGE_FILE_HEADERS,
             )

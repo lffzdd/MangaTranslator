@@ -59,4 +59,6 @@ async def dispatch_batch(detector_key: Detector, requests, device: str = 'cpu'):
     return await detector.detect_batch(requests)
 
 async def unload(detector_key: Detector):
-    detector_cache.pop(detector_key, None)
+    detector = detector_cache.pop(detector_key, None)
+    if isinstance(detector, OfflineDetector):
+        await detector.unload()

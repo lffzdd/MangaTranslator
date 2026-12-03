@@ -355,7 +355,61 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(paused["state"], "paused")
         self.assertLess(elapsed, 1.0)
+        self.assertGreaterEqual(elapsed, 0.03)
         await self.manager.cancel(job["id"])
+
+    async def test_pause_does_not_overwrite_completed_terminal_state(self) -> None:
+        entered = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def finishing_translate(source, config, credential, progress, cancellation, resume_gate):
+            entered.set()
+            await finish.wait()
+            return b"translated"
+
+        self.pipeline.translate = finishing_translate
+        self.manager.pause_quiesce_seconds = 1.0
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        task = self.manager._runtimes[job["id"]].task
+        await entered.wait()
+
+        pause_task = asyncio.create_task(self.manager.pause(job["id"]))
+        await asyncio.sleep(0.02)
+        finish.set()
+        paused_result = await pause_task
+        await task
+        self.assertEqual(paused_result["state"], "completed")
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+
+    async def test_completed_job_cleans_up_runtime_and_cancel_stays_idempotent(self) -> None:
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.manager._runtimes[job["id"]].task
+        self.assertNotIn(job["id"], self.manager._runtimes)
+        canceled = await self.manager.cancel(job["id"])
+        self.assertEqual(canceled["state"], "completed")
+
+    async def test_concurrent_jobs_targeting_same_page_do_not_overlap(self) -> None:
+        in_page = 0
+        max_in_page = 0
+
+        async def slow_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal in_page, max_in_page
+            in_page += 1
+            max_in_page = max(max_in_page, in_page)
+            await asyncio.sleep(0.03)
+            in_page -= 1
+            return b"translated"
+
+        self.pipeline.translate = slow_translate
+        first = self.manager.submit("p1", ["pg1"], {}, None)
+        second = self.manager.submit("p1", ["pg1"], {}, None)
+        await asyncio.gather(
+            self.manager._runtimes[first["id"]].task,
+            self.manager._runtimes[second["id"]].task,
+        )
+        self.assertEqual(max_in_page, 1)
+        self.assertEqual(self.manager.get(first["id"])["state"], "completed")
+        self.assertEqual(self.manager.get(second["id"])["state"], "completed")
 
 
 if __name__ == "__main__":

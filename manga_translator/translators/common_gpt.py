@@ -57,10 +57,9 @@ class CommonGPTTranslator(ConfigGPT, CommonTranslator):
     def parse_args(self, args):
         if hasattr(args, 'chatgpt_config'):
             self.config = args.chatgpt_config
-        if getattr(args, 'temperature', None) is not None:
-            self._custom_temperature = args.temperature
-        if getattr(args, 'system_prompt', None) and str(args.system_prompt).strip():
-            self._custom_system_prompt = str(args.system_prompt).strip()
+        self._custom_temperature = getattr(args, 'temperature', None)
+        raw_prompt = getattr(args, 'system_prompt', None)
+        self._custom_system_prompt = str(raw_prompt).strip() if raw_prompt and str(raw_prompt).strip() else None
 
     @abstractmethod
     def count_tokens(self, text: str) -> int:
@@ -273,11 +272,13 @@ class CommonGPTTranslator(ConfigGPT, CommonTranslator):
         Simple rate limiting before requests (if _MAX_REQUESTS_PER_MINUTE > 0).
         """
         if self._MAX_REQUESTS_PER_MINUTE > 0:
-            now = time.time()
             delay = 60.0 / self._MAX_REQUESTS_PER_MINUTE
-            elapsed = now - self._last_request_ts
-            if elapsed < delay:
-                await asyncio.sleep(delay - elapsed)
+            now = time.monotonic()
+            scheduled = max(now, getattr(self, '_next_request_ts', 0.0))
+            self._next_request_ts = scheduled + delay
+            wait = scheduled - now
+            if wait > 0:
+                await asyncio.sleep(wait)
             self._last_request_ts = time.time()
 
 

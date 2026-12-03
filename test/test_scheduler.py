@@ -196,6 +196,129 @@ class StageSchedulerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await asyncio.gather(gpu_stage.close(), network_stage.close())
 
+    async def test_low_batch_limit_request_is_not_absorbed_into_larger_batch(self) -> None:
+        calls: list[list[str]] = []
+
+        async def handler(items: list[str]) -> list[str]:
+            calls.append(list(items))
+            await asyncio.sleep(0.005)
+            return list(items)
+
+        scheduler = StageScheduler("limit-isolation", handler, queue_size=8, batch_size=4, batch_wait_ms=20, supports_batch=True)
+        await scheduler.start()
+        try:
+            results = await asyncio.gather(
+                scheduler.submit("high-1", "same", batch_limit=4),
+                scheduler.submit("low-1", "same", batch_limit=1),
+                scheduler.submit("high-2", "same", batch_limit=4),
+            )
+            self.assertEqual(results, ["high-1", "low-1", "high-2"])
+            self.assertIn(["low-1"], calls)
+            self.assertIn(["high-1", "high-2"], calls)
+        finally:
+            await scheduler.close()
+
+    async def test_mismatched_keys_still_batch_together_when_their_turn_arrives(self) -> None:
+        calls: list[list[str]] = []
+
+        async def handler(items: list[str]) -> list[str]:
+            calls.append(list(items))
+            await asyncio.sleep(0.01)
+            return list(items)
+
+        scheduler = StageScheduler("rebatch", handler, queue_size=8, batch_size=2, batch_wait_ms=25, supports_batch=True)
+        await scheduler.start()
+        try:
+            results = await asyncio.gather(
+                scheduler.submit("a1", "key-a"),
+                scheduler.submit("b1", "key-b"),
+                scheduler.submit("a2", "key-a"),
+                scheduler.submit("b2", "key-b"),
+            )
+            self.assertEqual(results, ["a1", "b1", "a2", "b2"])
+            self.assertEqual(calls, [["a1", "a2"], ["b1", "b2"]])
+        finally:
+            await scheduler.close()
+
+    async def test_cancelled_queued_item_is_skipped_by_batch_collection(self) -> None:
+        gate = asyncio.Event()
+        seen: list[list[int]] = []
+
+        async def handler(items: list[int]) -> list[int]:
+            seen.append(list(items))
+            if items[0] == 1:
+                await gate.wait()
+            return list(items)
+
+        scheduler = StageScheduler("skip-cancelled", handler, queue_size=8, batch_size=4, batch_wait_ms=15, supports_batch=True)
+        await scheduler.start()
+        try:
+            first = asyncio.create_task(scheduler.submit(1, "k"))
+            await asyncio.sleep(0.01)
+            second = asyncio.create_task(scheduler.submit(2, "k"))
+            third = asyncio.create_task(scheduler.submit(3, "k"))
+            await asyncio.sleep(0.01)
+            second.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await second
+            gate.set()
+            self.assertEqual(await first, 1)
+            self.assertEqual(await third, 3)
+            self.assertFalse(any(2 in batch for batch in seen), seen)
+        finally:
+            await scheduler.close()
+
+    async def test_cancelling_all_batch_callers_cancels_inflight_handler(self) -> None:
+        started = asyncio.Event()
+        handler_cancelled = asyncio.Event()
+
+        async def handler(items: list[int]) -> list[int]:
+            if items[0] == 1:
+                started.set()
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    handler_cancelled.set()
+                    raise
+            return list(items)
+
+        scheduler = StageScheduler("cancel-inflight", handler, queue_size=4)
+        await scheduler.start()
+        try:
+            task = asyncio.create_task(scheduler.submit(1))
+            await started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.wait_for(handler_cancelled.wait(), timeout=1.0)
+            self.assertEqual(await scheduler.submit(2), 2)
+        finally:
+            await scheduler.close()
+
+    async def test_execution_lock_wait_counts_as_queue_time(self) -> None:
+        gpu_lock = asyncio.Lock()
+        timings: list[tuple[int, int]] = []
+
+        async def handler(items: list[int]) -> list[int]:
+            await asyncio.sleep(0.005)
+            return list(items)
+
+        scheduler = StageScheduler("lock-timing", handler, queue_size=4, execution_lock=gpu_lock)
+        await scheduler.start()
+        try:
+            async with gpu_lock:
+                pending = asyncio.create_task(
+                    scheduler.submit(1, on_timing=lambda q, e: timings.append((q, e)))
+                )
+                await asyncio.sleep(0.04)
+            self.assertEqual(await pending, 1)
+            self.assertEqual(len(timings), 1)
+            queue_ms, exec_ms = timings[0]
+            self.assertGreaterEqual(queue_ms, 25)
+            self.assertLess(exec_ms, queue_ms)
+        finally:
+            await scheduler.close()
+
 
 class PipelinePolicyTests(unittest.TestCase):
     def test_ui_policy_values_reach_scheduler_policy(self) -> None:
@@ -235,3 +358,9 @@ class PipelinePolicyTests(unittest.TestCase):
         self.assertEqual(policy.in_flight, 3)
         wider = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": spec.recommended_concurrency, "prefetch_concurrency": 3})
         self.assertEqual(wider.in_flight, spec.recommended_concurrency)
+
+    def test_serial_concurrency_is_truly_serial_and_high_scales_default_batch(self) -> None:
+        serial = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": 1})
+        self.assertEqual((serial.max_concurrency, serial.batch_size, serial.in_flight), (1, 1, 1))
+        high = PipelinePolicy.from_payload({"vram_profile": "high", "concurrency": 8})
+        self.assertEqual((high.max_concurrency, high.batch_size, high.in_flight), (8, 8, 16))

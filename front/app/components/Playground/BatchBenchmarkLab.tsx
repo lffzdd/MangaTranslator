@@ -11,7 +11,7 @@ import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
 import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
 import { loadProjectPagesDB } from "@/utils/indexedDb";
-import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MIN_PIPELINE_VALUE, RECOMMENDED_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
+import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MIN_PIPELINE_VALUE, RECOMMENDED_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
 
 const PIPELINE_PHASE_LABELS: Record<string, string> = {
   running: "等待调度",
@@ -44,6 +44,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
     setMaxConcurrency,
     vramProfile,
     setVramProfile,
+    batchSize,
     translator,
     llmModel,
     pipelineMode,
@@ -231,7 +232,11 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
     };
   }, [avgPhaseBreakdown]);
 
-  const pipelineLimits = derivePipelineLimits({ vramProfile, concurrency: maxConcurrency });
+  const pipelineLimits = derivePipelineLimits({
+    vramProfile,
+    concurrency: maxConcurrency,
+    batchSize: batchSize === DEFAULT_BATCH_SIZE ? undefined : batchSize,
+  });
 
   // Start Benchmark
   const handleStartBenchmark = async () => {
@@ -515,7 +520,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
               <span>{MAX_CONCURRENCY} (极速)</span>
             </div>
             <p className="text-[10px] text-slate-600 mt-1.5">
-              在途窗口 {pipelineLimits.inFlight} 页，GPU 批 {pipelineLimits.batchSize}。提高并发主要用于重叠云端翻译等待；在途页会同时持有全分辨率图像拷贝。
+              翻译并发 {pipelineLimits.concurrency}，在途窗口 {pipelineLimits.inFlight} 页，GPU 批 {pipelineLimits.batchSize}。提高并发主要用于重叠云端翻译等待；在途页会同时持有全分辨率图像拷贝。
             </p>
           </div>
 

@@ -94,6 +94,9 @@ class GeminiTranslator(CommonGPTTranslator):
         initColorama()
 
         self._canUseCache = False
+        self._capabilities_model = None
+        self._capabilities_lock = None
+        self._cache_lock = None
         self.cached_content = None
         self.templateCache = None
         self.cachedVals = {None}
@@ -119,16 +122,57 @@ class GeminiTranslator(CommonGPTTranslator):
     def _init_client(self, api_key: str):
         self.client = genai.Client(api_key=api_key)
         self._current_api_key = api_key
-        try:
-            model_info = self.client.models.get(model=self.model)
-            supported = getattr(model_info, 'supported_actions', []) or []
-            self._canUseCache = 'createCachedContent' in supported
-            if hasattr(model_info, 'output_token_limit') and model_info.output_token_limit:
-                self._MAX_TOKENS = model_info.output_token_limit
-                self._MAX_TOKENS_IN = self._MAX_TOKENS // 2
-        except Exception as e:
-            self.logger.warning(f"Could not query capabilities for {self.model}: {e}")
-            self._canUseCache = False
+        # Defer the network model-capability lookup to async `_ensure_capabilities`
+        # so `parse_args()` never blocks the asyncio event loop.
+        self._capabilities_model = None
+        self._canUseCache = False
+        self.templateCache = None
+
+    async def _ensure_capabilities(self):
+        self._ensure_client()
+        if self._capabilities_model == self.model:
+            return
+        if self._capabilities_lock is None:
+            self._capabilities_lock = asyncio.Lock()
+        async with self._capabilities_lock:
+            if self._capabilities_model == self.model:
+                return
+            try:
+                model_info = await asyncio.to_thread(self.client.models.get, model=self.model)
+                supported = getattr(model_info, 'supported_actions', []) or []
+                self._canUseCache = 'createCachedContent' in supported
+                if hasattr(model_info, 'output_token_limit') and model_info.output_token_limit:
+                    self._MAX_TOKENS = model_info.output_token_limit
+                    self._MAX_TOKENS_IN = self._MAX_TOKENS // 2
+            except Exception as e:
+                self.logger.warning(f"Could not query capabilities for {self.model}: {e}")
+                self._canUseCache = False
+            self._capabilities_model = self.model
+
+    async def _ensure_context_cache(self, to_lang: str) -> bool:
+        await self._ensure_capabilities()
+        if not self._canUseCache:
+            return False
+        if not self._needRecache() and self.templateCache is not None:
+            return True
+        if self._cache_lock is None:
+            self._cache_lock = asyncio.Lock()
+        async with self._cache_lock:
+            if not self._canUseCache:
+                return False
+            if not self._needRecache() and self.templateCache is not None:
+                return True
+            try:
+                await asyncio.to_thread(self._createContext, to_lang)
+                return self.templateCache is not None
+            except Exception as e:
+                self.logger.warning(
+                    f"\nContext Cache is supported on this model, but the cache could not be created: {e}\n"
+                    "Context Caching will be disabled for this request."
+                )
+                self._canUseCache = False
+                self.templateCache = None
+                return False
 
     def _ensure_client(self):
         if self.client is None:
@@ -165,16 +209,9 @@ class GeminiTranslator(CommonGPTTranslator):
             target_model = str(req_model).strip()
             if target_model != self.model:
                 self.model = target_model
-                if self.client is not None:
-                    try:
-                        model_info = self.client.models.get(model=self.model)
-                        supported = getattr(model_info, 'supported_actions', []) or []
-                        self._canUseCache = 'createCachedContent' in supported
-                        if hasattr(model_info, 'output_token_limit') and model_info.output_token_limit:
-                            self._MAX_TOKENS = model_info.output_token_limit
-                            self._MAX_TOKENS_IN = self._MAX_TOKENS // 2
-                    except Exception:
-                        self._canUseCache = False
+                self._capabilities_model = None
+                self._canUseCache = False
+                self.templateCache = None
         elif not getattr(self, 'model', None):
             self.model = GEMINI_MODEL or 'gemini-flash-latest'
 
@@ -365,9 +402,10 @@ class GeminiTranslator(CommonGPTTranslator):
                     self.logger.error(f'Query: {queries[idx]}')  
                 return False  # Indicate failure for this batch   
 
-        # Begin translation process  
-        prompt_queries = queries  
-        prompt_query_indices = list(range(len(queries)))  
+        # Begin translation process
+        await self._ensure_capabilities()
+        prompt_queries = queries
+        prompt_query_indices = list(range(len(queries)))
         await translate_batch(prompt_queries, prompt_query_indices)  
 
         self.logger.debug(translations)  
@@ -391,7 +429,7 @@ class GeminiTranslator(CommonGPTTranslator):
 
         # Store values to be printed to logger
         loggerVals={}
-        if self.useCache:
+        if await self._ensure_context_cache(to_lang):
             config_kwargs['cached_content'] = self.templateCache.name
             
             loggerVals = self.cachedVals.copy()
@@ -484,6 +522,7 @@ class _GeminiTranslator_json (_CommonGPTTranslator_JSON):
                                                                         ttl=f'{self.translator._CACHE_TTL}s',
                                                                         ),
                                                                     )
+        self.translator.templateCache = self.templateCache
 
     async def _request_translation(self, to_lang: str, prompt: str) -> str:
         config_kwargs = {
@@ -498,7 +537,7 @@ class _GeminiTranslator_json (_CommonGPTTranslator_JSON):
 
         # Store values to be printed to logger
         loggerVals={}
-        if self.translator.useCache:
+        if await self.translator._ensure_context_cache(to_lang):
             config_kwargs['cached_content'] = self.templateCache.name
             loggerVals = self.cachedVals
         else:

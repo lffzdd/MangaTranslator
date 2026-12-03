@@ -5,9 +5,10 @@ import contextlib
 import io
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
 
 from server.credentials import Credential
 from server.pipeline_limits import derive_pipeline_limits, load_spec
@@ -65,14 +66,19 @@ class PipelineRunner:
     def __init__(self, model_dir: Path, device_mode: str = "auto") -> None:
         self.model_dir = model_dir
         self.device_mode = device_mode
+        # Strict lock acquisition order across the engine:
+        # _model_warmup_lock -> model_lock -> gpu_lock
         self.gpu_lock = asyncio.Lock()
-        # Model status/download and idle-model reclamation must not overlap:
-        # they both mutate process-global model wrappers.
+        # Model status/download, warmup, and idle-model reclamation must not
+        # overlap: they all mutate process-global model wrappers.
         self.model_lock = asyncio.Lock()
         self._model_warmup_lock = asyncio.Lock()
         self._prepared_model_sets: set[str] = set()
         self._engine: PipelineEngine | None = None
         self._engine_lock = asyncio.Lock()
+
+    def invalidate_prepared_models(self) -> None:
+        self._prepared_model_sets.clear()
 
     @staticmethod
     def _model_set_key(payload: dict[str, Any]) -> str:
@@ -88,13 +94,18 @@ class PipelineRunner:
         return json.dumps(relevant, sort_keys=True, default=str, ensure_ascii=False)
 
     async def _prepare_models_once(self, translator: Any, core_config: Any, payload: dict[str, Any]) -> None:
-        """Warm shared model wrappers once, serializing only the first load."""
+        """Warm shared model wrappers once without holding gpu_lock during network downloads."""
         key = self._model_set_key(payload)
         async with self._model_warmup_lock:
             if key in self._prepared_model_sets:
                 return
-            async with self.gpu_lock:
-                await translator.prepare_models(core_config)
+            async with self.model_lock:
+                # Download missing files before taking gpu_lock so other jobs
+                # using already-loaded models can keep running GPU inference.
+                if hasattr(translator, "download_models"):
+                    await translator.download_models(core_config)
+                async with self.gpu_lock:
+                    await translator.prepare_models(core_config)
             self._prepared_model_sets.add(key)
 
     async def translate(
@@ -198,6 +209,7 @@ class PageWork:
     cancellation: asyncio.Event
     resume_gate: asyncio.Event
     policy: "PipelinePolicy | None" = None
+    translation_slots: asyncio.Semaphore | None = None
     image: Any = None
     core_config: Any = None
     translator: Any = None
@@ -226,11 +238,47 @@ class PipelineEngine:
     def __init__(self, runner: PipelineRunner) -> None:
         self.runner = runner
         self.gpu = runner.gpu_lock
+        # Protects offline local translators when running on CPU (gpu_lock is
+        # not taken when using_gpu is False, but local PyTorch models are not
+        # safe for concurrent forward passes across translation workers).
+        self._offline_translator_lock = asyncio.Lock()
         self.core: Any = None
         self.stages: dict[str, StageScheduler[PageWork, PageWork]] = {}
         self.started = False
         self.model_idle_seconds = 15 * 60
         self._reaper: asyncio.Task[None] | None = None
+
+    @staticmethod
+    def _preprocess_needs_gpu(works: Sequence[PageWork]) -> bool:
+        from manga_translator import Colorizer
+        return any(
+            w.core_config is not None
+            and (
+                w.core_config.colorizer.colorizer != Colorizer.none
+                or bool(w.core_config.upscale.upscale_ratio)
+            )
+            for w in works
+        )
+
+    @staticmethod
+    def _is_offline_translator_config(core_config: Any) -> bool:
+        from manga_translator import Translator
+        from manga_translator.translators import OFFLINE_TRANSLATORS
+        translator = core_config.translator.translator
+        if translator in OFFLINE_TRANSLATORS or translator == Translator.sakura:
+            return True
+        translator_gen = getattr(core_config.translator, "translator_gen", None)
+        return bool(translator_gen is not None and translator_gen.has_offline())
+
+    def _translation_needs_gpu(self, works: Sequence[PageWork]) -> bool:
+        if self.core is None or not self.core.using_gpu:
+            return False
+        return any(
+            not w.completed_early
+            and w.core_config is not None
+            and self._is_offline_translator_config(w.core_config)
+            for w in works
+        )
 
     async def start(self) -> None:
         if self.started:
@@ -250,16 +298,19 @@ class PipelineEngine:
             params["use_gpu_limited"] = True
         self.core = StageApi(MangaTranslator(params))
         spec = load_spec()
-        definitions = {
-            "decode": (self._decode, spec.cpu_stage_workers, False),
-            "preprocess": (self._preprocess, spec.cpu_stage_workers, False),
-            "detection": (self._detect, spec.gpu_stage_workers, True),
-            "ocr": (self._ocr, spec.gpu_stage_workers, True),
-            "merge": (self._merge, spec.cpu_stage_workers, False),
-            "translation": (self._translate, spec.translation_stage_workers, True),
-            "mask": (self._mask, spec.cpu_stage_workers, False),
-            "inpainting": (self._inpaint, spec.gpu_stage_workers, True),
-            "render": (self._render, spec.cpu_stage_workers, False),
+        definitions: dict[str, tuple[Any, int, bool, asyncio.Lock | None, Any]] = {
+            "decode": (self._decode, spec.cpu_stage_workers, False, None, None),
+            "preprocess": (self._preprocess_unlocked, spec.cpu_stage_workers, False, self.gpu, self._preprocess_needs_gpu),
+            "detection": (self._detect_unlocked, spec.gpu_stage_workers, True, self.gpu, lambda works: bool(works)),
+            "ocr": (self._ocr_unlocked, spec.gpu_stage_workers, True, self.gpu, lambda works: any(not w.completed_early for w in works)),
+            "merge": (self._merge, spec.cpu_stage_workers, False, None, None),
+            # Translation runs one page per concurrent worker (bounded per job
+            # by policy.max_concurrency) instead of cross-page LLM prompt
+            # batching, avoiding worker stealing and wasted batchWaitMs stalls.
+            "translation": (self._translate_unlocked, spec.translation_stage_workers, False, self.gpu, self._translation_needs_gpu),
+            "mask": (self._mask, spec.cpu_stage_workers, False, None, None),
+            "inpainting": (self._inpaint_unlocked, spec.gpu_stage_workers, True, self.gpu, lambda works: any(not w.completed_early for w in works)),
+            "render": (self._render, spec.cpu_stage_workers, False, None, None),
         }
         self.stages = {
             name: StageScheduler(
@@ -271,8 +322,10 @@ class PipelineEngine:
                 batch_wait_ms=spec.batch_wait_ms if batchable else 0,
                 supports_batch=batchable,
                 empty_cache=self._empty_cuda_cache,
+                execution_lock=lock,
+                needs_lock=needs_lock,
             )
-            for name, (handler, workers, batchable) in definitions.items()
+            for name, (handler, workers, batchable, lock, needs_lock) in definitions.items()
         }
         await asyncio.gather(*(stage.start() for stage in self.stages.values()))
         self.started = True
@@ -293,15 +346,21 @@ class PipelineEngine:
         self.started = False
 
     async def _reap_once(self) -> None:
-        """One sweep. Snapshot the timestamps: live stages mutate them."""
-        import time
+        """One sweep. Snapshot candidates, then re-verify timestamps under lock."""
         now = time.time()
-        idle = [key for key, used in list(self.core.model_usage.items())
-                if now - used >= self.model_idle_seconds]
+        idle = [
+            key
+            for key, used in list(self.core.model_usage.items())
+            if now - used >= self.model_idle_seconds
+        ]
         for tool, model in idle:
             async with self.runner.model_lock, self.gpu:
+                used = self.core.model_usage.get((tool, model))
+                if used is None or time.time() - used < self.model_idle_seconds:
+                    continue
                 await self.core.unload_model(tool, model)
-            self.core.model_usage.pop((tool, model), None)
+                self.core.model_usage.pop((tool, model), None)
+                self.runner.invalidate_prepared_models()
 
     async def _reap_idle_models(self) -> None:
         """Unload only idle process-owned models; page work never owns cleanup."""
@@ -323,7 +382,8 @@ class PipelineEngine:
         try:
             import torch
             if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+                from manga_translator.utils.inference import run_in_gpu_thread
+                await run_in_gpu_thread(torch.cuda.empty_cache)
         except Exception:
             pass
 
@@ -336,10 +396,16 @@ class PipelineEngine:
         elif stage == "inpainting":
             detail = config.inpainter.model_dump(mode="json")
         elif stage == "translation":
-            detail = {"translator": config.translator.model_dump(mode="json"), "credential": work.job_config.credential_handle}
+            translator_dump = config.translator.model_dump(mode="json")
+            translator_dump.pop("api_key", None)
+            detail = {"translator": translator_dump, "credential": work.job_config.credential_handle}
         else:
             detail = self.runner._model_set_key(work.job_config.payload)
-        shape = tuple(work.context.img_rgb.shape[:2]) if (stage != "translation" and work.context is not None and work.context.img_rgb is not None) else None
+        shape = (
+            tuple(work.context.img_rgb.shape[:2])
+            if (stage != "translation" and work.context is not None and work.context.img_rgb is not None)
+            else None
+        )
         return json.dumps({"stage": stage, "detail": detail, "shape": shape}, sort_keys=True, default=str)
 
     def _can_batch(self, stage: str, work: PageWork) -> bool:
@@ -355,14 +421,31 @@ class PipelineEngine:
         if stage == "inpainting":
             from manga_translator.inpainting import supports_page_batch
             return supports_page_batch(work.core_config.inpainter.inpainter)
-        return stage == "translation"
+        return False
 
     async def _submit(self, stage: str, work: PageWork) -> PageWork:
         phase = {"preprocess": "preprocessing", "merge": "text_merge", "render": "rendering"}.get(stage, stage)
         await work.checkpoint(phase)
-        return await self.stages[stage].submit(work, self._key(stage, work),
-                                               batch_limit=work.policy.batch_size if self._can_batch(stage, work) else 1,
-                                               on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution))
+        if stage == "translation" and work.translation_slots is not None and not work.completed_early:
+            slot_wait_start = time.perf_counter()
+            async with work.translation_slots:
+                slot_wait_ms = max(0, round((time.perf_counter() - slot_wait_start) * 1000))
+                if slot_wait_ms > 0:
+                    work.record_stage_timing(phase, slot_wait_ms, 0)
+                if work.cancellation.is_set():
+                    raise asyncio.CancelledError
+                return await self.stages[stage].submit(
+                    work,
+                    self._key(stage, work),
+                    batch_limit=1,
+                    on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
+                )
+        return await self.stages[stage].submit(
+            work,
+            self._key(stage, work),
+            batch_limit=work.policy.batch_size if self._can_batch(stage, work) else 1,
+            on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
+        )
 
     async def execute(self, work: PageWork) -> bytes:
         # This is the page business workflow.  It has no locks, semaphores,
@@ -394,52 +477,83 @@ class PipelineEngine:
         return output
 
     async def _preprocess(self, works: list[PageWork]) -> list[PageWork | BaseException]:
+        if self._preprocess_needs_gpu(works):
+            async with self.gpu:
+                return await self._preprocess_unlocked(works)
+        return await self._preprocess_unlocked(works)
+
+    async def _preprocess_unlocked(self, works: list[PageWork]) -> list[PageWork | BaseException]:
         from manga_translator import Colorizer
         from manga_translator.utils import load_image
         output: list[PageWork | BaseException] = []
         for work in works:
             try:
                 c, ctx = work.core_config, work.context
-                async with self.gpu:
-                    ctx.img_colorized = await self.core.colorize(c, ctx) if c.colorizer.colorizer != Colorizer.none else ctx.input
-                    ctx.upscaled = await self.core.upscale(c, ctx) if c.upscale.upscale_ratio else ctx.img_colorized
-                ctx.img_rgb, ctx.img_alpha = load_image(ctx.upscaled)
+                ctx.img_colorized = await self.core.colorize(c, ctx) if c.colorizer.colorizer != Colorizer.none else ctx.input
+                ctx.upscaled = await self.core.upscale(c, ctx) if c.upscale.upscale_ratio else ctx.img_colorized
+                ctx.img_rgb, ctx.img_alpha = await asyncio.to_thread(load_image, ctx.upscaled)
                 output.append(work)
             except Exception as error:
                 output.append(error)
         return output
 
     async def _detect(self, works: list[PageWork]) -> list[PageWork | BaseException]:
+        async with self.gpu:
+            return await self._detect_unlocked(works)
+
+    async def _detect_unlocked(self, works: list[PageWork]) -> list[PageWork | BaseException]:
         from manga_translator.detection import dispatch_batch
-        try:
-            async with self.gpu:
-                if len(works) > 1:
-                    d = works[0].core_config.detector
-                    results = await dispatch_batch(d.detector, [(w.context.img_rgb, d.detection_size, d.text_threshold, d.box_threshold, d.unclip_ratio) for w in works], self.core.device)
-                else:
-                    results = [await self.core.detect(works[0].core_config, works[0].context)]
-            for work, result in zip(works, results):
-                work.context.textlines, work.context.mask_raw, work.context.mask = result
-                if not work.context.textlines:
-                    work.context.result, work.completed_early = work.context.upscaled, True
-            return works
-        except Exception as error:
-            raise error
+        if len(works) > 1:
+            d = works[0].core_config.detector
+            if hasattr(self.core, "touch_model_usage"):
+                self.core.touch_model_usage("detection", d.detector)
+            results = await dispatch_batch(
+                d.detector,
+                [(w.context.img_rgb, d.detection_size, d.text_threshold, d.box_threshold, d.unclip_ratio) for w in works],
+                self.core.device,
+            )
+        else:
+            results = [await self.core.detect(works[0].core_config, works[0].context)]
+        for work, result in zip(works, results):
+            work.context.textlines, work.context.mask_raw, work.context.mask = result
+            if not work.context.textlines:
+                work.context.result, work.completed_early = work.context.upscaled, True
+        return works
 
     async def _ocr(self, works: list[PageWork]) -> list[PageWork | BaseException]:
-        from manga_translator.ocr import dispatch_batch
         active = [work for work in works if not work.completed_early]
         if not active:
             return works
         async with self.gpu:
-            if len(active) > 1:
-                c = active[0].core_config.ocr
-                recognized = await dispatch_batch(c.ocr, [(w.context.img_rgb, w.context.textlines, w.core_config.ocr) for w in active], self.core.device)
-                for work, textlines in zip(active, recognized):
-                    work.context.textlines = [line for line in textlines if line.text.strip()]
-            else:
-                work = active[0]
-                work.context.textlines = await self.core.ocr(work.core_config, work.context)
+            return await self._ocr_unlocked(works)
+
+    async def _ocr_unlocked(self, works: list[PageWork]) -> list[PageWork | BaseException]:
+        from manga_translator.ocr import dispatch_batch
+        active = [work for work in works if not work.completed_early]
+        if not active:
+            return works
+        if len(active) > 1:
+            c = active[0].core_config.ocr
+            if hasattr(self.core, "touch_model_usage"):
+                self.core.touch_model_usage("ocr", c.ocr)
+            recognized = await dispatch_batch(
+                c.ocr,
+                [(w.context.img_rgb, w.context.textlines, w.core_config.ocr) for w in active],
+                self.core.device,
+            )
+            for work, textlines in zip(active, recognized):
+                filtered = []
+                for line in textlines:
+                    if line.text.strip():
+                        if work.core_config.render.font_color_fg:
+                            line.fg_r, line.fg_g, line.fg_b = work.core_config.render.font_color_fg
+                        if work.core_config.render.font_color_bg:
+                            line.bg_r, line.bg_g, line.bg_b = work.core_config.render.font_color_bg
+                        filtered.append(line)
+                work.context.textlines = filtered
+        else:
+            work = active[0]
+            work.context.textlines = await self.core.ocr(work.core_config, work.context)
         for work in active:
             if not work.context.textlines:
                 work.context.result, work.completed_early = work.context.upscaled, True
@@ -464,32 +578,42 @@ class PipelineEngine:
         return output
 
     async def _translate(self, works: list[PageWork]) -> list[PageWork | BaseException]:
+        if self._translation_needs_gpu(works):
+            async with self.gpu:
+                return await self._translate_unlocked(works)
+        return await self._translate_unlocked(works)
+
+    async def _translate_unlocked(self, works: list[PageWork]) -> list[PageWork | BaseException]:
         active = [work for work in works if not work.completed_early]
         if not active:
             return works
+        is_offline = any(self._is_offline_translator_config(w.core_config) for w in active)
+        use_cpu_offline_lock = is_offline and not self.core.using_gpu
+
+        async def run_translate(contexts: list[tuple[Any, Any]], batch_size: int) -> Any:
+            if use_cpu_offline_lock:
+                async with self._offline_translator_lock:
+                    return await self.core.translate_contexts(contexts, batch_size)
+            return await self.core.translate_contexts(contexts, batch_size)
+
         try:
             contexts = [(work.context, work.core_config) for work in active]
-            from manga_translator.translators import OFFLINE_TRANSLATORS
-            from manga_translator import Translator
-            translator = active[0].core_config.translator.translator
-            is_offline = translator in OFFLINE_TRANSLATORS or translator == Translator.sakura
-            if is_offline and self.core.using_gpu:
-                async with self.gpu:
-                    translated = await self.core.translate_contexts(contexts, len(active))
-            else:
-                translated = await self.core.translate_contexts(contexts, len(active))
+            translated = await run_translate(contexts, len(active))
             for work, (context, _) in zip(active, translated):
                 work.context = context
             return works
         except Exception as batch_error:
             if is_oom(batch_error):
                 raise
+            if len(works) == 1:
+                return [batch_error]
             output: list[PageWork | BaseException] = []
             for work in works:
                 if work.completed_early:
-                    output.append(work); continue
+                    output.append(work)
+                    continue
                 try:
-                    work.context = (await self.core.translate_contexts([(work.context, work.core_config)], 1))[0][0]
+                    work.context = (await run_translate([(work.context, work.core_config)], 1))[0][0]
                     output.append(work)
                 except Exception as error:
                     output.append(error)
@@ -507,19 +631,31 @@ class PipelineEngine:
         return output
 
     async def _inpaint(self, works: list[PageWork]) -> list[PageWork | BaseException]:
-        from manga_translator.inpainting import dispatch_batch
         active = [work for work in works if not work.completed_early]
         if not active:
             return works
         async with self.gpu:
-            if len(active) > 1:
-                c = active[0].core_config.inpainter
-                images = await dispatch_batch(c.inpainter, [(w.context.img_rgb, w.context.mask, w.core_config.inpainter, c.inpainting_size) for w in active], self.core.device)
-                for work, image in zip(active, images):
-                    work.context.img_inpainted = image
-            else:
-                work = active[0]
-                work.context.img_inpainted = await self.core.inpaint(work.core_config, work.context)
+            return await self._inpaint_unlocked(works)
+
+    async def _inpaint_unlocked(self, works: list[PageWork]) -> list[PageWork | BaseException]:
+        from manga_translator.inpainting import dispatch_batch
+        active = [work for work in works if not work.completed_early]
+        if not active:
+            return works
+        if len(active) > 1:
+            c = active[0].core_config.inpainter
+            if hasattr(self.core, "touch_model_usage"):
+                self.core.touch_model_usage("inpainting", c.inpainter)
+            images = await dispatch_batch(
+                c.inpainter,
+                [(w.context.img_rgb, w.context.mask, w.core_config.inpainter, c.inpainting_size) for w in active],
+                self.core.device,
+            )
+            for work, image in zip(active, images):
+                work.context.img_inpainted = image
+        else:
+            work = active[0]
+            work.context.img_inpainted = await self.core.inpaint(work.core_config, work.context)
         return works
 
     async def _render(self, works: list[PageWork]) -> list[PageWork | BaseException]:
@@ -530,7 +666,7 @@ class PipelineEngine:
                 ctx, c = work.context, work.core_config
                 if not work.completed_early:
                     ctx.img_rendered = await self.core.render(c, ctx)
-                    ctx.result = dump_image(ctx.input, ctx.img_rendered, ctx.img_alpha)
+                    ctx.result = await asyncio.to_thread(dump_image, ctx.input, ctx.img_rendered, ctx.img_alpha)
                 await self.core.revert_upscale(c, ctx)
                 output.append(work)
             except Exception as error:
@@ -543,6 +679,7 @@ class PipelineSession:
 
     def __init__(self, engine: PipelineEngine, policy: PipelinePolicy) -> None:
         self.engine, self.policy = engine, policy
+        self._translation_slots = asyncio.Semaphore(max(1, policy.max_concurrency))
 
     async def start(self) -> None:
         await self.engine.start()
@@ -551,9 +688,25 @@ class PipelineSession:
         # Workers and models are intentionally process-owned, not job-owned.
         return None
 
-    async def translate(self, source: bytes, config: JobConfig, credential: Credential | None, progress: ProgressHook,
-                        cancellation: asyncio.Event, resume_gate: asyncio.Event) -> bytes:
-        work = PageWork(source, config, credential, progress, cancellation, resume_gate, policy=self.policy)
+    async def translate(
+        self,
+        source: bytes,
+        config: JobConfig,
+        credential: Credential | None,
+        progress: ProgressHook,
+        cancellation: asyncio.Event,
+        resume_gate: asyncio.Event,
+    ) -> bytes:
+        work = PageWork(
+            source,
+            config,
+            credential,
+            progress,
+            cancellation,
+            resume_gate,
+            policy=self.policy,
+            translation_slots=self._translation_slots,
+        )
         try:
             result = await self.engine.execute(work)
             await progress("_stage_timing", None, {

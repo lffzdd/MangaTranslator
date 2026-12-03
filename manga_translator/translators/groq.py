@@ -1,3 +1,4 @@
+import asyncio
 import groq
 import os
 from typing import List
@@ -58,6 +59,7 @@ class GroqTranslator(CommonTranslator):
         self.messages = [
             {'role': 'user', 'content': self.chat_sample[0]},
             {'role': 'assistant', 'content': self.chat_sample[1]}]
+        self._context_lock: asyncio.Lock | None = None
 
 
 
@@ -111,43 +113,49 @@ class GroqTranslator(CommonTranslator):
     async def _request_translation(self, to_lang: str, prompt: str) -> str:
         # Prepare the prompt with language specification
         prompt_with_lang = f"""Translate the following text into {to_lang}. Return the result in JSON format.\n\n{{"untranslated": "{prompt}"}}\n"""
-        self.messages += [
-            {'role': 'user', 'content': prompt_with_lang},
-            {'role': 'assistant', 'content': "{'translated':'"}
-        ]
-        # Maintain the context window
-        if len(self.messages) > self._MAX_CONTEXT:
-            self.messages = self.messages[-self._MAX_CONTEXT:]
-
-        # Prepare the system message
         sanity = [{'role': 'system', 'content': self.chat_system_template.replace('{to_lang}', to_lang)}]
-        
-        # Make the API call
-        response = await self.client.chat.completions.create(
-            model=self.model,
-            messages=sanity + self.messages,
-            max_tokens=self._MAX_TOKENS // 2,
-            temperature=self.temperature,
-            top_p=self.top_p,
-            stop=["'}"]
-        )
-        
-        # Update token counts
-        self.token_count += response.usage.total_tokens
-        self.token_count_last = response.usage.total_tokens
-        
-        # Extract and clean the content
-        content = response.choices[0].message.content.strip()
-        self.messages = self.messages[:-1]
-        
-        # Handle context retention
+
         if self._CONTEXT_RETENTION:
-            self.messages += [
-                {'role': 'assistant', 'content': content}
-            ]
+            if self._context_lock is None:
+                self._context_lock = asyncio.Lock()
+            async with self._context_lock:
+                request_messages = (self.messages + [
+                    {'role': 'user', 'content': prompt_with_lang},
+                    {'role': 'assistant', 'content': "{'translated':'"},
+                ])[-self._MAX_CONTEXT:]
+                response = await self.client.chat.completions.create(
+                    model=self.model,
+                    messages=sanity + request_messages,
+                    max_tokens=self._MAX_TOKENS // 2,
+                    temperature=self.temperature,
+                    top_p=self.top_p,
+                    stop=["'}"]
+                )
+                self.token_count += response.usage.total_tokens
+                self.token_count_last = response.usage.total_tokens
+                content = response.choices[0].message.content.strip()
+                self.messages = (self.messages + [
+                    {'role': 'user', 'content': prompt_with_lang},
+                    {'role': 'assistant', 'content': content},
+                ])[-self._MAX_CONTEXT:]
         else:
-            self.messages = self.messages[:-1]
-            
-        # Clean up the response
+            # Build an isolated message list per coroutine so concurrent pages
+            # never corrupt shared `self.messages`.
+            request_messages = (list(self.messages) + [
+                {'role': 'user', 'content': prompt_with_lang},
+                {'role': 'assistant', 'content': "{'translated':'"},
+            ])[-self._MAX_CONTEXT:]
+            response = await self.client.chat.completions.create(
+                model=self.model,
+                messages=sanity + request_messages,
+                max_tokens=self._MAX_TOKENS // 2,
+                temperature=self.temperature,
+                top_p=self.top_p,
+                stop=["'}"]
+            )
+            self.token_count += response.usage.total_tokens
+            self.token_count_last = response.usage.total_tokens
+            content = response.choices[0].message.content.strip()
+
         cleaned_content = content.replace("{'translated':'", '').replace('}', '').replace("\\'", "'").replace("\\\"", "\"").strip("'{}")
         return cleaned_content

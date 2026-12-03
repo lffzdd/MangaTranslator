@@ -69,15 +69,24 @@ TRANSLATORS = {
     **GPT_TRANSLATORS,
     **OFFLINE_TRANSLATORS,
 }
-translator_cache: dict[tuple[Translator, str, str], CommonTranslator] = {}
+translator_cache: dict[tuple, CommonTranslator] = {}
 
 def get_translator(key: Translator | str, *args, translator_config: Optional[TranslatorConfig] = None, **kwargs) -> CommonTranslator:
     key = Translator(key)
     if key not in TRANSLATORS:
         raise ValueError(f'Could not find translator for: "{key}". Choose from the following: %s' % ','.join(TRANSLATORS))
-    model = str(getattr(translator_config, 'model', None) or '')
-    credential_handle = str(getattr(translator_config, 'credential_handle', None) or '')
-    cache_key = (key, model, credential_handle)
+    if key in OFFLINE_TRANSLATORS:
+        # Never duplicate multi-GB local model weights across config variants;
+        # offline translators are serialized by PipelineEngine's lock.
+        cache_key: tuple = (key, '', '')
+    else:
+        model = str(getattr(translator_config, 'model', None) or '')
+        credential_handle = str(getattr(translator_config, 'credential_handle', None) or '')
+        target_lang = str(getattr(translator_config, 'target_lang', None) or '')
+        temperature = getattr(translator_config, 'temperature', None)
+        system_prompt = str(getattr(translator_config, 'system_prompt', None) or '').strip()
+        gpt_config = str(getattr(translator_config, 'gpt_config', None) or '')
+        cache_key = (key, model, credential_handle, target_lang, temperature, system_prompt, gpt_config)
     if not translator_cache.get(cache_key):
         translator = TRANSLATORS[key]
         translator_cache[cache_key] = translator(*args, **kwargs)

@@ -14,6 +14,7 @@ from torch import Tensor
 from .common import OfflineInpainter
 from ..config import InpainterConfig
 from ..utils import resize_keep_aspect
+from ..utils.inference import run_in_gpu_thread
 
 
 TORCH_DTYPE_MAP = {
@@ -24,7 +25,9 @@ TORCH_DTYPE_MAP = {
 
 
 class LamaMPEInpainter(OfflineInpainter):
-    supports_page_batch = True
+    # MPE positional encoding only inspects mask[0][0] (batch size 1); only
+    # LamaLargeInpainter (use_mpe=False) is safe for multi-page batching.
+    supports_page_batch = False
 
     '''
     Better mark as deprecated and replace with lama large
@@ -127,6 +130,9 @@ class LamaMPEInpainter(OfflineInpainter):
         """
         if not requests:
             return []
+        return await run_in_gpu_thread(self._inpaint_batch_sync, requests)
+
+    def _inpaint_batch_sync(self, requests):
         prepared_images, prepared_masks, originals, original_masks, sizes = [], [], [], [], []
         for image, mask, config, inpainting_size in requests:
             original = np.copy(image)
@@ -187,6 +193,7 @@ class LamaMPEInpainter(OfflineInpainter):
     
 
 class LamaLargeInpainter(LamaMPEInpainter):
+    supports_page_batch = True
 
     _MODEL_MAPPING = {
         'model': {
