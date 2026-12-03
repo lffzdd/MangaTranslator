@@ -129,22 +129,18 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
             server_error_attempt = 0
             timeout_attempt = 0
             while True:
-                request_task = asyncio.create_task(self._request_translation(to_lang, prompt))
-                started = time.time()
-                while not request_task.done():
-                    await asyncio.sleep(0.1)
-                    if time.time() - started > self._TIMEOUT + (timeout_attempt * self._TIMEOUT / 2):
-                        # Server takes too long to respond
-                        if timeout_attempt >= self._TIMEOUT_RETRY_ATTEMPTS:
-                            raise Exception('ollama servers did not respond quickly enough.')
-                        timeout_attempt += 1
-                        self.logger.warning(f'Restarting request due to timeout. Attempt: {timeout_attempt}')
-                        request_task.cancel()
-                        request_task = asyncio.create_task(self._request_translation(to_lang, prompt))
-                        started = time.time()
+                timeout_s = self._TIMEOUT + (timeout_attempt * self._TIMEOUT / 2)
                 try:
-                    response = await request_task
+                    response = await asyncio.wait_for(
+                        self._request_translation(to_lang, prompt),
+                        timeout=timeout_s,
+                    )
                     break
+                except asyncio.TimeoutError:
+                    if timeout_attempt >= self._TIMEOUT_RETRY_ATTEMPTS:
+                        raise Exception('ollama servers did not respond quickly enough.')
+                    timeout_attempt += 1
+                    self.logger.warning(f'Restarting request due to timeout. Attempt: {timeout_attempt}')
                 except openai.RateLimitError:  # Server returned ratelimit response
                     ratelimit_attempt += 1
                     if ratelimit_attempt >= self._RATELIMIT_RETRY_ATTEMPTS:

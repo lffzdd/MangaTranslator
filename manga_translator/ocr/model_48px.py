@@ -21,6 +21,7 @@ from .common import OfflineOCR
 from ..utils import TextBlock, Quadrilateral, chunks
 from ..utils.generic import AvgMeter
 from ..utils.bubble import is_ignore
+from ..utils.inference import run_in_gpu_thread
 
 # Roformer with Xpos
 
@@ -188,6 +189,9 @@ class Model48pxOCR(OfflineOCR):
         alongside the tensor row, so decoding a batch can never mix page
         contexts even when rows are sorted by width.
         """
+        return await run_in_gpu_thread(self._recognize_batch_sync, requests)
+
+    def _recognize_batch_sync(self, requests):
         text_height = 48
         max_chunk_size = 16
         entries = []

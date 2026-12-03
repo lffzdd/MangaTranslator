@@ -39,13 +39,14 @@ export function derivePipelineLimits(input: {
 
   const concurrency = clampPipelineInt(input.concurrency ?? DEFAULT_CONCURRENCY, MIN_PIPELINE_VALUE, MAX_CONCURRENCY);
   let batchSize = input.batchSize == null
-    ? Math.min(AUTO_BATCH_CAP, concurrency)
+    ? (profile === "high" ? Math.min(MAX_BATCH_SIZE, concurrency) : Math.min(AUTO_BATCH_CAP, concurrency))
     : clampPipelineInt(input.batchSize, MIN_PIPELINE_VALUE, MAX_BATCH_SIZE);
   if (profile === "auto") {
     batchSize = Math.min(batchSize, AUTO_BATCH_CAP);
   }
 
-  let inFlight = Math.min(MAX_IN_FLIGHT, Math.max(concurrency * IN_FLIGHT_FACTOR, batchSize));
+  const baseInFlight = concurrency <= MIN_PIPELINE_VALUE ? MIN_PIPELINE_VALUE : concurrency * IN_FLIGHT_FACTOR;
+  let inFlight = Math.min(MAX_IN_FLIGHT, Math.max(baseInFlight, batchSize));
   if (input.prefetchConcurrency != null) {
     const prefetch = clampPipelineInt(input.prefetchConcurrency, MIN_PIPELINE_VALUE, MAX_IN_FLIGHT);
     inFlight = Math.min(MAX_IN_FLIGHT, Math.max(concurrency, prefetch));

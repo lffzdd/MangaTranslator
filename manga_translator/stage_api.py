@@ -7,6 +7,7 @@ the core pulls in torch.
 """
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Sequence
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -40,7 +41,14 @@ class StageApi:
         """Last-use timestamps keyed by (tool, model). Owned by the core."""
         return self._core._model_usage_timestamps
 
+    def touch_model_usage(self, tool: str, model: Any) -> None:
+        """Record model activity (used by batched paths that bypass single-page core helpers)."""
+        self._core._model_usage_timestamps[(tool, model)] = time.time()
+
     # --- model lifecycle --------------------------------------------------
+
+    async def download_models(self, config: Config) -> None:
+        await self._core.download_models(config)
 
     async def prepare_models(self, config: Config) -> None:
         await self._core.prepare_models(config)

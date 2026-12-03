@@ -44,6 +44,10 @@ export function configureEngineRepository(backend: ReadyBackend): void {
 
 }
 
+export function isEngineRepositoryConfigured(): boolean {
+  return Boolean(engineBackend);
+}
+
 
 
 export type RepositoryReadOptions = { source?: "auto" | "indexeddb" };

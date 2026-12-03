@@ -784,7 +784,7 @@ class ChatGPT2StageTranslator(OpenAITranslator):
             # Fallback: return translations as-is
             return reordered_translations
 
-    async def _request_translation(self, to_lang: str, prompt: str) -> str:
+    async def _request_translation(self, to_lang: str, prompt: str, model_override: str | None = None) -> str:
         """
         重写父类的_request_translation方法，在第二阶段翻译时发送图片
         """
@@ -911,16 +911,15 @@ class ChatGPT2StageTranslator(OpenAITranslator):
 
         # 发起请求 / Initiate the request
         # 在Stage 2时使用指定的Stage 2模型或已激活的fallback模型
-        model_to_use = OPENAI_MODEL
-        if self._is_stage2_translation:
+        if model_override:
+            model_to_use = model_override
+        elif self._is_stage2_translation:
             if self._stage2_use_fallback and hasattr(self, '_fallback_model') and self._fallback_model:
                 model_to_use = self._fallback_model
                 self.logger.info(f"Using activated fallback model for Stage 2 (text-only mode): {model_to_use}")
             else:
                 model_to_use = self.stage2_model
         else:
-            # For non-stage2, use the default model from parent logic, which is typically OPENAI_MODEL
-            # This branch is needed to avoid using a potentially uninitialized model_to_use
             model_to_use = OPENAI_MODEL
 
         response = await self.client.chat.completions.create(

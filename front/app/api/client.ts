@@ -216,12 +216,34 @@ interface StoredPage extends Omit<ComicProjectPage, "originalBlob" | "resultBlob
   resultPath?: string | null;
 }
 
+const THUMBNAIL_FETCH_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await mapper(items[index], index);
+      }
+    }),
+  );
+  return results;
+}
+
 export async function listProjectPages(backend: ReadyBackend, projectId: string, volumeId?: string): Promise<ComicProjectPage[]> {
   const url = new URL(`${backend.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/pages`);
   if (volumeId) url.searchParams.set("volumeId", volumeId);
   const response = await checked(await fetch(url, { headers: headers(backend) }));
   const pages = ((await response.json()) as { pages: StoredPage[] }).pages;
-  return Promise.all(pages.map(async (page) => {
+  return mapWithConcurrency(pages, THUMBNAIL_FETCH_CONCURRENCY, async (page) => {
     const [originalThumbnail, resultThumbnail] = await Promise.all([
       fetchPageThumbnail(backend, page.id, "original").catch(() => null),
       page.resultPath ? fetchPageThumbnail(backend, page.id, "result").catch(() => null) : Promise.resolve(null),
@@ -233,7 +255,7 @@ export async function listProjectPages(backend: ReadyBackend, projectId: string,
       originalThumbnailUrl: originalThumbnail ? getBlobUrl(originalThumbnail) : null,
       resultThumbnailUrl: resultThumbnail ? getBlobUrl(resultThumbnail) : null,
     };
-  }));
+  });
 }
 
 export async function removePage(backend: ReadyBackend, id: string): Promise<void> {

@@ -10,6 +10,7 @@ from .default_utils.DBNet_resnet34 import TextDetection as TextDetectionDefault
 from .default_utils import imgproc, dbnet_utils, craft_utils
 from .common import OfflineDetector
 from ..utils import TextBlock, Quadrilateral, det_rearrange_forward
+from ..utils.inference import run_in_gpu_thread
 
 MODEL = None
 def det_batch_forward_default(batch: np.ndarray, device: str):
@@ -56,7 +57,11 @@ class DefaultDetector(OfflineDetector):
         MODEL = self.model
 
     async def _unload(self):
-        del self.model
+        global MODEL
+        if hasattr(self, 'model'):
+            if MODEL is self.model:
+                MODEL = None
+            del self.model
 
     async def _infer(self, image: np.ndarray, detect_size: int, text_threshold: float, box_threshold: float,
                      unclip_ratio: float, verbose: bool = False):
@@ -117,6 +122,9 @@ class DefaultDetector(OfflineDetector):
         """
         if not requests:
             return []
+        return await run_in_gpu_thread(self._detect_batch_sync, requests)
+
+    def _detect_batch_sync(self, requests):
         prepared = []
         metadata = []
         for image, detect_size, text_threshold, box_threshold, unclip_ratio in requests:

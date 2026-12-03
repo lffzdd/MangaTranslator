@@ -8,6 +8,7 @@ import type {
   FinishedImage,
 } from "@/types";
 import {
+  isEngineRepositoryConfigured,
   loadProjectPagesDB,
   updateProjectPageDB,
   saveProjectDB,
@@ -80,6 +81,7 @@ export function useTranslationTask({
   const pageLoadRequestRef = useRef<number>(0);
   const cancelRequestedRef = useRef(false);
   const pauseRequestedRef = useRef(false);
+  const pausePromiseRef = useRef<Promise<void> | null>(null);
   const requestControllersRef = useRef(new Map<string, AbortController>());
   const jobIdsRef = useRef(new Map<string, string>());
   const resultsRef = useRef(new Map<string, Blob>());
@@ -349,8 +351,10 @@ export function useTranslationTask({
         if (event.phase === "failed" && event.pageId) {
           const message = friendlyTranslationError(event.error || "翻译失败");
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
-          void updateProjectPageDB(event.pageId, { status: "error", error: message })
-            .catch((error) => console.error("Unable to persist failed page status:", error));
+          if (!isEngineRepositoryConfigured()) {
+            void updateProjectPageDB(event.pageId, { status: "error", error: message })
+              .catch((error) => console.error("Unable to persist failed page status:", error));
+          }
           scheduleProjectStatsSync();
           return;
         }
@@ -386,19 +390,23 @@ export function useTranslationTask({
                     : file
                 )
               );
-              await updateProjectPageDB(event.pageId!, {
-                status: "finished",
-                error: null,
-                durationMs,
-                phaseBreakdown,
-              });
+              if (!isEngineRepositoryConfigured()) {
+                await updateProjectPageDB(event.pageId!, {
+                  status: "finished",
+                  error: null,
+                  durationMs,
+                  phaseBreakdown,
+                });
+              }
               scheduleProjectStatsSync();
             } catch (error) {
               const message = error instanceof Error ? `结果保存失败：${error.message}` : "结果保存失败";
               console.error("Unable to hydrate completed page result:", error);
               queueStatusUpdate(event.pageId!, { status: "error", error: message }, true);
-              await updateProjectPageDB(event.pageId!, { status: "error", error: message })
-                .catch((persistError) => console.error("Unable to persist result download failure:", persistError));
+              if (!isEngineRepositoryConfigured()) {
+                await updateProjectPageDB(event.pageId!, { status: "error", error: message })
+                  .catch((persistError) => console.error("Unable to persist result download failure:", persistError));
+              }
               scheduleProjectStatsSync();
             }
           })());
@@ -406,6 +414,7 @@ export function useTranslationTask({
         }
         if (event.pageId === null && ["completed", "failed", "canceled", "interrupted"].includes(event.phase)) {
           terminal = event.phase;
+          pauseRequestedRef.current = false;
           return;
         }
         const phaseMap: Record<string, Exclude<StatusKey, null>> = {
@@ -438,7 +447,7 @@ export function useTranslationTask({
       console.error("Error processing translation job:", err);
       if (!controller.signal.aborted) {
         for (const { id } of queuedFiles) {
-          if (resultsRef.current.has(id)) continue;
+          if (completedPageIdsRef.current.has(id) || resultsRef.current.has(id)) continue;
           queueStatusUpdate(id, {
             status: "error",
             error: err instanceof Error
@@ -587,15 +596,40 @@ export function useTranslationTask({
     pauseRequestedRef.current = true;
     setTaskState("paused");
     if (backend.status === "ready") {
-      void Promise.all(
-        Array.from(new Set(jobIdsRef.current.values()), (jobId) => commandJob(backend, jobId, "pause")),
-      ).catch((error) => console.error("暂停任务失败:", error));
+      const jobIds = Array.from(new Set(jobIdsRef.current.values()));
+      const pendingPause = Promise.all(
+        jobIds.map((jobId) => commandJob(backend, jobId, "pause")),
+      )
+        .then((responses) => {
+          const allTerminal = responses.length > 0 && responses.every((job) =>
+            ["completed", "failed", "canceled", "interrupted"].includes(job.state)
+          );
+          if (allTerminal) {
+            pauseRequestedRef.current = false;
+          }
+        })
+        .catch((error) => {
+          console.error("暂停任务失败:", error);
+          pauseRequestedRef.current = false;
+        })
+        .finally(() => {
+          if (pausePromiseRef.current === pendingPause) {
+            pausePromiseRef.current = null;
+          }
+        });
+      pausePromiseRef.current = pendingPause;
     }
   };
 
   const resume = async () => {
     if (isProcessing) return;
     if (!canStartTranslation) return;
+
+    // Wait for any in-flight pause command to settle so the backend is in
+    // "paused" (not "pausing") before issuing "resume".
+    if (pausePromiseRef.current) {
+      await pausePromiseRef.current;
+    }
 
     if (taskState === "paused" && jobIdsRef.current.size > 0 && backend.status === "ready") {
       pauseRequestedRef.current = false;

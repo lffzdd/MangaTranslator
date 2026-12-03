@@ -52,4 +52,6 @@ async def dispatch_batch(ocr_key: Ocr, requests, device: str = 'cpu'):
     return await ocr.recognize_batch(requests)
 
 async def unload(ocr_key: Ocr):
-    ocr_cache.pop(ocr_key, None)
+    ocr = ocr_cache.pop(ocr_key, None)
+    if isinstance(ocr, OfflineOCR):
+        await ocr.unload()

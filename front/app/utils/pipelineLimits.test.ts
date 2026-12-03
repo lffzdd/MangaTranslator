@@ -53,4 +53,17 @@ describe("derivePipelineLimits", () => {
       prefetchConcurrency: 3,
     }).inFlight).toBe(3);
   });
+
+  it("keeps concurrency=1 genuinely serial and lets high profile scale default batch size", () => {
+    expect(derivePipelineLimits({ vramProfile: "auto", concurrency: 1 })).toEqual({
+      concurrency: 1,
+      batchSize: 1,
+      inFlight: 1,
+    });
+    expect(derivePipelineLimits({ vramProfile: "high", concurrency: 8 })).toEqual({
+      concurrency: 8,
+      batchSize: 8,
+      inFlight: 16,
+    });
+  });
 });

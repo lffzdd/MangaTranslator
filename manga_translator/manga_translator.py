@@ -388,6 +388,25 @@ class MangaTranslator:
     def using_gpu(self):
         return self.device.startswith('cuda') or self.device == 'mps' or self.device == 'xpu'
 
+    async def download_models(self, config: Config) -> None:
+        """Download any missing local model files without loading weights onto GPU."""
+        if self.models_ttl != 0:
+            return
+        if config.upscale.upscale_ratio:
+            await prepare_upscaling(config.upscale.upscaler, self._model_progress_callback('图像放大模型'))
+        await prepare_detection(config.detector.detector, self._model_progress_callback('文本检测模型'))
+        from .ocr import get_ocr, OfflineOCR
+        ocr = get_ocr(config.ocr.ocr)
+        if isinstance(ocr, OfflineOCR):
+            await ocr.download(progress_callback=self._model_progress_callback('OCR 模型'))
+        from .inpainting import get_inpainter, OfflineInpainter
+        inpainter = get_inpainter(config.inpainter.inpainter)
+        if isinstance(inpainter, OfflineInpainter):
+            await inpainter.download(progress_callback=self._model_progress_callback('背景修复模型'))
+        await prepare_translation(config.translator.translator_gen, self._model_progress_callback('翻译模型'), config.translator)
+        if config.colorizer.colorizer != Colorizer.none:
+            await prepare_colorization(config.colorizer.colorizer, self._model_progress_callback('上色模型'))
+
     async def prepare_models(self, config: Config) -> None:
         """Load the configured model wrappers once before page work begins.
 
@@ -410,7 +429,7 @@ class MangaTranslator:
     async def _revert_upscale(self, config: Config, ctx: Context):
         if config.upscale.revert_upscaling:
             await self._report_progress('downscaling')
-            ctx.result = ctx.result.resize(ctx.input.size)
+            ctx.result = await asyncio.to_thread(ctx.result.resize, ctx.input.size)
 
         # 在verbose模式下保存final.png到调试文件夹
         if ctx.result and self.verbose:
@@ -450,7 +469,7 @@ class MangaTranslator:
 
     async def _run_colorizer(self, config: Config, ctx: Context):
         current_time = time.time()
-        self._model_usage_timestamps[("colorizer", config.colorizer.colorizer)] = current_time
+        self._model_usage_timestamps[("colorization", config.colorizer.colorizer)] = current_time
         #todo: im pretty sure the ctx is never used. does it need to be passed in?
         return await dispatch_colorization(
             config.colorizer.colorizer,
@@ -492,9 +511,11 @@ class MangaTranslator:
             case 'translation':
                 await unload_translation(model)
         if torch.cuda.is_available():
-            torch.cuda.empty_cache()  # empty CUDA cache
+            from .utils.inference import run_in_gpu_thread
+            await run_in_gpu_thread(torch.cuda.empty_cache)
         elif torch.xpu.is_available():
-            torch.xpu.empty_cache()
+            from .utils.inference import run_in_gpu_thread
+            await run_in_gpu_thread(torch.xpu.empty_cache)
 
     async def _run_ocr(self, config: Config, ctx: Context):
         current_time = time.time()
@@ -680,12 +701,13 @@ class MangaTranslator:
                 new_text_regions.append(region)
         text_regions = new_text_regions
 
-        text_regions = sort_regions(
+        text_regions = await asyncio.to_thread(
+            sort_regions,
             text_regions,
             right_to_left=config.render.rtl,
             img=ctx.img_rgb,
-            force_simple_sort=config.force_simple_sort
-        )   
+            force_simple_sort=config.force_simple_sort,
+        )
         
         return text_regions
 
@@ -1316,19 +1338,27 @@ class MangaTranslator:
                         batch_ctx.result_path_callback = create_result_path_callback(batch_image_context)
 
                 # ChatGPT2Stage需要传递ctx参数
-                return await translator._translate(
-                    ctx.from_lang,
-                    config.translator.target_lang,
-                    texts,
-                    ctx
-                )
+                try:
+                    return await translator._translate(
+                        ctx.from_lang,
+                        config.translator.target_lang,
+                        texts,
+                        ctx
+                    )
+                finally:
+                    if hasattr(translator, 'client') and hasattr(translator.client, 'close'):
+                        await translator.client.close()
             else:
                 # 普通ChatGPT不需要ctx参数
-                return await translator._translate(
-                    ctx.from_lang,
-                    config.translator.target_lang,
-                    texts
-                )
+                try:
+                    return await translator._translate(
+                        ctx.from_lang,
+                        config.translator.target_lang,
+                        texts
+                    )
+                finally:
+                    if hasattr(translator, 'client') and hasattr(translator.client, 'close'):
+                        await translator.client.close()
 
         else:
             # 使用通用翻译调度器

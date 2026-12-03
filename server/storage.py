@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -38,10 +39,17 @@ class Storage:
         )
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._closed = False
+        self._file_replace_lock = threading.Lock()
+        self._thumb_state_lock = threading.Lock()
+        self._thumb_inflight: set[tuple[str, str]] = set()
+        self._thumb_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumbnail-warmup")
         self._configure()
         self._migrate()
 
     def close(self) -> None:
+        self._closed = True
+        self._thumb_executor.shutdown(wait=True, cancel_futures=True)
         with self._lock:
             self._connection.close()
 
@@ -570,7 +578,7 @@ class Storage:
 
     def _create_thumbnail(self, source: Path, destination: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        temporary = destination.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}")
         try:
             with Image.open(source) as image:
                 if getattr(image, "format", "").upper() in ("JPEG", "JPG"):
@@ -585,7 +593,15 @@ class Storage:
                     rendered = rendered.reduce(factor)
                 rendered.thumbnail((360, 360), Image.Resampling.BILINEAR)
                 rendered.save(temporary, format="JPEG", quality=78)
-            temporary.replace(destination)
+            try:
+                temporary.replace(destination)
+            except PermissionError:
+                # Thumbnails are content-addressed by SHA-256; on Windows another
+                # reader/writer can hold the exact same destination open.
+                if destination.is_file():
+                    temporary.unlink(missing_ok=True)
+                    return
+                raise
         except Exception:
             temporary.unlink(missing_ok=True)
             raise
@@ -608,18 +624,37 @@ class Storage:
         return self.ensure_page_thumbnail(page_id, variant)
 
     def warm_thumbnails_for_pages(self, page_ids: Sequence[str], variant: str = "original") -> None:
-        """Asynchronously preheat page thumbnails in a background daemon thread."""
-        if not page_ids:
+        """Deduplicated, bounded thumbnail preheat using a small worker pool."""
+        if not page_ids or self._closed:
+            return
+        to_submit: list[str] = []
+        with self._thumb_state_lock:
+            for pid in page_ids:
+                key = (pid, variant)
+                if key not in self._thumb_inflight:
+                    self._thumb_inflight.add(key)
+                    to_submit.append(pid)
+        if not to_submit:
             return
 
-        def _worker():
-            for pid in page_ids:
+        def _worker(batch: list[str]) -> None:
+            for pid in batch:
                 try:
+                    if self._closed:
+                        break
                     self.ensure_page_thumbnail(pid, variant)
                 except Exception:
                     continue
+                finally:
+                    with self._thumb_state_lock:
+                        self._thumb_inflight.discard((pid, variant))
 
-        threading.Thread(target=_worker, daemon=True, name="thumbnail-warmup").start()
+        try:
+            self._thumb_executor.submit(_worker, to_submit)
+        except RuntimeError:
+            with self._thumb_state_lock:
+                for pid in to_submit:
+                    self._thumb_inflight.discard((pid, variant))
 
     def create_job(self, job_id: str, project_id: str | None, page_ids: Sequence[str], config: dict[str, Any], credential_handle: str | None) -> dict[str, Any]:
         timestamp = now_ms()
@@ -704,17 +739,34 @@ class Storage:
             raise ValueError("unsafe relative path")
         return candidate
 
+    def _replace_with_retry(self, temporary: Path, destination: Path) -> None:
+        # On Windows, os.replace raises PermissionError when a concurrent reader
+        # (e.g. thumbnail generation or HTTP FileResponse) briefly holds the
+        # target file handle open. Serialize atomic swaps and retry briefly.
+        for attempt in range(20):
+            try:
+                with self._file_replace_lock:
+                    temporary.replace(destination)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(min(0.05, 0.005 * (attempt + 1)))
+
     def _write_verified(self, relative: str, data: bytes) -> str:
         path = self.resolve_file(relative)
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + ".part")
-        temporary.write_bytes(data)
-        digest = hashlib.sha256(data).hexdigest()
-        if hashlib.sha256(temporary.read_bytes()).hexdigest() != digest:
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.part")
+        try:
+            temporary.write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            if hashlib.sha256(temporary.read_bytes()).hexdigest() != digest:
+                raise OSError("file checksum verification failed")
+            self._replace_with_retry(temporary, path)
+            return digest
+        except Exception:
             temporary.unlink(missing_ok=True)
-            raise OSError("file checksum verification failed")
-        temporary.replace(path)
-        return digest
+            raise
 
     def _query(self, sql: str, parameters: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:

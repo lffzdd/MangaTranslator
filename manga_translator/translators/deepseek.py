@@ -144,28 +144,25 @@ class DeepseekTranslator(CommonGPTTranslator):
             prompt, query_size = self._assemble_prompts(from_lang, to_lang, prompt_queries).__next__()  
             self.logger.debug(f'-- GPT Prompt{split_prefix} --\n' + self._format_prompt_log(to_lang, prompt))  
 
-            for attempt in range(RETRY_ATTEMPTS):  
-                try:  
-                    # Start the translation request with timeout handling
-                    request_task = asyncio.create_task(self._request_translation(to_lang, prompt))
-                    started = time.time()
+            server_error_attempt = 0
+            for attempt in range(RETRY_ATTEMPTS):
+                try:
+                    # Start the translation request with cancellable wait_for timeout handling
                     timeout_attempt = 0
-                    ratelimit_attempt = 0
-                    server_error_attempt = 0
-                    while not request_task.done():
-                        await asyncio.sleep(0.1)
-                        if time.time() - started > self._TIMEOUT + (timeout_attempt * self._TIMEOUT / 2):
-                            # Server takes too long to respond
+                    while True:
+                        timeout_s = self._TIMEOUT + (timeout_attempt * self._TIMEOUT / 2)
+                        try:
+                            response = await asyncio.wait_for(
+                                self._request_translation(to_lang, prompt),
+                                timeout=timeout_s,
+                            )
+                            break
+                        except asyncio.TimeoutError:
                             if timeout_attempt >= self._TIMEOUT_RETRY_ATTEMPTS:
                                 raise Exception('deepseek servers did not respond quickly enough.')
                             timeout_attempt += 1
                             self.logger.warning(f'Restarting request due to timeout. Attempt: {timeout_attempt}')
-                            request_task.cancel()
-                            request_task = asyncio.create_task(self._request_translation(to_lang, prompt))
-                            started = time.time()
 
-                    # Get the response
-                    response = await request_task  
                     self.logger.debug(f'-- GPT Response{split_prefix} --\n' + response)  
 
                     # Split response into translations  

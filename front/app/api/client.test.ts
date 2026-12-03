@@ -75,4 +75,32 @@ describe("versioned engine client", () => {
     expect(received).toEqual([1, 2]);
     expect((fetchMock.mock.calls[1][1].headers as Record<string, string>)["Last-Event-ID"]).toBe("1");
   });
+
+  it("bounds concurrent thumbnail requests when listing many pages", async () => {
+    let activeThumbnails = 0;
+    let peakThumbnails = 0;
+    const pages = Array.from({ length: 18 }, (_, index) => ({
+      id: `pg-${index}`,
+      name: `${index}.png`,
+      resultPath: null,
+    }));
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      const href = String(url);
+      if (href.includes("/projects/p/pages")) {
+        return new Response(JSON.stringify({ pages }), { status: 200 });
+      }
+      activeThumbnails += 1;
+      peakThumbnails = Math.max(peakThumbnails, activeThumbnails);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      activeThumbnails -= 1;
+      return new Response("thumb", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const listed = await listProjectPages(backend, "p");
+
+    expect(listed).toHaveLength(18);
+    expect(listed.map((p) => p.id)).toEqual(pages.map((p) => p.id));
+    expect(peakThumbnails).toBeLessThanOrEqual(6);
+  });
 });

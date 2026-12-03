@@ -72,6 +72,30 @@ class StorageTests(unittest.TestCase):
         self.assertNotEqual(clones[0]["id"], "lab-page")
         self.assertIsNone(clones[0]["resultPath"])
 
+    def test_concurrent_result_writes_and_thumbnail_generation_are_safe(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from io import BytesIO
+        from PIL import Image
+
+        seed(self.storage)
+        buf = BytesIO()
+        Image.new("RGB", (600, 400), "green").save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        self.storage.save_page_result("pg1", png_bytes)
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            write_futs = [pool.submit(self.storage.save_page_result, "pg1", png_bytes) for _ in range(6)]
+            thumb_futs = [pool.submit(self.storage.ensure_page_thumbnail, "pg1", "result") for _ in range(6)]
+            for fut in write_futs:
+                fut.result()
+            paths = [fut.result() for fut in thumb_futs]
+
+        self.assertTrue(all(path.exists() for path in paths))
+        self.assertEqual(len({path.name for path in paths}), 1)
+        self.storage.warm_thumbnails_for_pages(["pg1"])
+        self.storage.close()
+        self.storage = Storage(Path(self.temporary.name))
+
 
 if __name__ == "__main__":
     unittest.main()

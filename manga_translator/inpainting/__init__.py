@@ -56,4 +56,6 @@ async def dispatch_batch(inpainter_key: Inpainter, requests, device: str = 'cpu'
     return await inpainter.inpaint_batch(requests)
 
 async def unload(inpainter_key: Inpainter):
-    inpainter_cache.pop(inpainter_key, None)
+    inpainter = inpainter_cache.pop(inpainter_key, None)
+    if isinstance(inpainter, OfflineInpainter):
+        await inpainter.unload()
