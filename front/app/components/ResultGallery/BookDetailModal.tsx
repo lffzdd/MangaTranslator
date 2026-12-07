@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { ArchivedBook, ArchivedVolume, ArchivedPage } from "./types";
 import type { OutputFormat } from "@/types";
@@ -24,12 +24,34 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   const [selectedVolId, setSelectedVolId] = useState<string>(
     book.volumes[0]?.id || ""
   );
+  const [exportFormat, setExportFormat] = useState<OutputFormat>(book.outputFormat || "cbz");
+
+  useEffect(() => {
+    setExportFormat(book.outputFormat || "cbz");
+  }, [book.id, book.outputFormat]);
+
+  useEffect(() => {
+    if (!book.volumes.some((v) => v.id === selectedVolId)) {
+      setSelectedVolId(book.volumes[0]?.id || "");
+    }
+  }, [book.volumes, selectedVolId]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
 
   const activeVolume = book.volumes.find((v) => v.id === selectedVolId) || book.volumes[0];
   const allPages = book.volumes.flatMap((v) => v.pages);
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`作品详情：${book.title}`}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 select-none animate-in fade-in duration-150"
       onClick={onClose}
     >
@@ -65,18 +87,37 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               开始阅读审阅
             </button>
 
+            <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-semibold">
+              {(["cbz", "epub", "zip"] as OutputFormat[]).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setExportFormat(fmt)}
+                  className={`px-2 py-1 rounded uppercase transition ${
+                    exportFormat === fmt
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  {fmt}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
-              onClick={() => onExportBook(book, book.outputFormat)}
+              onClick={() => onExportBook(book, exportFormat)}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition"
             >
               <Icon icon="carbon:box" className="w-4 h-4 text-indigo-600" />
-              打包全作 ({book.outputFormat.toUpperCase()})
+              打包全作 ({exportFormat.toUpperCase()})
             </button>
 
             <button
               type="button"
               onClick={onClose}
+              aria-label="关闭作品详情"
+              title="关闭 (Esc)"
               className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition ml-1"
             >
               <Icon icon="carbon:close" className="w-5 h-5" />
@@ -123,11 +164,11 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               <span>•</span>
               <button
                 type="button"
-                onClick={() => onExportVolume(activeVolume, book.outputFormat)}
+                onClick={() => onExportVolume(activeVolume, exportFormat)}
                 className="text-slate-700 hover:text-slate-900 font-semibold flex items-center gap-1"
               >
                 <Icon icon="carbon:download" className="w-3.5 h-3.5" />
-                单独打包本卷
+                单独打包本卷 ({exportFormat.toUpperCase()})
               </button>
             </div>
           </div>

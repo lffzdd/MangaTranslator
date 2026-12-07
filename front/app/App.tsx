@@ -21,10 +21,8 @@ import {
 } from "@/utils/localStorage";
 import {
   configureEngineRepository,
-  deleteFinishedImageDB,
   loadProjectPageOriginalBlobDB,
   loadProjectPageResultBlobDB,
-  saveProjectDB,
 } from "@/utils/indexedDb";
 import { migrateIndexedDbV4 } from "@/api/migrateIndexedDb";
 import { type FinishedImage, type QueuedFile, type ComicProject, type LogEntry, processingStatuses } from "@/types";
@@ -109,11 +107,6 @@ const AppContent: React.FC<AppContentProps> = ({
   const clearGallery = async () => {
     setFinishedImages([]);
     await clearFinishedImages();
-  };
-
-  const deleteGalleryImage = async (id: string) => {
-    setFinishedImages((prev) => prev.filter((img) => img.id !== id));
-    await deleteFinishedImageDB(id);
   };
 
   // Compare Lightbox Modal State
