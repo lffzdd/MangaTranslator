@@ -5,12 +5,15 @@ import PreviewImage from "./PreviewImage";
 import { fetchStatusText } from "@/utils/fetchStatusText";
 import { downloadBlob } from "@/utils/exportUtils";
 import { formatDurationMs } from "@/utils/duration";
+import { loadProjectPageResultBlobDB } from "@/utils/indexedDb";
 
 export interface ProjectPageCardProps {
   file: QueuedFile;
   index: number;
   status: FileStatus | undefined;
   isProcessing: boolean;
+  canStartTranslation?: boolean;
+  startBlockedReason?: string | null;
   isSelected?: boolean;
   onToggleSelect?: (fileId: string, event: React.MouseEvent) => void;
   onOpenCompare: (file: QueuedFile, resultBlob: Blob | null) => void;
@@ -23,6 +26,8 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
   index,
   status,
   isProcessing,
+  canStartTranslation = true,
+  startBlockedReason = null,
   isSelected = false,
   onToggleSelect,
   onOpenCompare,
@@ -32,10 +37,29 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
   const isFinished = status?.status === "finished";
   const isErr = status?.status === "error";
   const isBusy =
-    status?.status !== null &&
+    Boolean(status?.status) &&
     status?.status !== "finished" &&
     status?.status !== "error" &&
     status?.status !== "pending";
+
+  const [isDownloading, setIsDownloading] = React.useState(false);
+
+  const handleDownloadSingle = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isDownloading) return;
+    setIsDownloading(true);
+    try {
+      const blob =
+        status?.result instanceof Blob && status.result.size > 0
+          ? status.result
+          : await loadProjectPageResultBlobDB(file.id);
+      if (blob && blob.size > 0) {
+        downloadBlob(blob, file.file.name.replace(/\.[^.]+$/, ".png"));
+      }
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   const [busyElapsedSec, setBusyElapsedSec] = React.useState<number>(0);
   React.useEffect(() => {
@@ -150,80 +174,118 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
           )}
         </div>
 
-        {/* Error Box */}
+        {/* Error Box — sits above hover/action controls with built-in retry & remove */}
         {isErr && (
           <div
             role="alert"
             className="absolute inset-x-0 bottom-0 z-20 border-t border-red-200 bg-red-50/95 px-2.5 py-2 text-xs leading-relaxed text-red-900 backdrop-blur-xs"
           >
-            <div className="flex items-start gap-1.5 font-bold text-red-900">
-              <Icon icon="carbon:warning-filled" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
-              <span>翻译失败</span>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1 font-bold text-red-900 min-w-0">
+                <Icon icon="carbon:warning-filled" className="h-3.5 w-3.5 shrink-0 text-red-600" />
+                <span className="truncate">翻译失败</span>
+              </div>
+              {!isProcessing && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {onTestSinglePage && (
+                    <button
+                      type="button"
+                      disabled={!canStartTranslation}
+                      title={!canStartTranslation ? startBlockedReason || "请先完成右侧参数配置" : "重试翻译此页"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTestSinglePage(file);
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                    >
+                      <Icon icon="carbon:renew" className="w-3 h-3" />
+                      重试
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title="移除此页"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (confirm(`确定要从当前分卷移除“${file.file.name}”吗？`)) {
+                        onRemoveFile(file.id);
+                      }
+                    }}
+                    className="p-0.5 rounded text-red-700 hover:bg-red-200/70 transition"
+                  >
+                    <Icon icon="carbon:trash-can" className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
             <p
               className="mt-1 line-clamp-3 break-words font-mono text-[11px] leading-snug text-red-800 font-medium"
               title={status?.error || "未收到错误详情"}
             >
-              {status?.error || "未收到错误详情，请点击一键重试。"}
+              {status?.error || "未收到错误详情，请点击重试。"}
             </p>
           </div>
         )}
 
-        {/* Bottom Quick-Action Hover Bar */}
-        <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-between text-white z-10">
-          <span className="text-xs font-semibold truncate max-w-[65%] text-slate-100">
-            {file.file.name}
-          </span>
-          <div className="flex items-center gap-1">
-            {isFinished && status?.result && (
-              <button
-                type="button"
-                title="保存单张"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  downloadBlob(
-                    status.result!,
-                    file.file.name.replace(/\.[^.]+$/, ".png")
-                  );
-                }}
-                className="p-1 hover:bg-white/20 rounded transition"
-              >
-                <Icon icon="carbon:download" className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {onTestSinglePage && !isProcessing && (
-              <button
-                type="button"
-                title={status?.status === "finished" ? "⚡️ 重新翻译此页" : "⚡️ 翻译此页"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTestSinglePage(file);
-                }}
-                className="p-1 hover:bg-amber-500/80 rounded transition text-amber-300 hover:text-white"
-              >
-                <Icon
-                  icon={status?.status === "finished" ? "carbon:renew" : "carbon:flash"}
-                  className="w-3.5 h-3.5"
-                />
-              </button>
-            )}
-            {!isProcessing && (
-              <button
-                type="button"
-                title="移除此页"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (confirm(`确定要从当前分卷移除“${file.file.name}”吗？`)) {
-                    onRemoveFile(file.id);
+        {/* Bottom Quick-Action Hover Bar (hidden on error cards where inline controls are always visible) */}
+        {!isErr && (
+          <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-between text-white z-10">
+            <span className="text-xs font-semibold truncate max-w-[65%] text-slate-100">
+              {file.file.name}
+            </span>
+            <div className="flex items-center gap-1">
+              {isFinished && (
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  title="保存单张"
+                  onClick={(e) => void handleDownloadSingle(e)}
+                  className="p-1 hover:bg-white/20 rounded transition disabled:opacity-50"
+                >
+                  <Icon icon="carbon:download" className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onTestSinglePage && !isProcessing && (
+                <button
+                  type="button"
+                  disabled={!canStartTranslation}
+                  title={
+                    !canStartTranslation
+                      ? startBlockedReason || "请先完成右侧参数配置"
+                      : status?.status === "finished"
+                      ? "⚡️ 重新翻译此页"
+                      : "⚡️ 翻译此页"
                   }
-                }}
-                className="p-1 hover:bg-red-500/80 rounded transition"
-              >
-                <Icon icon="carbon:trash-can" className="w-3.5 h-3.5" />
-              </button>
-            )}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTestSinglePage(file);
+                  }}
+                  className="p-1 hover:bg-amber-500/80 rounded transition text-amber-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Icon
+                    icon={status?.status === "finished" ? "carbon:renew" : "carbon:flash"}
+                    className="w-3.5 h-3.5"
+                  />
+                </button>
+              )}
+              {!isProcessing && (
+                <button
+                  type="button"
+                  title="移除此页"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (confirm(`确定要从当前分卷移除“${file.file.name}”吗？`)) {
+                      onRemoveFile(file.id);
+                    }
+                  }}
+                  className="p-1 hover:bg-red-500/80 rounded transition"
+                >
+                  <Icon icon="carbon:trash-can" className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -236,6 +298,8 @@ export const ProjectPageCard = React.memo(
       prev.file.id === next.file.id &&
       prev.index === next.index &&
       prev.isProcessing === next.isProcessing &&
+      prev.canStartTranslation === next.canStartTranslation &&
+      prev.startBlockedReason === next.startBlockedReason &&
       prev.isSelected === next.isSelected &&
       prev.file.originalThumbnailUrl === next.file.originalThumbnailUrl &&
       prev.file.resultThumbnailUrl === next.file.resultThumbnailUrl &&
@@ -244,6 +308,7 @@ export const ProjectPageCard = React.memo(
       prev.status?.status === next.status?.status &&
       prev.status?.progress === next.status?.progress &&
       prev.status?.queuePos === next.status?.queuePos &&
+      prev.status?.durationMs === next.status?.durationMs &&
       prev.status?.result === next.status?.result &&
       prev.status?.error === next.status?.error
     );

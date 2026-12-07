@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Icon } from "@iconify/react";
 import type { PresetProfile, TranslationSettings } from "@/types";
 
@@ -30,11 +30,11 @@ const BUILTIN_PRESETS: PresetProfile[] = [
   {
     id: "preset-us-comic",
     name: "美漫英文排版精修",
-    description: "Anime Ace 字体 + 全大写 + 横排对齐",
+    description: "寒蝉圆体 + 全大写 + 横排居中 + 2x 超分",
     settings: {
       pipelineMode: "translate",
       targetLanguage: "ENG",
-      fontPath: "fonts/anime_ace.ttf",
+      fontPath: "fonts/hanhua/ChillRoundF-v3.0.ttf",
       renderTextDirection: "horizontal",
       uppercase: true,
       alignment: "center",
@@ -72,6 +72,32 @@ const BUILTIN_PRESETS: PresetProfile[] = [
 ];
 
 const STORAGE_KEY = "manga_translator_user_presets";
+const CUSTOM_PRESET_VALUE = "__custom__";
+
+/**
+ * Checks whether all fields declared in a preset currently match `settings`.
+ * Credentials/volatile fields (`activeKeyProfileId`, `llmModel`) are excluded
+ * when matching built-in presets, while user presets compare their saved keys.
+ */
+function presetMatchesSettings(
+  preset: PresetProfile,
+  settings: TranslationSettings
+): boolean {
+  const entries = Object.entries(preset.settings) as Array<
+    [keyof TranslationSettings, TranslationSettings[keyof TranslationSettings]]
+  >;
+  if (entries.length === 0) return false;
+  for (const [key, expected] of entries) {
+    if (key === "activeKeyProfileId" || key === "llmModel") continue;
+    const actual = settings[key];
+    if (Array.isArray(expected) || Array.isArray(actual)) {
+      if (JSON.stringify(expected) !== JSON.stringify(actual)) return false;
+    } else if (actual !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export const PresetSelector: React.FC<PresetSelectorProps> = ({
   currentSettings,
@@ -86,7 +112,7 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
     }
   });
 
-  const [activePresetId, setActivePresetId] = useState<string>("preset-jp-manga");
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
   const [isNamingOpen, setIsNamingOpen] = useState(false);
   const [customName, setCustomName] = useState("");
 
@@ -98,8 +124,26 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
     }
   }, [userPresets]);
 
+  const activePresetId = useMemo(() => {
+    const allPresets = [...userPresets, ...BUILTIN_PRESETS];
+    if (lastSelectedId) {
+      const preferred = allPresets.find((p) => p.id === lastSelectedId);
+      if (preferred && presetMatchesSettings(preferred, currentSettings)) {
+        return preferred.id;
+      }
+    }
+    const matched = allPresets.find((p) => presetMatchesSettings(p, currentSettings));
+    return matched ? matched.id : CUSTOM_PRESET_VALUE;
+  }, [currentSettings, userPresets, lastSelectedId]);
+
+  const activeUserPreset = useMemo(
+    () => userPresets.find((p) => p.id === activePresetId) ?? null,
+    [userPresets, activePresetId]
+  );
+
   const handleSelect = (id: string) => {
-    setActivePresetId(id);
+    if (id === CUSTOM_PRESET_VALUE) return;
+    setLastSelectedId(id);
     const found =
       BUILTIN_PRESETS.find((p) => p.id === id) ||
       userPresets.find((p) => p.id === id);
@@ -118,15 +162,16 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
       settings: { ...currentSettings },
     };
     setUserPresets((prev) => [newPreset, ...prev]);
-    setActivePresetId(newPreset.id);
+    setLastSelectedId(newPreset.id);
     setCustomName("");
     setIsNamingOpen(false);
   };
 
-  const handleDeleteUserPreset = (id: string) => {
-    setUserPresets((prev) => prev.filter((p) => p.id !== id));
-    if (activePresetId === id) {
-      setActivePresetId("preset-jp-manga");
+  const handleDeleteUserPreset = (preset: PresetProfile) => {
+    if (!confirm(`确定要删除自定义预设“${preset.name}”吗？`)) return;
+    setUserPresets((prev) => prev.filter((p) => p.id !== preset.id));
+    if (lastSelectedId === preset.id) {
+      setLastSelectedId(null);
     }
   };
 
@@ -137,8 +182,11 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
           value={activePresetId}
           onChange={(e) => handleSelect(e.target.value)}
           aria-label="预设方案"
-          className="text-xs bg-slate-100 hover:bg-slate-200/80 border border-slate-300/80 rounded-lg px-2 py-1 font-semibold text-slate-700 max-w-[170px] truncate focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+          className="flex-1 min-w-0 text-xs bg-slate-100 hover:bg-slate-200/80 border border-slate-300/80 rounded-lg px-2 py-1 font-semibold text-slate-700 truncate focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
         >
+          {activePresetId === CUSTOM_PRESET_VALUE && (
+            <option value={CUSTOM_PRESET_VALUE}>自定义配置（未保存）</option>
+          )}
           <optgroup label="官方精选方案">
             {BUILTIN_PRESETS.map((p) => (
               <option key={p.id} value={p.id}>
@@ -157,11 +205,23 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
           )}
         </select>
 
+        {activeUserPreset && (
+          <button
+            type="button"
+            title={`删除自定义方案“${activeUserPreset.name}”`}
+            aria-label={`删除自定义方案 ${activeUserPreset.name}`}
+            onClick={() => handleDeleteUserPreset(activeUserPreset)}
+            className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 text-slate-500 hover:text-rose-600 transition text-xs flex items-center shrink-0"
+          >
+            <Icon icon="carbon:trash-can" className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         <button
           type="button"
           title="将当前参数另存为新方案"
           onClick={() => setIsNamingOpen(!isNamingOpen)}
-          className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 hover:text-indigo-600 transition text-xs flex items-center"
+          className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 hover:text-indigo-600 transition text-xs flex items-center shrink-0"
         >
           <Icon icon="carbon:bookmark-add" className="w-3.5 h-3.5" />
         </button>

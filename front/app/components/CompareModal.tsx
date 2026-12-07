@@ -3,6 +3,7 @@ import { Icon } from "@iconify/react";
 import { downloadBlob } from "@/utils/exportUtils";
 import { CompareStage } from "./CompareStage";
 import { durationMsToSeconds, formatDurationMs } from "@/utils/duration";
+import { classifyTranslationError } from "@/utils/errorMessages";
 
 interface CompareModalProps {
   originalFile: File | Blob | null;
@@ -18,6 +19,7 @@ interface CompareModalProps {
   isTranslating?: boolean;
   isLoadingResult?: boolean;
   pageStatus?: string | null;
+  pageError?: string | null;
   durationMs?: number | null;
   phaseBreakdown?: Record<string, number> | null;
 }
@@ -53,11 +55,16 @@ export const CompareModal: React.FC<CompareModalProps> = ({
   isTranslating = false,
   isLoadingResult = false,
   pageStatus = null,
+  pageError = null,
   durationMs = null,
   phaseBreakdown = null,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>(resultBlob ? "split" : "original");
   const [isSpacePressed, setIsSpacePressed] = useState(false);
+  const classifiedError = React.useMemo(
+    () => (pageStatus === "error" ? classifyTranslationError(pageError) : null),
+    [pageStatus, pageError]
+  );
 
   // Adaptive unit calculation and fallback for phase duration
   const { totalDurationText, phases } = React.useMemo(() => {
@@ -310,6 +317,35 @@ export const CompareModal: React.FC<CompareModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Actionable Error Details Banner when inspecting a failed page */}
+      {classifiedError && (
+        <div
+          role="alert"
+          onClick={(e) => e.stopPropagation()}
+          className="px-6 py-2.5 border-b border-rose-800/70 bg-rose-950/90 text-rose-100 text-xs flex flex-wrap items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Icon icon="carbon:warning-filled" className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold text-rose-100">
+                {classifiedError.title}：{classifiedError.message}
+              </div>
+              <div className="text-[11px] text-rose-200/80">{classifiedError.hint}</div>
+            </div>
+          </div>
+          {onReTranslate && !isTranslating && (
+            <button
+              type="button"
+              onClick={onReTranslate}
+              className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-semibold transition"
+            >
+              <Icon icon="carbon:renew" className="w-3.5 h-3.5" />
+              重新翻译此页
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Preview Stage */}
       <div

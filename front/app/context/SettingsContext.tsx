@@ -15,6 +15,7 @@ import { loadSettings, saveSettings } from "@/utils/localStorage";
 import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
 import { activateKeyProfile, listKeyProfiles, type KeyProfile } from "@/utils/backend";
 import { activeBindingFor, credentialFor, providerSearchOrder } from "@/utils/credentials";
+import { getAvailableModels } from "@/utils/modelService";
 import { getTranslatorLabel, needsManagedKey, unsupportedCredentialReason } from "@/config";
 import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
 
@@ -220,7 +221,10 @@ export const SettingsProvider: React.FC<{
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
   const [targetLanguage, setTargetLanguage] = useState(initialSettings.targetLanguage || "CHS");
   const [activeCredential, setActiveCredential] = useState<CredentialBinding | null>(null);
-  const [llmModel, setLlmModel] = useState(initialSettings.llmModel || "");
+  const [llmModel, setLlmModel] = useState(() => {
+    if (initialSettings.llmModel?.trim()) return initialSettings.llmModel;
+    return getAvailableModels(initialSettings.translator || "deepseek").models[0] || "";
+  });
 
   // Typography
   const [renderTextDirection, setRenderTextDirection] = useState(initialSettings.renderTextDirection || "auto");
@@ -261,7 +265,7 @@ export const SettingsProvider: React.FC<{
   const [maxConcurrency, setMaxConcurrency] = useState<number>(initialSettings.maxConcurrency ?? DEFAULT_CONCURRENCY);
   const [vramProfile, setVramProfile] = useState<VramProfile>(initialSettings.vramProfile || "auto");
   const [batchSize, setBatchSize] = useState<number>(initialSettings.batchSize ?? DEFAULT_BATCH_SIZE);
-  const [inpaintingPrecision, setInpaintingPrecision] = useState<InpaintPrecision>(initialSettings.inpaintingPrecision || "bf16");
+  const [inpaintingPrecision, setInpaintingPrecision] = useState<InpaintPrecision>(initialSettings.inpaintingPrecision || "fp16");
   const lastTranslatorRef = useRef(translator);
 
   // Durable key preference, kept apart from the live binding below: a re-mount
@@ -453,11 +457,13 @@ export const SettingsProvider: React.FC<{
     };
   }, [selectedProfileId, translator, backendSessionKey]);
 
-  // Model names are provider-specific, so switching engine always clears the model.
+  // Model names are provider-specific, so switching engine adopts the target
+  // provider's cached default model if available, or clears it otherwise.
   useEffect(() => {
     if (lastTranslatorRef.current === translator) return;
     lastTranslatorRef.current = translator;
-    setLlmModel("");
+    const { models } = getAvailableModels(translator);
+    setLlmModel(models[0] || "");
   }, [translator]);
 
   const onUseKey = useCallback((binding: CredentialBinding | null) => {

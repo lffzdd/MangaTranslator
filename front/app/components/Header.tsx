@@ -140,26 +140,30 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {/* Global Export quick menu */}
-        {canExport && (
+        {canExport && (onExportCbz || onExportZip) && (
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onExportCbz}
-              className="flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-semibold rounded-lg shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
-              title="按每个来源的当前输出格式分别导出已完成作品"
-            >
-              <Icon icon="carbon:box" className="w-3.5 h-3.5" />
-              导出完成作品
-            </button>
-            <button
-              type="button"
-              onClick={onExportZip}
-              className="flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-50 active:scale-95 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
-              title="在成果归档库可选择 CBZ、EPUB 或 ZIP 重新打包"
-            >
-              <Icon icon="carbon:zip" className="w-3.5 h-3.5" />
-              重新打包
-            </button>
+            {onExportCbz && (
+              <button
+                type="button"
+                onClick={onExportCbz}
+                className="flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-semibold rounded-lg shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
+                title="按当前作品默认输出格式直接导出已完成页面"
+              >
+                <Icon icon="carbon:box" className="w-3.5 h-3.5" />
+                导出完成作品
+              </button>
+            )}
+            {onExportZip && (
+              <button
+                type="button"
+                onClick={onExportZip}
+                className="flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-50 active:scale-95 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
+                title="前往成果归档库，自由选择 CBZ、EPUB 或 ZIP 重新打包"
+              >
+                <Icon icon="carbon:zip" className="w-3.5 h-3.5" />
+                重新打包
+              </button>
+            )}
           </div>
         )}
 

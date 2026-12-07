@@ -16,6 +16,18 @@ import {
   invertSelection,
   resolveTargetFiles,
 } from "@/utils/workspaceSelection";
+import {
+  summarizeBatchErrors,
+  type ErrorRecoveryAction,
+} from "@/utils/errorMessages";
+
+function blockedStartButtonLabel(reason: string | null | undefined): string {
+  if (!reason) return "请先完成参数配置";
+  if (reason.includes("模型")) return "请先选择翻译模型";
+  if (reason.includes("暂不支持")) return "当前引擎暂不可用";
+  if (reason.includes("API Key") || reason.includes("密钥")) return "请先选择 API Key";
+  return "请先完成参数配置";
+}
 
 function formatDuration(ms: number): string {
   if (ms <= 0) return "00:00";
@@ -62,6 +74,9 @@ export interface ProjectWorkspaceProps {
   isCanceling?: boolean;
   canStartTranslation: boolean;
   startBlockedReason?: string | null;
+  isInspectorOpen?: boolean;
+  onOpenInspector?: () => void;
+  onRemediationAction?: (action: Exclude<ErrorRecoveryAction, null>) => void;
 
   onBackToProject: () => void;
   onAddVolumeInputs: (files: File[]) => Promise<void>;
@@ -98,6 +113,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   isCanceling = false,
   canStartTranslation,
   startBlockedReason,
+  isInspectorOpen = true,
+  onOpenInspector,
+  onRemediationAction,
   onBackToProject,
   onAddVolumeInputs,
   onRenameProject,
@@ -126,6 +144,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       setShowBatchSummary(true);
     }
   }, [taskState]);
+
+  useEffect(() => {
+    setProjectTitleInput(project.title);
+    setIsRenaming(false);
+  }, [project.id, project.title]);
 
   const addFileInputRef = useRef<HTMLInputElement>(null);
   const addFolderInputRef = useRef<HTMLInputElement>(null);
@@ -162,10 +185,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       const st = fileStatuses.get(file.id);
       if (filter === "finished") return st?.status === "finished";
       if (filter === "error") return st?.status === "error";
-      if (filter === "pending") return st?.status === "pending" || st?.status === null;
+      if (filter === "pending") return !st?.status || st.status === "pending";
       if (filter === "processing")
         return (
-          st?.status !== null &&
+          Boolean(st?.status) &&
           st?.status !== "finished" &&
           st?.status !== "error" &&
           st?.status !== "pending"
@@ -173,6 +196,16 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       return true;
     });
   }, [files, fileStatuses, filter]);
+
+  // Prevent getting stuck on an invisible empty filter tab after retrying errors
+  // or finishing all processing pages.
+  useEffect(() => {
+    if (filter === "error" && stats.error === 0) {
+      setFilter("all");
+    } else if (filter === "processing" && stats.processing === 0) {
+      setFilter("all");
+    }
+  }, [filter, stats.error, stats.processing]);
 
   useEffect(() => {
     const valid = new Set(files.map((file) => file.id));
@@ -221,6 +254,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       .map((f, idx) => ({ file: f, index: idx, status: fileStatuses.get(f.id) }))
       .filter((item) => item.status?.status === "error");
   }, [files, fileStatuses]);
+
+  const batchErrorSummary = useMemo(
+    () => summarizeBatchErrors(failedItems.map((item) => item.status?.error)),
+    [failedItems]
+  );
 
   const activeProcessingItems = useMemo(() => {
     const activeStatuses = new Set([
@@ -614,13 +652,22 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       : stats.finished > 0
                       ? `继续翻译未完成页 (${translationTargets.length} 页)`
                       : `开始批量翻译 (${translationTargets.length} 页)`
-                    : "请先选择 API Key"}
+                    : blockedStartButtonLabel(startBlockedReason)}
                 </span>
               </button>
               {!canStartTranslation && startBlockedReason && (
-                <span className="text-[11px] font-medium text-amber-700">
-                  {startBlockedReason}
-                </span>
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-700">
+                  <span>{startBlockedReason}</span>
+                  {!isInspectorOpen && onOpenInspector && (
+                    <button
+                      type="button"
+                      onClick={onOpenInspector}
+                      className="underline font-semibold text-indigo-700 hover:text-indigo-900"
+                    >
+                      展开参数面板
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -878,18 +925,36 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   <div className="flex items-center gap-2">
                     <h4 className="text-xs sm:text-sm font-bold text-rose-900">
                       批处理异常：检测到 {stats.error} 页翻译未成功
+                      {batchErrorSummary && batchErrorSummary.primary.category !== "unknown" && (
+                        <span className="ml-1.5 font-semibold text-rose-700">
+                          （主因：{batchErrorSummary.primary.title}）
+                        </span>
+                      )}
                     </h4>
                     <span className="text-xs font-semibold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">
                       已保全 {stats.finished} 页
                     </span>
                   </div>
                   <p className="text-xs text-rose-800/90 mt-0.5 font-medium">
-                    已成功翻译的页面已完整保存在本地数据库中，不受影响。您可以一键重试异常项，或展开查看具体报错原因。
+                    {batchErrorSummary && batchErrorSummary.primary.category !== "unknown"
+                      ? `${batchErrorSummary.primary.message} ${batchErrorSummary.primary.hint}`
+                      : "已成功翻译的页面已完整保存在本地数据库中，不受影响。您可以一键重试异常项，或展开查看具体报错原因。"}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                {batchErrorSummary?.primary.action && onRemediationAction && (
+                  <button
+                    type="button"
+                    onClick={() => onRemediationAction(batchErrorSummary.primary.action!)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <Icon icon="carbon:tools" className="w-3.5 h-3.5" />
+                    <span>{batchErrorSummary.primary.actionLabel || "一键修复"}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setIsErrorDetailsOpen((prev) => !prev)}
@@ -982,6 +1047,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               点击上方“追加卷 / 章节包”或直接拖放 EPUB、CBZ 或漫画文件夹到此处。
             </p>
           </div>
+        ) : filteredFiles.length === 0 ? (
+          <div className="h-full min-h-[280px] flex flex-col items-center justify-center p-8 border border-slate-200 bg-white/80 rounded-2xl text-center">
+            <p className="text-sm font-semibold text-slate-700">当前筛选条件下暂无画页</p>
+            <p className="text-xs text-slate-500 mt-1">可切回「全部」查看本分卷所有 {files.length} 页。</p>
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="mt-3 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 transition"
+            >
+              显示全部画页
+            </button>
+          </div>
         ) : (
           <div
             style={{
@@ -1001,6 +1078,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   index={idx}
                   status={status}
                   isProcessing={isProcessing}
+                  canStartTranslation={canStartTranslation}
+                  startBlockedReason={startBlockedReason}
                   isSelected={selectedIds.has(file.id)}
                   onToggleSelect={handleToggleSelect}
                   onOpenCompare={handleOpenCompare}

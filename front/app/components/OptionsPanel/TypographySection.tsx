@@ -110,12 +110,20 @@ export const TypographySection: React.FC<TypographySectionProps> = ({
               aria-label="嵌字字体"
               className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-800 font-medium text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
+              {fontPath && !fonts.some((f) => f.path === fontPath) && (
+                <option value={fontPath}>已配置字体（本地缺失：{fontPath}）</option>
+              )}
               {fonts.map((f) => (
                 <option key={f.path} value={f.path}>
                   {f.name} {f.is_default ? "(推荐)" : ""}
                 </option>
               ))}
             </select>
+            {fontPath && !fonts.some((f) => f.path === fontPath) && (
+              <p className="mt-1 text-[11px] text-amber-700">
+                当前配置的字体文件不存在，建议切换为上方可用字体。
+              </p>
+            )}
           </div>
 
           {/* Font Size Offset Slider */}

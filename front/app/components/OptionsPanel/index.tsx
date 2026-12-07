@@ -4,7 +4,7 @@ import { KeyManagerModal } from "../KeyManagerModal";
 import { PipelineGuideModal } from "../PipelineGuideModal";
 import { RulesManagerModal } from "../RulesManagerModal";
 import { useModelManager } from "@/hooks/useModelManager";
-import { DEFAULT_RECOMMENDED_SETTINGS } from "@/config";
+import { DEFAULT_RECOMMENDED_SETTINGS, needsManagedKey } from "@/config";
 import type { BackendState } from "@/utils/backend";
 
 import { OptionsPanelHeader } from "./OptionsPanelHeader";
@@ -16,11 +16,21 @@ import { EnhanceSection } from "./EnhanceSection";
 import { VisionSection } from "./VisionSection";
 import { PerformanceSection } from "./PerformanceSection";
 
-export interface OptionsPanelProps {
-  backend?: BackendState | null;
+export interface InspectorIntent {
+  nonce: number;
+  sections?: Array<"translation" | "typography" | "enhance" | "vision" | "performance">;
+  openKeyManager?: boolean;
 }
 
-export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) => {
+export interface OptionsPanelProps {
+  backend?: BackendState | null;
+  inspectorIntent?: InspectorIntent | null;
+}
+
+export const OptionsPanel: React.FC<OptionsPanelProps> = ({
+  backend = null,
+  inspectorIntent = null,
+}) => {
   const {
     pipelineMode,
     setPipelineMode,
@@ -68,6 +78,22 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
       performance: false,
     });
   }, [pipelineMode]);
+
+  useEffect(() => {
+    if (!inspectorIntent) return;
+    if (inspectorIntent.sections && inspectorIntent.sections.length > 0) {
+      setOpenSection((prev) => {
+        const next = { ...prev };
+        for (const section of inspectorIntent.sections!) {
+          next[section] = true;
+        }
+        return next;
+      });
+    }
+    if (inspectorIntent.openKeyManager && needsManagedKey(translator)) {
+      setIsKeyManagerOpen(true);
+    }
+  }, [inspectorIntent, translator]);
 
   const toggleSection = (key: string) => {
     setOpenSection((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -118,6 +144,11 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
       onToggle={() => toggleSection("enhance")}
       backend={backend}
       downloadingModel={modelManager.downloadingModel}
+      modelDownloadProgress={modelManager.modelDownloadProgress}
+      modelDownloadError={modelManager.modelDownloadError}
+      clearModelDownloadError={modelManager.clearModelDownloadError}
+      localModelStatusError={modelManager.localModelStatusError}
+      refreshLocalModelStatus={modelManager.refreshLocalModelStatus}
       isCheckingLocalModels={modelManager.isCheckingLocalModels}
       downloadModel={modelManager.downloadModel}
       getLocalModelStatus={modelManager.getLocalModelStatus}
@@ -132,8 +163,11 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
       localModelStatuses={modelManager.localModelStatuses}
       downloadingModel={modelManager.downloadingModel}
       modelDownloadProgress={modelManager.modelDownloadProgress}
+      modelDownloadError={modelManager.modelDownloadError}
+      clearModelDownloadError={modelManager.clearModelDownloadError}
       isCheckingLocalModels={modelManager.isCheckingLocalModels}
       localModelStatusError={modelManager.localModelStatusError}
+      refreshLocalModelStatus={modelManager.refreshLocalModelStatus}
       downloadModel={modelManager.downloadModel}
       getLocalModelStatus={modelManager.getLocalModelStatus}
     />
@@ -193,7 +227,7 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({ backend = null }) =>
         <PerformanceSection isOpen={openSection.performance} onToggle={() => toggleSection("performance")} />
       </div>
 
-      {isKeyManagerOpen && (translator === "gemini" || translator === "deepseek" || translator === "custom_openai") && (
+      {isKeyManagerOpen && needsManagedKey(translator) && (
         <KeyManagerModal
           provider={translator}
           backend={backend && backend.status === "ready" ? backend : null}

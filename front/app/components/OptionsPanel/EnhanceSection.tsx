@@ -2,12 +2,29 @@ import React from "react";
 import { Icon } from "@iconify/react";
 import { useSettings } from "@/context/SettingsContext";
 import type { BackendState, LocalModelComponent, LocalModelStatus } from "@/utils/backend";
+import { fetchStatusText } from "@/utils/fetchStatusText";
+
+const ENHANCE_BADGE_THEMES = {
+  purple: {
+    downloading: "shrink-0 text-[11px] text-purple-600",
+    button: "shrink-0 rounded-md border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-semibold text-purple-700 hover:bg-purple-100 disabled:opacity-50",
+  },
+  pink: {
+    downloading: "shrink-0 text-[11px] text-pink-600",
+    button: "shrink-0 rounded-md border border-pink-200 bg-pink-50 px-2 py-1 text-[11px] font-semibold text-pink-700 hover:bg-pink-100 disabled:opacity-50",
+  },
+} as const;
 
 interface EnhanceSectionProps {
   isOpen: boolean;
   onToggle: () => void;
   backend?: BackendState | null;
   downloadingModel?: string | null;
+  modelDownloadProgress?: string;
+  modelDownloadError?: string | null;
+  clearModelDownloadError?: () => void;
+  localModelStatusError?: string | null;
+  refreshLocalModelStatus?: () => Promise<void>;
   isCheckingLocalModels?: boolean;
   downloadModel?: (component: LocalModelComponent, key: string) => Promise<void>;
   getLocalModelStatus?: (component: LocalModelComponent, key: string) => LocalModelStatus | undefined;
@@ -18,6 +35,11 @@ export const EnhanceSection: React.FC<EnhanceSectionProps> = ({
   onToggle,
   backend,
   downloadingModel,
+  modelDownloadProgress,
+  modelDownloadError,
+  clearModelDownloadError,
+  localModelStatusError,
+  refreshLocalModelStatus,
   isCheckingLocalModels,
   downloadModel,
   getLocalModelStatus,
@@ -52,14 +74,15 @@ export const EnhanceSection: React.FC<EnhanceSectionProps> = ({
   const renderBadge = (component: LocalModelComponent, keyName: string, theme: "purple" | "pink") => {
     const status = getLocalModelStatus?.(component, keyName);
     const downloadKey = `${component}:${keyName}`;
-    if (downloadingModel === downloadKey) return <span className={`shrink-0 text-[11px] text-${theme}-600`}>下载中</span>;
+    const themeClasses = ENHANCE_BADGE_THEMES[theme];
+    if (downloadingModel === downloadKey) return <span className={themeClasses.downloading}>下载中</span>;
     if (status?.downloaded) return <span className="shrink-0 text-[11px] font-medium text-emerald-700">已就绪</span>;
     return (
       <button
         type="button"
         onClick={() => void downloadModel?.(component, keyName)}
         disabled={!backend || isCheckingLocalModels}
-        className={`shrink-0 rounded-md border border-${theme}-200 bg-${theme}-50 px-2 py-1 text-[11px] font-semibold text-${theme}-700 hover:bg-${theme}-100 disabled:opacity-50`}
+        className={themeClasses.button}
       >
         下载
       </button>
@@ -83,6 +106,48 @@ export const EnhanceSection: React.FC<EnhanceSectionProps> = ({
 
       {isOpen && (
         <div className="p-3.5 space-y-4">
+          {downloadingModel && modelDownloadProgress && (
+            <div className="rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-[11px] text-purple-800">
+              <div className="font-semibold">正在下载增强模型</div>
+              <div className="mt-0.5 break-all">{fetchStatusText("model_download", modelDownloadProgress, null, null)}</div>
+            </div>
+          )}
+
+          {modelDownloadError && (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-rose-900">增强模型下载失败</div>
+                <div className="mt-0.5 break-words">{modelDownloadError}</div>
+              </div>
+              {clearModelDownloadError && (
+                <button
+                  type="button"
+                  onClick={clearModelDownloadError}
+                  aria-label="关闭模型下载报错"
+                  className="shrink-0 rounded p-0.5 text-rose-600 hover:bg-rose-100"
+                >
+                  <Icon icon="carbon:close" className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {localModelStatusError && (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+              <span className="break-words">模型状态检测失败：{localModelStatusError}</span>
+              {refreshLocalModelStatus && (
+                <button
+                  type="button"
+                  disabled={isCheckingLocalModels}
+                  onClick={() => void refreshLocalModelStatus()}
+                  className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  重试
+                </button>
+              )}
+            </div>
+          )}
+
           {isModified && (
             <div className="flex items-center justify-between pb-1 border-b border-slate-100">
               <span className="text-[11px] text-slate-500">增强参数已修改</span>

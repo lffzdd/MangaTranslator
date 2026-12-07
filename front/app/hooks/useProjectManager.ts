@@ -733,7 +733,9 @@ export function useProjectManager(
 
   const handleExportProject = useCallback(
 
-    async (projectToExport: ComicProject, volumeId?: string) => {
+    async (projectToExport: ComicProject, volumeId?: string, formatOverride?: OutputFormat) => {
+
+      const targetFormat = formatOverride ?? projectToExport.outputFormat;
 
       const exportTitle = volumeId
 
@@ -757,7 +759,7 @@ export function useProjectManager(
 
           volumeId,
 
-          projectToExport.outputFormat,
+          targetFormat,
 
           exportTitle
 
@@ -877,7 +879,7 @@ export function useProjectManager(
 
 
 
-      await exportPages(projectToExport.outputFormat, validItems, exportTitle);
+      await exportPages(targetFormat, validItems, exportTitle);
 
       setImportNotice("导出完成！");
 

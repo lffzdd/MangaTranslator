@@ -96,15 +96,33 @@ export const LlmConfigGroup: React.FC<LlmConfigGroupProps> = ({
           className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-800 font-medium text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
         >
           {availableModels.length > 0 ? (
-            availableModels.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))
+            <>
+              {!llmModel && (
+                <option value="" disabled>
+                  请选择可用模型...
+                </option>
+              )}
+              {llmModel && !availableModels.includes(llmModel) && (
+                <option value={llmModel}>{llmModel}（当前配置）</option>
+              )}
+              {availableModels.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </>
+          ) : llmModel ? (
+            <option value={llmModel}>{llmModel}（已保存）</option>
           ) : (
             <option value="">暂无可选用模型</option>
           )}
         </select>
+
+        {availableModels.length === 0 && !llmModel && isMounted && !isRefreshingModels && !modelNotice && (
+          <p className="mt-1 text-[11px] text-amber-700">
+            请点击右上角「云端刷新」获取该服务商的可用模型列表。
+          </p>
+        )}
 
         {modelNotice && (
           <p
