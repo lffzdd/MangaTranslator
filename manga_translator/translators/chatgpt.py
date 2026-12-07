@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.panel import Panel
 from .. import manga_translator
 from .config_gpt import ConfigGPT
-from .common import CommonTranslator, MissingAPIKeyException, VALID_LANGUAGES
+from .common import CommonTranslator, MissingAPIKeyException, InvalidServerResponse, VALID_LANGUAGES
 from .keys import OPENAI_API_KEY, OPENAI_HTTP_PROXY, OPENAI_API_BASE, OPENAI_MODEL, OPENAI_GLOSSARY_PATH
 
 try:
@@ -41,18 +41,9 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
         if not OPENAI_API_KEY and check_openai_key:
             raise MissingAPIKeyException('OPENAI_API_KEY environment variable required')
 
-        # 根据代理与基础URL等参数实例化 openai.AsyncOpenAI 客户端
-        client_args = {
-            "api_key": OPENAI_API_KEY,
-            "base_url": OPENAI_API_BASE
-        }
-        if OPENAI_HTTP_PROXY:
-            from httpx import AsyncClient
-            client_args["http_client"] = AsyncClient(proxies={
-                "all://*openai.com": f"http://{OPENAI_HTTP_PROXY}"
-            })
-
-        self.client = openai.AsyncOpenAI(**client_args)
+        self._api_key = OPENAI_API_KEY
+        self._model = OPENAI_MODEL
+        self._build_client(self._api_key)
         self.token_count = 0
         self.token_count_last = 0
         self._last_request_ts = 0
@@ -84,9 +75,28 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
     def set_prev_context(self, text: str = ""):
         self.prev_context = text or ""     
 
+    def _build_client(self, api_key: str):
+        client_args = {
+            "api_key": api_key,
+            "base_url": OPENAI_API_BASE,
+        }
+        if OPENAI_HTTP_PROXY:
+            from httpx import AsyncClient
+            client_args["http_client"] = AsyncClient(proxies={
+                "all://*openai.com": f"http://{OPENAI_HTTP_PROXY}"
+            })
+        self.client = openai.AsyncOpenAI(**client_args)
+
     def parse_args(self, args: CommonTranslator):
         """如果你有外部参数要解析，可在此对 self.config 做更新"""
         self.config = args.chatgpt_config
+        api_key = getattr(args, 'api_key', None)
+        if api_key and api_key != getattr(self, '_api_key', None):
+            self._api_key = api_key
+            self._build_client(api_key)
+        model = getattr(args, 'model', None)
+        if model:
+            self._model = model
 
     async def _ratelimit_sleep(self):
         """
@@ -162,6 +172,10 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
             success, partial_results = await self._translate_batch(
                 from_lang, to_lang, batch_queries, indices, prompt, split_level=0
             )
+            if not success:
+                raise InvalidServerResponse(
+                    f"OpenAI translation failed for batch of size {len(batch_queries)} after retries and splits"
+                )
             # 将结果写入 translations
             for i, r in zip(indices, partial_results):
                 translations[i] = r
@@ -478,6 +492,8 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
                 )  
                 return True, partial_results  
 
+            except (openai.AuthenticationError, openai.PermissionDeniedError, openai.BadRequestError, openai.NotFoundError):
+                raise
             except Exception as e:  
                 self.logger.warning(  
                     f"Batch translate attempt {attempt+1}/{max_attempts} failed with error: {str(e)}"  
@@ -676,7 +692,7 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
 
         # 发起请求 / Initiate the request
         response = await self.client.chat.completions.create(
-            model=model_override or OPENAI_MODEL,
+            model=model_override or getattr(self, '_model', None) or OPENAI_MODEL,
             messages=messages,
             max_completion_tokens=self._MAX_TOKENS // 2,
             temperature=self.temperature,
@@ -685,9 +701,11 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
         )
 
         if not response.choices:
-            raise ValueError("Empty response from OpenAI API")
+            raise InvalidServerResponse("Empty response from OpenAI API")
 
         raw_text = response.choices[0].message.content
+        if raw_text is None:
+            raise InvalidServerResponse("Empty content from OpenAI API")
 
         # 去除 <think>...</think> 标签及内容。由于某些中转api的模型的思考过程是被强制输出的，并不包含在reasoning_content中，需要额外过滤
         # Remove <think>...</think> tags and their contents. Since the reasoning process of some relay API models is forcibly output and not included in the reasoning_content, additional filtering is required.

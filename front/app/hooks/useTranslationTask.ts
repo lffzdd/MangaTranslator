@@ -21,8 +21,10 @@ import {
   commandJob,
   createTranslationJob,
   fetchPageThumbnail,
+  listProjectJobs,
   streamJobEvents,
   type JobEvent,
+  type TranslationJob,
 } from "@/api/client";
 import { getBlobUrl } from "@/utils/blobUrlCache";
 
@@ -78,11 +80,14 @@ export function useTranslationTask({
   const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
   const [batchTiming, setBatchTiming] = useState<BatchTimingInfo | null>(null);
 
+  const backendRef = useRef(backend);
+  backendRef.current = backend;
   const pageLoadRequestRef = useRef<number>(0);
   const cancelRequestedRef = useRef(false);
   const pauseRequestedRef = useRef(false);
   const pausePromiseRef = useRef<Promise<void> | null>(null);
   const requestControllersRef = useRef(new Map<string, AbortController>());
+  const detachedStreamsRef = useRef(new WeakSet<AbortController>());
   const jobIdsRef = useRef(new Map<string, string>());
   const resultsRef = useRef(new Map<string, Blob>());
 
@@ -226,10 +231,159 @@ export function useTranslationTask({
     return cnt;
   }, [fileStatuses]);
 
-  // Load pages and detect interrupted/paused project states
+  const detachActiveStreams = useCallback(() => {
+    const controllers = new Set(requestControllersRef.current.values());
+    controllers.forEach((controller) => {
+      detachedStreamsRef.current.add(controller);
+      controller.abort();
+    });
+    requestControllersRef.current.clear();
+    jobIdsRef.current.clear();
+  }, []);
+
+  const streamExistingJob = useCallback(
+    async (
+      readyBackend: Extract<BackendState, { status: "ready" }>,
+      job: TranslationJob,
+      trackedFiles: QueuedFile[],
+      loadGeneration: number,
+    ) => {
+      const controller = new AbortController();
+      const byId = new Map(trackedFiles.map((item) => [item.id, item]));
+      for (const { id } of trackedFiles) {
+        requestControllersRef.current.set(id, controller);
+        jobIdsRef.current.set(id, job.id);
+      }
+      cancelRequestedRef.current = false;
+      pauseRequestedRef.current = job.state === "paused" || job.state === "pausing";
+      setTaskState(pauseRequestedRef.current ? "paused" : "running");
+
+      let terminal: string | null = null;
+      const resultHydrations = new Set<Promise<void>>();
+      const trackResultHydration = (task: Promise<void>) => {
+        resultHydrations.add(task);
+        void task.finally(() => resultHydrations.delete(task));
+      };
+
+      const handleEvent = (event: JobEvent) => {
+        if (detachedStreamsRef.current.has(controller) || loadGeneration !== pageLoadRequestRef.current) {
+          return;
+        }
+        const queuedFile = event.pageId ? byId.get(event.pageId) : undefined;
+        if (event.pageId && !queuedFile) return;
+        if (event.phase === "paused" && event.pageId === null) {
+          pauseRequestedRef.current = true;
+          setTaskState("paused");
+          return;
+        }
+        if (event.phase === "running" && event.pageId === null) {
+          pauseRequestedRef.current = false;
+          setTaskState("running");
+          return;
+        }
+        if (event.phase === "failed" && event.pageId) {
+          const message = friendlyTranslationError(event.error || "翻译失败");
+          queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
+          scheduleProjectStatsSync();
+          return;
+        }
+        if (event.phase === "completed" && event.pageId && queuedFile) {
+          if (completedPageIdsRef.current.has(event.pageId)) return;
+          completedPageIdsRef.current.add(event.pageId);
+          const receivedAt = Date.now();
+          batchFinishedCountRef.current += 1;
+          completionTimesRef.current.push(receivedAt);
+          refreshBatchTiming(receivedAt);
+          queueStatusUpdate(event.pageId, {
+            status: "finished",
+            result: null,
+            error: null,
+            durationMs: event.durationMs ?? null,
+            phaseBreakdown: event.phaseBreakdown ?? null,
+          }, true);
+          trackResultHydration((async () => {
+            try {
+              const resultThumb = await fetchPageThumbnail(readyBackend, event.pageId!, "result");
+              const resultThumbUrl = getBlobUrl(resultThumb);
+              if (detachedStreamsRef.current.has(controller) || loadGeneration !== pageLoadRequestRef.current) return;
+              setFiles((prev) =>
+                prev.map((file) =>
+                  file.id === event.pageId
+                    ? { ...file, resultThumbnail: resultThumb, resultThumbnailUrl: resultThumbUrl }
+                    : file
+                )
+              );
+              scheduleProjectStatsSync();
+            } catch (error) {
+              console.warn("Unable to hydrate result thumbnail for completed page:", error);
+              scheduleProjectStatsSync();
+            }
+          })());
+          return;
+        }
+        if (event.pageId === null && ["completed", "failed", "canceled", "interrupted"].includes(event.phase)) {
+          terminal = event.phase;
+          pauseRequestedRef.current = false;
+          return;
+        }
+        const phaseMap: Record<string, Exclude<StatusKey, null>> = {
+          preprocessing: "running_pre_translation_hooks",
+          detection: "detection",
+          ocr: "ocr",
+          text_merge: "textline_merge",
+          translation: "translating",
+          mask: "mask-generation",
+          inpainting: "inpainting",
+          rendering: "rendering",
+          running: "running_pre_translation_hooks",
+          paused: "pending",
+        };
+        const status = phaseMap[event.phase];
+        if (status && event.pageId) {
+          queueStatusUpdate(event.pageId, { status, progress: event.progress === null ? null : String(event.progress) });
+        }
+      };
+
+      try {
+        await streamJobEvents(readyBackend, job.id, handleEvent, controller.signal);
+        await Promise.allSettled(resultHydrations);
+      } catch (error) {
+        if (!controller.signal.aborted && !detachedStreamsRef.current.has(controller)) {
+          console.error("Re-attached job stream failed:", error);
+        }
+      } finally {
+        for (const { id } of trackedFiles) {
+          if (requestControllersRef.current.get(id) === controller) {
+            requestControllersRef.current.delete(id);
+          }
+          if (jobIdsRef.current.get(id) === job.id) {
+            jobIdsRef.current.delete(id);
+          }
+        }
+        if (!detachedStreamsRef.current.has(controller) && loadGeneration === pageLoadRequestRef.current) {
+          if (cancelRequestedRef.current || terminal === "canceled") {
+            setTaskState("idle");
+          } else if (terminal === "interrupted") {
+            setTaskState("interrupted");
+          } else {
+            setTaskState("finished");
+          }
+          cancelRequestedRef.current = false;
+          pauseRequestedRef.current = false;
+          scheduleProjectStatsSync();
+        }
+      }
+    },
+    [queueStatusUpdate, refreshBatchTiming, scheduleProjectStatsSync]
+  );
+
+  // Load pages and detect interrupted/paused/active project states
   const loadPages = useCallback(
     async (projectId: string, volumeId: string | null = null) => {
       const requestId = ++pageLoadRequestRef.current;
+      // Quietly detach any previous SSE stream so stale events from another
+      // volume/project cannot bleed into the newly opened workspace.
+      detachActiveStreams();
       setIsLoadingPages(true);
       setActiveProjectId(projectId);
       resultsRef.current.clear();
@@ -268,6 +422,7 @@ export function useTranslationTask({
         const loadedStatuses = new Map<string, FileStatus>();
         let hasUnfinished = false;
         let hasInterrupted = false;
+        completedPageIdsRef.current.clear();
 
         for (const p of dbPages) {
           loadedStatuses.set(p.id, {
@@ -282,7 +437,9 @@ export function useTranslationTask({
           if (p.resultBlob) {
             resultsRef.current.set(p.id, p.resultBlob);
           }
-          if (p.status !== "finished") {
+          if (p.status === "finished") {
+            completedPageIdsRef.current.add(p.id);
+          } else {
             hasUnfinished = true;
           }
           if (p.status === "interrupted") hasInterrupted = true;
@@ -290,6 +447,35 @@ export function useTranslationTask({
 
         setFiles(loadedFiles);
         setFileStatuses(loadedStatuses);
+
+        // If the backend still has an active job for these pages (e.g. after
+        // navigating away or reloading the webview), re-attach instead of
+        // falsely declaring it interrupted and spawning a duplicate job.
+        const currentBackend = backendRef.current;
+        if (currentBackend.status === "ready" && loadedFiles.length > 0) {
+          try {
+            const activeJobs = await listProjectJobs(currentBackend, projectId, true);
+            if (requestId !== pageLoadRequestRef.current) return;
+            const loadedIdSet = new Set(loadedFiles.map((f) => f.id));
+            const matchingJob = activeJobs.find((job) =>
+              job.pages.some((p) => loadedIdSet.has(p.pageId))
+            );
+            if (matchingJob) {
+              const jobPageIds = new Set(matchingJob.pages.map((p) => p.pageId));
+              const trackedFiles = loadedFiles.filter((f) => jobPageIds.has(f.id));
+              batchStartTimeRef.current = Date.now();
+              batchTotalCountRef.current = trackedFiles.length;
+              batchFinishedCountRef.current = trackedFiles.filter((f) =>
+                completedPageIdsRef.current.has(f.id)
+              ).length;
+              completionTimesRef.current = [];
+              void streamExistingJob(currentBackend, matchingJob, trackedFiles, requestId);
+              return;
+            }
+          } catch (error) {
+            console.warn("Unable to inspect active project jobs:", error);
+          }
+        }
 
         // Detect interrupted crash / reload
         if (project) {
@@ -310,7 +496,7 @@ export function useTranslationTask({
         }
       }
     },
-    []
+    [detachActiveStreams, streamExistingJob]
   );
 
   const processFilesJob = async (queuedFiles: QueuedFile[], config: string) => {
@@ -346,6 +532,7 @@ export function useTranslationTask({
         void task.finally(() => resultHydrations.delete(task));
       };
       const handleEvent = (event: JobEvent) => {
+        if (detachedStreamsRef.current.has(controller)) return;
         const queuedFile = event.pageId ? byId.get(event.pageId) : undefined;
         if (event.pageId && !queuedFile) return;
         if (event.phase === "failed" && event.pageId) {
@@ -383,6 +570,7 @@ export function useTranslationTask({
             try {
               const resultThumb = await fetchPageThumbnail(backend, event.pageId!, "result");
               const resultThumbUrl = getBlobUrl(resultThumb);
+              if (detachedStreamsRef.current.has(controller)) return;
               setFiles((prev) =>
                 prev.map((file) =>
                   file.id === event.pageId
@@ -400,13 +588,10 @@ export function useTranslationTask({
               }
               scheduleProjectStatsSync();
             } catch (error) {
-              const message = error instanceof Error ? `结果保存失败：${error.message}` : "结果保存失败";
-              console.error("Unable to hydrate completed page result:", error);
-              queueStatusUpdate(event.pageId!, { status: "error", error: message }, true);
-              if (!isEngineRepositoryConfigured()) {
-                await updateProjectPageDB(event.pageId!, { status: "error", error: message })
-                  .catch((persistError) => console.error("Unable to persist result download failure:", persistError));
-              }
+              // The engine already saved and verified the translated result on
+              // disk; a transient thumbnail fetch failure must not flip the
+              // page back to "error" and trigger duplicate paid translation.
+              console.warn("Unable to hydrate completed page thumbnail:", error);
               scheduleProjectStatsSync();
             }
           })());
@@ -445,7 +630,7 @@ export function useTranslationTask({
       }
     } catch (err) {
       console.error("Error processing translation job:", err);
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !detachedStreamsRef.current.has(controller)) {
         for (const { id } of queuedFiles) {
           if (completedPageIdsRef.current.has(id) || resultsRef.current.has(id)) continue;
           queueStatusUpdate(id, {
@@ -458,13 +643,16 @@ export function useTranslationTask({
       }
     } finally {
       for (const { id } of queuedFiles) {
-        requestControllersRef.current.delete(id);
+        if (requestControllersRef.current.get(id) === controller) {
+          requestControllersRef.current.delete(id);
+        }
         jobIdsRef.current.delete(id);
       }
     }
   };
 
   const processTranslation = async (selectedFiles: QueuedFile[]) => {
+    const runGeneration = pageLoadRequestRef.current;
     const config = buildTranslationConfig();
     cancelRequestedRef.current = false;
     pauseRequestedRef.current = false;
@@ -483,8 +671,9 @@ export function useTranslationTask({
       totalCount: selectedFiles.length,
     });
 
-    // Persist project active translating state in IndexedDB
-    if (activeProjectId) {
+    // Persist project active translating state only in IndexedDB fallback mode;
+    // the desktop engine owns project.status transitions in SQLite.
+    if (activeProjectId && !isEngineRepositoryConfigured()) {
       const proj = await loadProjectByIdDB(activeProjectId);
       if (proj) {
         const updated: ComicProject = { ...proj, status: "translating", updatedAt: Date.now() };
@@ -501,37 +690,35 @@ export function useTranslationTask({
     } catch (err) {
       console.error("Batch translation completed with errors:", err);
     } finally {
+      if (runGeneration !== pageLoadRequestRef.current) {
+        // The user navigated to another volume/project while this stream was detached.
+        return;
+      }
       if (batchStartTimeRef.current) {
         refreshBatchTiming(Date.now(), true);
       }
 
-      // Determine final task state
-      if (pauseRequestedRef.current) {
-        setTaskState("paused");
-        if (activeProjectId) {
-          const proj = await loadProjectByIdDB(activeProjectId);
-          if (proj) {
-            const updated: ComicProject = { ...proj, status: "paused", updatedAt: Date.now() };
-            void saveProjectDB(updated);
-            if (onProjectUpdated) onProjectUpdated(updated);
-          }
-        }
-      } else if (cancelRequestedRef.current) {
+      // Determine final task state (cancel always wins over a prior pause).
+      if (cancelRequestedRef.current) {
         setTaskState("idle");
-        if (activeProjectId) {
-          const proj = await loadProjectByIdDB(activeProjectId);
-          if (proj) {
-            const updated: ComicProject = { ...proj, status: "idle", updatedAt: Date.now() };
-            void saveProjectDB(updated);
-            if (onProjectUpdated) onProjectUpdated(updated);
-          }
-        }
+      } else if (pauseRequestedRef.current) {
+        setTaskState("paused");
       } else {
         setTaskState("finished");
-        if (activeProjectId) {
-          const proj = await loadProjectByIdDB(activeProjectId);
-          if (proj) {
-            const updated: ComicProject = { ...proj, status: "completed", updatedAt: Date.now() };
+      }
+
+      if (activeProjectId) {
+        const proj = await loadProjectByIdDB(activeProjectId);
+        if (proj) {
+          if (isEngineRepositoryConfigured()) {
+            if (onProjectUpdated) onProjectUpdated(proj);
+          } else {
+            const nextStatus = cancelRequestedRef.current
+              ? "idle"
+              : pauseRequestedRef.current
+              ? "paused"
+              : "completed";
+            const updated: ComicProject = { ...proj, status: nextStatus, updatedAt: Date.now() };
             void saveProjectDB(updated);
             if (onProjectUpdated) onProjectUpdated(updated);
           }
@@ -633,11 +820,18 @@ export function useTranslationTask({
 
     if (taskState === "paused" && jobIdsRef.current.size > 0 && backend.status === "ready") {
       pauseRequestedRef.current = false;
-      await Promise.all(
-        Array.from(new Set(jobIdsRef.current.values()), (jobId) => commandJob(backend, jobId, "resume")),
-      );
-      setTaskState("running");
-      return;
+      try {
+        await Promise.all(
+          Array.from(new Set(jobIdsRef.current.values()), (jobId) => commandJob(backend, jobId, "resume")),
+        );
+        setTaskState("running");
+        return;
+      } catch (error) {
+        // Stale or already-finished paused job (e.g. after engine restart):
+        // clear tracked job IDs and fall through to uncompleted-page recovery.
+        console.warn("Unable to resume paused job directly; falling back to uncompleted pages:", error);
+        jobIdsRef.current.clear();
+      }
     }
 
     if (backend.status === "ready") {
@@ -663,6 +857,7 @@ export function useTranslationTask({
 
   const cancel = () => {
     setTaskState("canceling");
+    pauseRequestedRef.current = false;
     cancelRequestedRef.current = true;
     if (backend.status !== "ready") {
       requestControllersRef.current.forEach((controller) => controller.abort());
@@ -717,6 +912,7 @@ export function useTranslationTask({
 
   const testSinglePage = async (queuedFile: QueuedFile) => {
     if (isProcessing) return;
+    if (!canStartTranslation) return;
     if (backend.status !== "ready") {
       setBackend(await connectBackend());
       return;

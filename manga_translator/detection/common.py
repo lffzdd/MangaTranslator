@@ -89,12 +89,14 @@ class CommonDetector(InfererModule):
         # Filter out regions within the border and clamp the points of the remaining regions
         new_textlines = []
         for txtln in textlines:
-            if txtln.xyxy[0] >= old_w and txtln.xyxy[1] >= old_h:
+            if txtln.xyxy[0] >= old_w or txtln.xyxy[1] >= old_h:
                 continue
-            points = txtln.pts
+            points = txtln.pts.copy()
             points[:,0] = np.clip(points[:,0], 0, old_w)
             points[:,1] = np.clip(points[:,1], 0, old_h)
             new_txtln = Quadrilateral(points, txtln.text, txtln.prob)
+            if new_txtln.area <= 1:
+                continue
             new_textlines.append(new_txtln)
         return new_textlines, raw_mask, mask
 

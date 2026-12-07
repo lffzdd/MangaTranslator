@@ -37,6 +37,15 @@ function queuedFromFiles(
     .map((item, index) => ({ ...item, pageIndex: index }));
 }
 
+function resolveEntryPath(entries: Record<string, Uint8Array>, path: string): string | null {
+  if (entries[path]) return path;
+  try {
+    const decoded = decodeURIComponent(path);
+    if (entries[decoded]) return decoded;
+  } catch {}
+  return null;
+}
+
 function joinPath(base: string, href: string): string {
   const raw = href.split("#")[0].split("?")[0];
   const parts = [...base.split("/"), ...raw.split("/")];
@@ -52,7 +61,8 @@ function epubImagePaths(entries: Record<string, Uint8Array>): string[] {
   const decode = (value: Uint8Array) => new TextDecoder().decode(value);
   const container = entries["META-INF/container.xml"];
   if (!container) throw new Error("EPUB 缺少 META-INF/container.xml");
-  const rootfile = /full-path\s*=\s*["']([^"']+)["']/.exec(decode(container))?.[1];
+  const rawRootfile = /full-path\s*=\s*["']([^"']+)["']/.exec(decode(container))?.[1];
+  const rootfile = rawRootfile ? resolveEntryPath(entries, rawRootfile) : null;
   if (!rootfile || !entries[rootfile]) throw new Error("EPUB 缺少内容清单（OPF）");
   const opf = decode(entries[rootfile]);
   const opfDir = rootfile.includes("/") ? rootfile.slice(0, rootfile.lastIndexOf("/")) : "";
@@ -62,17 +72,24 @@ function epubImagePaths(entries: Record<string, Uint8Array>): string[] {
     const id = /\bid\s*=\s*["']([^"']+)["']/.exec(attrs)?.[1];
     const href = /\bhref\s*=\s*["']([^"']+)["']/.exec(attrs)?.[1];
     const media = /\bmedia-type\s*=\s*["']([^"']+)["']/.exec(attrs)?.[1] || "";
-    if (id && href) manifest.set(id, { path: joinPath(opfDir, href), media });
+    if (id && href) {
+      const joined = joinPath(opfDir, href);
+      const resolved = resolveEntryPath(entries, joined) || joined;
+      manifest.set(id, { path: resolved, media });
+    }
   }
   const ordered: string[] = [];
+  // Match both HTML `<img src="...">` and SVG fixed-layout `<image xlink:href="...">` / `<image href="...">`
+  const imageTagPattern = /<(?:img\b[^>]*\bsrc|image\b[^>]*\b(?:xlink:)?href)\s*=\s*["']([^"']+)["'][^>]*>/gi;
   for (const match of opf.matchAll(/<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
     const item = manifest.get(match[1]);
     if (!item || !entries[item.path]) continue;
     const doc = decode(entries[item.path]);
     const docDir = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
-    for (const image of doc.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
-      const path = joinPath(docDir, image[1]);
-      if (entries[path] && isImagePath(path) && !ordered.includes(path)) ordered.push(path);
+    for (const image of doc.matchAll(imageTagPattern)) {
+      const joined = joinPath(docDir, image[1]);
+      const resolved = resolveEntryPath(entries, joined);
+      if (resolved && isImagePath(resolved) && !ordered.includes(resolved)) ordered.push(resolved);
     }
   }
   if (ordered.length) return ordered;

@@ -572,8 +572,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           {stats.error > 0 && !isProcessing && (
             <button
               type="button"
+              disabled={!canStartTranslation}
+              title={startBlockedReason || undefined}
               onClick={handleRetryFailed}
-              className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold rounded-lg border border-amber-200 transition"
+              className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed text-amber-800 font-semibold rounded-lg border border-amber-200 transition"
             >
               <Icon icon="carbon:renew" className="w-3.5 h-3.5" />
               <span>仅重试异常项 ({stats.error})</span>
@@ -632,8 +634,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </div>
               <button
                 type="button"
+                disabled={!canStartTranslation}
+                title={startBlockedReason || undefined}
                 onClick={handleResume || (() => handleSubmit())}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-lg shadow-xs transition"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold rounded-lg shadow-xs transition"
               >
                 <Icon icon="carbon:play-filled-alt" className="w-3.5 h-3.5" />
                 <span>继续翻译剩余页 ({files.length - stats.finished} 页)</span>
@@ -847,8 +851,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
               <button
                 type="button"
+                disabled={!canStartTranslation}
+                title={startBlockedReason || undefined}
                 onClick={handleRecoverInterrupted || handleResume || (() => handleSubmit())}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 active:scale-95 text-white text-xs font-bold shadow-xs transition shrink-0"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-xs transition shrink-0"
               >
                 <Icon icon="carbon:play-filled-alt" className="w-4 h-4" />
                 <span>一键恢复未完成翻译 ({files.length - stats.finished} 页)</span>
@@ -913,9 +919,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
                 <button
                   type="button"
-                  disabled={isProcessing}
+                  disabled={isProcessing || !canStartTranslation}
+                  title={startBlockedReason || undefined}
                   onClick={handleRetryFailed}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-500"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-500"
                 >
                   <Icon icon="carbon:renew" className="w-3.5 h-3.5" />
                   <span>一键重试失败项 ({stats.error})</span>

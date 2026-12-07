@@ -96,6 +96,33 @@ class StorageTests(unittest.TestCase):
         self.storage.close()
         self.storage = Storage(Path(self.temporary.name))
 
+    def test_recover_interrupted_jobs_includes_paused_and_queued_and_preserves_completed_projects(self) -> None:
+        seed(self.storage)
+        self.storage.create_job("j-paused", "p1", ["pg1"], {}, None)
+        self.storage.update_job_state("j-paused", "paused")
+        self.storage.create_job("j-queued", "p1", ["pg1"], {}, None)
+
+        self.assertEqual(self.storage.recover_interrupted_jobs(), 2)
+        self.assertEqual(self.storage.get_job("j-paused")["state"], "interrupted")
+        self.assertEqual(self.storage.get_job("j-queued")["state"], "interrupted")
+        self.assertEqual(self.storage.get_project("p1")["status"], "error")
+
+        # Once the user finishes the project later, a subsequent restart must
+        # not clobber it back to 'error' because of old interrupted job rows.
+        self.storage.update_project_status("p1", "completed")
+        self.assertEqual(self.storage.recover_interrupted_jobs(), 0)
+        self.assertEqual(self.storage.get_project("p1")["status"], "completed")
+
+    def test_save_page_sanitizes_extension_and_rejects_partial_project_volume(self) -> None:
+        seed(self.storage)
+        page = self.storage.save_page(
+            {"id": "weird-ext", "projectId": "p1", "volumeId": "v1", "name": "Vol.1: raw? "},
+            b"img-bytes",
+        )
+        self.assertTrue(page["originalPath"].endswith(".bin"))
+        with self.assertRaises(ValueError):
+            self.storage.save_page({"id": "half-linked", "projectId": "p1", "name": "1.png"}, b"x")
+
 
 if __name__ == "__main__":
     unittest.main()

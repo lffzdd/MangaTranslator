@@ -513,9 +513,12 @@ class MangaTranslator:
         if torch.cuda.is_available():
             from .utils.inference import run_in_gpu_thread
             await run_in_gpu_thread(torch.cuda.empty_cache)
-        elif torch.xpu.is_available():
+        elif hasattr(torch, 'xpu') and torch.xpu.is_available():
             from .utils.inference import run_in_gpu_thread
             await run_in_gpu_thread(torch.xpu.empty_cache)
+        elif hasattr(torch, 'mps') and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            from .utils.inference import run_in_gpu_thread
+            await run_in_gpu_thread(torch.mps.empty_cache)
 
     async def _run_ocr(self, config: Config, ctx: Context):
         current_time = time.time()
@@ -1050,6 +1053,13 @@ class MangaTranslator:
                     # 支持批量翻译 - 传递所有批次上下文
                     batch_contexts = [ctx for ctx, config in batch]
                     translated_texts = await self._batch_translate_texts(all_texts, sample_config, batch[0][0], batch_contexts)
+                    if sample_config.translator.translator != Translator.none:
+                        if len(translated_texts) != len(all_texts):
+                            raise RuntimeError(
+                                f"Translator returned {len(translated_texts)} items for {len(all_texts)} texts"
+                            )
+                        if any(str(t or "").strip() for t in all_texts) and not any(str(t or "").strip() for t in translated_texts):
+                            raise RuntimeError("Translator returned empty translations for all text regions")
                 else:
                     translated_texts = all_texts  # 无法翻译时保持原文
                     
@@ -1144,7 +1154,11 @@ class MangaTranslator:
                                         else:
                                             logger.warning(f"Batch-level target language check still failed")
                                             
+                                    except asyncio.CancelledError:
+                                        raise
                                     except Exception as e:
+                                        if isinstance(e, torch.cuda.OutOfMemoryError) or 'out of memory' in str(e).lower():
+                                            raise
                                         logger.error(f"Error during batch retry {batch_retry_count}: {e}")
                                         break
                                 else:
@@ -1229,8 +1243,10 @@ class MangaTranslator:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        elif torch.xpu.is_available():
+        elif hasattr(torch, 'xpu') and torch.xpu.is_available():
             torch.xpu.empty_cache()
+        elif hasattr(torch, 'mps') and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
     async def _batch_translate_texts(self, texts: List[str], config: Config, ctx: Context, batch_contexts: List[Context] = None, page_index: int = None, batch_index: int = None, batch_original_texts: List[dict] = None) -> List[str]:
         """
@@ -1252,12 +1268,13 @@ class MangaTranslator:
 
         # 如果是ChatGPT翻译器（包括chatgpt和chatgpt_2stage），需要处理上下文
         if config.translator.translator in [Translator.chatgpt, Translator.chatgpt_2stage]:
+            has_config_key = bool(getattr(config.translator, 'api_key', None))
             if config.translator.translator == Translator.chatgpt:
                 from .translators.chatgpt import OpenAITranslator
-                translator = OpenAITranslator()
+                translator = OpenAITranslator(check_openai_key=not has_config_key)
             else:  # chatgpt_2stage
                 from .translators.chatgpt_2stage import ChatGPT2StageTranslator
-                translator = ChatGPT2StageTranslator()
+                translator = ChatGPT2StageTranslator(check_openai_key=not has_config_key)
 
             # 确定是否使用并发模式和原文上下文
             use_original_text = self.batch_concurrent and self.batch_size > 1
@@ -1340,7 +1357,7 @@ class MangaTranslator:
                 # ChatGPT2Stage需要传递ctx参数
                 try:
                     return await translator._translate(
-                        ctx.from_lang,
+                        ctx.from_lang or 'auto',
                         config.translator.target_lang,
                         texts,
                         ctx
@@ -1351,10 +1368,11 @@ class MangaTranslator:
             else:
                 # 普通ChatGPT不需要ctx参数
                 try:
-                    return await translator._translate(
-                        ctx.from_lang,
+                    return await translator.translate(
+                        ctx.from_lang or 'auto',
                         config.translator.target_lang,
-                        texts
+                        texts,
+                        use_mtpe=config.translator.enable_mtpe if hasattr(config.translator, 'enable_mtpe') else False,
                     )
                 finally:
                     if hasattr(translator, 'client') and hasattr(translator.client, 'close'):
@@ -1504,7 +1522,11 @@ class MangaTranslator:
                             logger.info(f"Region retry successful: '{old_translation}' -> '{new_translation}'")
                         else:
                             logger.warning(f"Region retry failed, keeping original: '{region.translation}'")
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as e:
+                        if isinstance(e, torch.cuda.OutOfMemoryError) or 'out of memory' in str(e).lower():
+                            raise
                         logger.error(f"Error during region retry: {e}")
 
         return ctx.text_regions
@@ -1721,7 +1743,11 @@ class MangaTranslator:
                         logger.warning('Translator is none, cannot re-translate.')
                         break
                         
+                except asyncio.CancelledError:
+                    raise
                 except Exception as e:
+                    if isinstance(e, torch.cuda.OutOfMemoryError) or 'out of memory' in str(e).lower():
+                        raise
                     logger.error(f'Error during re-translation: {e}')
                     region.translation = original_translation
                     break

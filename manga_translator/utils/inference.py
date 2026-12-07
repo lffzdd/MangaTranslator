@@ -127,9 +127,15 @@ def migrate_model_cache(source_dir: str, target_dir: str) -> int:
             if os.path.exists(destination_path):
                 continue
             os.makedirs(destination_root, exist_ok=True)
+            part_path = f'{destination_path}.{os.getpid()}.part'
             try:
-                shutil.copy2(source_path, destination_path)
+                shutil.copy2(source_path, part_path)
+                os.replace(part_path, destination_path)
             except OSError:
+                try:
+                    os.unlink(part_path)
+                except OSError:
+                    pass
                 # A single unreadable/locked legacy file must not prevent the
                 # engine from starting; the normal downloader can repair it.
                 continue
@@ -256,7 +262,7 @@ class ModelWrapper(ABC):
             try:
                 for attempt in range(1, 4):
                     try:
-                        await self._download()
+                        await self._download(force=force)
                         self._downloaded = True
                         break
                     except asyncio.CancelledError:
@@ -284,14 +290,14 @@ class ModelWrapper(ABC):
             finally:
                 self._download_progress_callback = None
 
-    async def _download(self):
+    async def _download(self, force: bool = False):
         '''
         Downloads models as defined in `_MODEL_MAPPING`. Can be overwritten (together
         with `_check_downloaded`) to implement unconventional download logic.
         '''
         print(f'\nDownloading models into {self.model_dir}\n')
         for map_key, mapping in self._MODEL_MAPPING.items():
-            if self._check_downloaded_map(map_key):
+            if not force and self._check_downloaded_map(map_key):
                 print(f' -- Skipping {map_key} as it\'s already downloaded')
                 continue
 
@@ -304,8 +310,9 @@ class ModelWrapper(ABC):
                 os.makedirs(download_path, exist_ok=True)
             if os.path.basename(download_path) in ('', '.'):
                 download_path = os.path.join(download_path, get_filename_from_url(mapping['url'], map_key))
-            if not is_archive:
-                download_path += '.part'
+            # Always download into a `.part` file first (including archives) so
+            # corrupt/partial downloads are isolated and purged on hash failure.
+            download_path += '.part'
 
             if 'hash' in mapping:
                 downloaded = False
@@ -318,17 +325,26 @@ class ModelWrapper(ABC):
                         print(' -- Resuming interrupted download')
                 if not downloaded:
                     await self._download_file(mapping['url'], download_path)
-                    await self._verify_file(mapping['hash'], download_path)
+                    try:
+                        await self._verify_file(mapping['hash'], download_path)
+                    except ModelVerificationException:
+                        try:
+                            os.unlink(download_path)
+                        except OSError:
+                            pass
+                        raise
             else:
                 await self._download_file(mapping['url'], download_path)
 
             if download_path.endswith('.part'):
                 p = download_path[:len(download_path)-5]
-                shutil.move(download_path, p)
+                os.replace(download_path, p)
                 download_path = p
 
             if is_archive:
                 extracted_path = os.path.join(os.path.dirname(download_path), 'extracted')
+                if os.path.exists(extracted_path):
+                    shutil.rmtree(extracted_path, ignore_errors=True)
                 print(f' -- Extracting files')
                 await asyncio.to_thread(shutil.unpack_archive, download_path, extracted_path)
 
@@ -340,19 +356,36 @@ class ModelWrapper(ABC):
                             archive_files.append(file_path)
                     return archive_files
 
-                # Move every specified file from archive to destination
+                # Move every specified file/dir from archive to destination safely,
+                # staging inside model_dir before replacing so retries repair partial installs.
                 for orig, dest in mapping['archive'].items():
                     p1 = os.path.join(extracted_path, orig)
                     if os.path.exists(p1):
                         p2 = self._get_file_path(dest)
                         if os.path.basename(p2) in ('', '.'):
                             p2 = os.path.join(p2, os.path.basename(p1))
-                        if os.path.isfile(p2):
-                            if filecmp.cmp(p1, p2):
-                                continue
-                            raise InvalidModelMappingException(self._key, map_key, 'File "{orig}" already exists at "{dest}"')
                         os.makedirs(os.path.dirname(p2), exist_ok=True)
-                        shutil.move(p1, p2)
+                        if os.path.isdir(p1):
+                            staged = f'{p2}.{os.getpid()}.tmp'
+                            if os.path.exists(staged):
+                                shutil.rmtree(staged, ignore_errors=True)
+                            shutil.copytree(p1, staged)
+                            if os.path.exists(p2):
+                                shutil.rmtree(p2, ignore_errors=True)
+                            os.replace(staged, p2)
+                        else:
+                            if os.path.isfile(p2) and filecmp.cmp(p1, p2):
+                                continue
+                            staged = f'{p2}.{os.getpid()}.part'
+                            try:
+                                shutil.copy2(p1, staged)
+                                os.replace(staged, p2)
+                            except BaseException:
+                                try:
+                                    os.unlink(staged)
+                                except OSError:
+                                    pass
+                                raise
                     else:
                         raise InvalidModelMappingException(self._key, map_key, f'File "{orig}" does not exist within archive' +
                                     '\nAvailable files:\n%s' % '\n'.join(get_real_archive_files()))
@@ -403,14 +436,20 @@ class ModelWrapper(ABC):
             path = mapping['file']
             if os.path.basename(path) in ('.', ''):
                 path = os.path.join(path, get_filename_from_url(mapping['url'], map_key))
-            if not os.path.exists(self._get_file_path(path)):
+            full_path = self._get_file_path(path)
+            if not os.path.exists(full_path):
+                return False
+            if os.path.isfile(full_path) and os.path.getsize(full_path) == 0:
                 return False
 
         elif 'archive' in mapping:
             for orig, dest in mapping['archive'].items():
                 if os.path.basename(dest) in ('', '.'):
                     dest = os.path.join(dest, os.path.basename(orig[:-1] if orig.endswith('/') else orig))
-                if not os.path.exists(self._get_file_path(dest)):
+                full_dest = self._get_file_path(dest)
+                if not os.path.exists(full_dest):
+                    return False
+                if os.path.isfile(full_dest) and os.path.getsize(full_dest) == 0:
                     return False
 
         self._grant_execute_permissions(map_key)
@@ -442,7 +481,25 @@ class ModelWrapper(ABC):
         if not self.is_downloaded():
             await self.download(progress_callback=progress_callback)
         if not self.is_loaded():
-            await run_coro_in_gpu_thread(self._load, *args, device=device, **kwargs)
+            try:
+                await run_coro_in_gpu_thread(self._load, *args, device=device, **kwargs)
+            except BaseException:
+                # Best-effort cleanup so a partial OOM load does not pin GPU VRAM forever.
+                try:
+                    await run_coro_in_gpu_thread(self._unload)
+                except Exception:
+                    pass
+                try:
+                    if torch.cuda.is_available():
+                        await run_in_gpu_thread(torch.cuda.empty_cache)
+                    elif hasattr(torch, 'xpu') and torch.xpu.is_available():
+                        await run_in_gpu_thread(torch.xpu.empty_cache)
+                    elif hasattr(torch, 'mps') and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+                        await run_in_gpu_thread(torch.mps.empty_cache)
+                except Exception:
+                    pass
+                self._loaded = False
+                raise
             self._loaded = True
 
     async def unload(self):

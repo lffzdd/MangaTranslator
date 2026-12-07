@@ -53,10 +53,19 @@ function headers(backend: ReadyBackend, json = false): HeadersInit {
   };
 }
 
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.status = status;
+  }
+}
+
 async function checked(response: Response): Promise<Response> {
   if (response.ok) return response;
   const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
-  throw new Error(typeof payload?.detail === "string" ? payload.detail : `HTTP ${response.status}`);
+  throw new HttpStatusError(response.status, typeof payload?.detail === "string" ? payload.detail : `HTTP ${response.status}`);
 }
 
 export async function createTranslationJob(
@@ -71,14 +80,29 @@ export async function createTranslationJob(
   return response.json();
 }
 
+export async function listProjectJobs(
+  backend: ReadyBackend,
+  projectId: string,
+  activeOnly = false,
+): Promise<TranslationJob[]> {
+  const query = activeOnly ? "?active=true" : "";
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/jobs${query}`, {
+    headers: headers(backend),
+  }));
+  const payload = (await response.json()) as { jobs?: TranslationJob[] };
+  return payload.jobs || [];
+}
+
 export async function commandJob(
   backend: ReadyBackend,
   jobId: string,
   command: "pause" | "resume" | "cancel" | "retry-failed",
+  credentialHandle?: string,
 ): Promise<TranslationJob> {
   const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs/${jobId}/${command}`, {
     method: "POST",
-    headers: headers(backend),
+    headers: headers(backend, Boolean(credentialHandle)),
+    body: credentialHandle ? JSON.stringify({ credentialHandle }) : undefined,
   }));
   return response.json();
 }
@@ -128,16 +152,18 @@ export async function streamJobEvents(
 ): Promise<void> {
   let lastEventId = 0;
   let attempts = 0;
+  const maxAttempts = 6;
   while (!signal.aborted) {
-    const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs/${jobId}/events`, {
-      headers: { ...headers(backend), ...(lastEventId ? { "Last-Event-ID": String(lastEventId) } : {}) },
-      signal,
-    }));
-    if (!response.body) throw new Error("任务事件流不可读");
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
+      const response = await checked(await fetch(`${backend.baseUrl}/v1/jobs/${jobId}/events`, {
+        headers: { ...headers(backend), ...(lastEventId ? { "Last-Event-ID": String(lastEventId) } : {}) },
+        signal,
+      }));
+      if (!response.body) throw new Error("任务事件流不可读");
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
       while (!signal.aborted) {
         const { done, value } = await reader.read();
         buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
@@ -148,18 +174,34 @@ export async function streamJobEvents(
           if (!data) continue;
           const event = JSON.parse(data) as JobEvent;
           if (event.phase === "heartbeat") continue;
-          lastEventId = Math.max(lastEventId, event.seq);
+          if (event.seq <= lastEventId) continue;
+          lastEventId = event.seq;
+          attempts = 0;
           await onEvent(event);
           if (["completed", "failed", "canceled", "interrupted"].includes(event.phase) && event.pageId === null) return;
         }
         if (done) break;
       }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof HttpStatusError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+        throw error;
+      }
+      if (attempts >= maxAttempts) {
+        throw error instanceof Error ? error : new Error("任务事件流多次断开");
+      }
     } finally {
-      reader.releaseLock();
+      if (reader) {
+        try {
+          reader.releaseLock();
+        } catch {}
+      }
     }
+    if (signal.aborted) return;
     attempts += 1;
-    if (attempts > 4) throw new Error("任务事件流多次断开");
-    await new Promise((resolve) => globalThis.setTimeout(resolve, 250 * attempts));
+    if (attempts > maxAttempts) throw new Error("任务事件流多次断开");
+    const backoffMs = Math.min(4000, 250 * 2 ** (attempts - 1));
+    await new Promise((resolve) => globalThis.setTimeout(resolve, backoffMs));
   }
 }
 
@@ -218,7 +260,7 @@ interface StoredPage extends Omit<ComicProjectPage, "originalBlob" | "resultBlob
 
 const THUMBNAIL_FETCH_CONCURRENCY = 6;
 
-async function mapWithConcurrency<T, R>(
+export async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
   mapper: (item: T, index: number) => Promise<R>,

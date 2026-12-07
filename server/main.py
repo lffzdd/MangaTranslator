@@ -46,4 +46,8 @@ else:
     import uvicorn
 
     arguments = parse_arguments()
-    uvicorn.run(build_app(arguments), host=arguments.host, port=arguments.port)
+    asgi_app = build_app(arguments)
+    config = uvicorn.Config(asgi_app, host=arguments.host, port=arguments.port)
+    uvicorn_server = uvicorn.Server(config)
+    asgi_app.state.uvicorn_server = uvicorn_server
+    uvicorn_server.run()

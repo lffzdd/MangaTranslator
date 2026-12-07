@@ -3,7 +3,7 @@ import groq
 import os
 from typing import List
 
-from .common import CommonTranslator, MissingAPIKeyException
+from .common import CommonTranslator, MissingAPIKeyException, InvalidServerResponse
 from .keys import GROQ_API_KEY, GROQ_MODEL
 
 class GroqTranslator(CommonTranslator):
@@ -131,8 +131,12 @@ class GroqTranslator(CommonTranslator):
                     top_p=self.top_p,
                     stop=["'}"]
                 )
-                self.token_count += response.usage.total_tokens
-                self.token_count_last = response.usage.total_tokens
+                if not response.choices or response.choices[0].message.content is None:
+                    raise InvalidServerResponse("Empty response from Groq API")
+                usage = getattr(response, 'usage', None)
+                if usage is not None and getattr(usage, 'total_tokens', None) is not None:
+                    self.token_count += usage.total_tokens
+                    self.token_count_last = usage.total_tokens
                 content = response.choices[0].message.content.strip()
                 self.messages = (self.messages + [
                     {'role': 'user', 'content': prompt_with_lang},
@@ -153,8 +157,12 @@ class GroqTranslator(CommonTranslator):
                 top_p=self.top_p,
                 stop=["'}"]
             )
-            self.token_count += response.usage.total_tokens
-            self.token_count_last = response.usage.total_tokens
+            if not response.choices or response.choices[0].message.content is None:
+                raise InvalidServerResponse("Empty response from Groq API")
+            usage = getattr(response, 'usage', None)
+            if usage is not None and getattr(usage, 'total_tokens', None) is not None:
+                self.token_count += usage.total_tokens
+                self.token_count_last = usage.total_tokens
             content = response.choices[0].message.content.strip()
 
         cleaned_content = content.replace("{'translated':'", '').replace('}', '').replace("\\'", "'").replace("\\\"", "\"").strip("'{}")

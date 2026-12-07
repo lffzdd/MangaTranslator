@@ -208,4 +208,6 @@ LANGDETECT_MAP = {
 
 async def unload(key: Translator):
     for cache_key in [item for item in translator_cache if item[0] == key]:
-        translator_cache.pop(cache_key, None)
+        translator = translator_cache.pop(cache_key, None)
+        if isinstance(translator, OfflineTranslator):
+            await translator.unload()

@@ -70,7 +70,8 @@ class Waifu2xUpscaler(OfflineUpscaler): # ~2GB of vram
         in_dir = tempfile.mkdtemp()
         out_dir = tempfile.mkdtemp()
         for i, image in enumerate(image_batch):
-            image.save(os.path.join(in_dir, f'{i}.png'))
+            img_to_save = image if image.mode in ('RGB', 'RGBA', 'L', 'LA') else image.convert('RGB')
+            img_to_save.save(os.path.join(in_dir, f'{i}.png'))
 
         try:
             self._run_waifu2x_executable(in_dir, out_dir, upscale_ratio, 0)

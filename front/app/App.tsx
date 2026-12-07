@@ -29,7 +29,30 @@ import {
 import { migrateIndexedDbV4 } from "@/api/migrateIndexedDb";
 import { type FinishedImage, type QueuedFile, type ComicProject, type LogEntry, processingStatuses } from "@/types";
 
-const AppContent: React.FC = () => {
+function isSameBackendState(a: BackendState, b: BackendState): boolean {
+  if (a.status !== b.status) return false;
+  if (a.status === "ready" && b.status === "ready") {
+    return a.baseUrl === b.baseUrl && a.nonce === b.nonce;
+  }
+  if (a.status !== "ready" && b.status !== "ready") {
+    return a.message === b.message;
+  }
+  return false;
+}
+
+interface AppContentProps {
+  backend: BackendState;
+  setBackend: React.Dispatch<React.SetStateAction<BackendState>>;
+  migrationError: string | null;
+  onDismissMigrationError: () => void;
+}
+
+const AppContent: React.FC<AppContentProps> = ({
+  backend,
+  setBackend,
+  migrationError,
+  onDismissMigrationError,
+}) => {
   // Navigation & View Mode
   const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "archive">("workspace");
   const [isInspectorOpen, setIsInspectorOpen] = useState(true);
@@ -42,34 +65,6 @@ const AppContent: React.FC = () => {
   // Standalone Window View Detection
   const isStandalone = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("view") === "logs-standalone";
 
-  // Backend Engine Connection
-  const [backend, setBackend] = useState<BackendState>({
-    status: "checking",
-    message: "正在连接本地引擎…",
-  });
-
-  useEffect(() => {
-    let active = true;
-    const check = async () => {
-      const next = await connectBackend();
-      if (active) setBackend(next);
-    };
-    void check();
-    const timer = window.setInterval(check, 30_000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (backend.status !== "ready") return;
-    configureEngineRepository(backend);
-    void migrateIndexedDbV4(backend).catch((error) => {
-      console.error("旧项目迁移到本地引擎失败，IndexedDB 原数据已保留：", error);
-    });
-  }, [backend]);
-
   // Poll background logs for status bar ticker & error notification
   useEffect(() => {
     if (backend.status !== "ready" || isStandalone) return;
@@ -77,9 +72,12 @@ const AppContent: React.FC = () => {
     const pollLogs = async () => {
       const list = await fetchLogs(backend);
       if (!isMounted || list.length === 0) return;
-      setTotalLogsCount(list.length);
-      setLatestLog(list[list.length - 1] || null);
-      setErrorCount(list.filter((l) => l.level === "ERROR").length);
+      const nextCount = list.length;
+      const nextLatest = list[list.length - 1] || null;
+      const nextErrors = list.filter((l) => l.level === "ERROR").length;
+      setTotalLogsCount((prev) => (prev === nextCount ? prev : nextCount));
+      setLatestLog((prev) => (prev?.id === nextLatest?.id ? prev : nextLatest));
+      setErrorCount((prev) => (prev === nextErrors ? prev : nextErrors));
     };
     void pollLogs();
     const t = setInterval(pollLogs, 2500);
@@ -250,6 +248,46 @@ const AppContent: React.FC = () => {
     openCompareForFile(nextFile, nextIdx);
   };
 
+  const compareId = compareState?.id;
+  const compareLiveStatus = compareId ? fileStatuses.get(compareId) : undefined;
+  const handleFallbackLoadOriginal = useCallback(
+    () => (compareId ? loadProjectPageOriginalBlobDB(compareId) : Promise.resolve(null)),
+    [compareId]
+  );
+
+  // Refresh the compare modal's result image when a page finishes translating
+  // or re-translating in engine mode (where SSE does not inline full PNG bytes).
+  const compareLiveStatusKey = compareLiveStatus
+    ? `${compareLiveStatus.status ?? ""}|${compareLiveStatus.durationMs ?? ""}`
+    : "";
+  useEffect(() => {
+    if (!compareId || !compareLiveStatus || compareLiveStatus.status !== "finished" || compareLiveStatus.result) {
+      return;
+    }
+    let cancelled = false;
+    setCompareState((current) =>
+      current?.id === compareId ? { ...current, isLoadingResult: true } : current
+    );
+    void loadProjectPageResultBlobDB(compareId)
+      .then((storedResult) => {
+        if (cancelled) return;
+        setCompareState((current) =>
+          current?.id === compareId
+            ? { ...current, resultBlob: storedResult, isLoadingResult: false }
+            : current
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCompareState((current) =>
+          current?.id === compareId ? { ...current, isLoadingResult: false } : current
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compareId, compareLiveStatusKey, compareLiveStatus?.result]);
+
   if (isStandalone) {
     return <StandaloneLogsView backend={backend} />;
   }
@@ -273,6 +311,22 @@ const AppContent: React.FC = () => {
         }
         onOpenLogDrawer={() => setIsLogDrawerOpen((prev) => !prev)}
       />
+
+      {migrationError && (
+        <div
+          role="alert"
+          className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-3 shrink-0"
+        >
+          <span>旧项目数据迁移失败（原数据已安全保留在浏览器库中）：{migrationError}</span>
+          <button
+            type="button"
+            onClick={onDismissMigrationError}
+            className="px-2 py-0.5 rounded border border-amber-300 hover:bg-amber-100 font-semibold shrink-0"
+          >
+            知道了
+          </button>
+        </div>
+      )}
 
       {/* Main Studio Body */}
       <div className="flex-1 flex overflow-hidden">
@@ -421,13 +475,9 @@ const AppContent: React.FC = () => {
             onNext={handleCompareNext}
             hasPrev={compareState.index > 0}
             hasNext={compareState.index < files.length - 1}
-            onFallbackLoadOriginal={
-              compareState.id
-                ? () => loadProjectPageOriginalBlobDB(compareState.id!)
-                : undefined
-            }
+            onFallbackLoadOriginal={compareState.id ? handleFallbackLoadOriginal : undefined}
             onReTranslate={
-              compareState.id && !isProcessing
+              compareState.id && !isProcessing && translationReadiness.canStart
                 ? () => {
                     const target = files.find((f) => f.id === compareState.id);
                     if (target) {
@@ -467,9 +517,60 @@ const AppContent: React.FC = () => {
 };
 
 export const App: React.FC = () => {
+  const [backend, setBackend] = useState<BackendState>({
+    status: "checking",
+    message: "正在连接本地引擎…",
+  });
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      const next = await connectBackend();
+      if (active) {
+        setBackend((prev) => (isSameBackendState(prev, next) ? prev : next));
+      }
+    };
+    void check();
+    const timer = window.setInterval(check, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const backendSessionKey =
+    backend.status === "ready" ? `${backend.baseUrl}|${backend.nonce ?? ""}` : null;
+
+  useEffect(() => {
+    if (backend.status !== "ready") return;
+    let cancelled = false;
+    setMigrationError(null);
+    void migrateIndexedDbV4(backend)
+      .then(() => {
+        if (!cancelled) {
+          configureEngineRepository(backend);
+        }
+      })
+      .catch((error) => {
+        console.error("旧项目迁移到本地引擎失败，IndexedDB 原数据已保留：", error);
+        if (!cancelled) {
+          setMigrationError(error instanceof Error ? error.message : String(error));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [backendSessionKey]);
+
   return (
-    <SettingsProvider>
-      <AppContent />
+    <SettingsProvider backendSessionKey={backendSessionKey}>
+      <AppContent
+        backend={backend}
+        setBackend={setBackend}
+        migrationError={migrationError}
+        onDismissMigrationError={() => setMigrationError(null)}
+      />
     </SettingsProvider>
   );
 };

@@ -5,16 +5,18 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
 
 from server.credentials import CredentialVault
 from server.jobs import JobManager
@@ -24,6 +26,7 @@ from server.storage import Storage
 
 DESKTOP_NONCE_HEADER = "X-Manga-Translator-Nonce"
 LOG_BUFFER: deque[dict[str, Any]] = deque(maxlen=1000)
+_LOG_LOCK = threading.Lock()
 
 
 class AppLogHandler(logging.Handler):
@@ -31,15 +34,17 @@ class AppLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._counter += 1
-            LOG_BUFFER.append({
-                "id": f"{int(record.created * 1000)}-{self._counter}",
-                "timestamp": record.created,
-                "time": time.strftime("%H:%M:%S", time.localtime(record.created)),
-                "level": record.levelname,
-                "logger": record.name,
-                "message": self.format(record),
-            })
+            message = self.format(record)
+            with _LOG_LOCK:
+                self._counter += 1
+                LOG_BUFFER.append({
+                    "id": f"{int(record.created * 1000)}-{self._counter}",
+                    "timestamp": record.created,
+                    "time": time.strftime("%H:%M:%S", time.localtime(record.created)),
+                    "level": record.levelname,
+                    "logger": record.name,
+                    "message": message,
+                })
         except Exception:
             return
 
@@ -84,6 +89,10 @@ class JobRequest(BaseModel):
     projectId: str | None = None
     pageIds: list[str] = Field(min_length=1)
     config: dict[str, Any]
+    credentialHandle: str | None = None
+
+
+class RetryJobPayload(BaseModel):
     credentialHandle: str | None = None
 
 
@@ -244,11 +253,14 @@ def create_app(
     @app.get("/v1/logs")
     async def logs(since: float = 0, level: str = ""):
         normalized = level.upper().strip()
-        return {"logs": [item for item in LOG_BUFFER if item["timestamp"] > since and (not normalized or item["level"] == normalized)]}
+        with _LOG_LOCK:
+            snapshot = list(LOG_BUFFER)
+        return {"logs": [item for item in snapshot if item["timestamp"] > since and (not normalized or item["level"] == normalized)]}
 
     @app.delete("/v1/logs")
     async def clear_logs():
-        LOG_BUFFER.clear()
+        with _LOG_LOCK:
+            LOG_BUFFER.clear()
         return {"status": "ok"}
 
     @app.get("/v1/fonts")
@@ -300,10 +312,19 @@ def create_app(
 
     @app.delete("/v1/projects/{project_id}", status_code=204)
     async def delete_project(project_id: str):
+        await jobs.cancel_project_jobs(project_id)
         try:
             storage.delete_project(project_id)
         except KeyError as error:
             raise _not_found("project", project_id) from error
+
+    @app.get("/v1/projects/{project_id}/jobs")
+    async def list_project_jobs(project_id: str, active: bool = False):
+        try:
+            storage.get_project(project_id)
+        except KeyError as error:
+            raise _not_found("project", project_id) from error
+        return {"jobs": jobs.list_project_jobs(project_id, active_only=active)}
 
     @app.get("/v1/projects/{project_id}/volumes")
     async def list_volumes(project_id: str):
@@ -370,10 +391,11 @@ def create_app(
                 out_path,
                 media_type=media_types.get(payload.format, "application/zip"),
                 filename=out_path.name,
+                background=BackgroundTask(out_path.unlink, missing_ok=True),
             )
         except KeyError as error:
             raise _not_found("project", project_id) from error
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             raise HTTPException(400, detail=str(error)) from error
 
     @app.post("/v1/pages", status_code=201)
@@ -383,7 +405,7 @@ def create_app(
             original_bytes = await original.read()
             result_bytes = await result.read() if result else None
             return await asyncio.to_thread(storage.save_page, parsed, original_bytes, result_bytes)
-        except (KeyError, ValueError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
+        except (KeyError, ValueError, OSError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
             raise HTTPException(422, detail=str(error)) from error
 
     @app.delete("/v1/pages/{page_id}", status_code=204)
@@ -455,7 +477,7 @@ def create_app(
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    async def command(job_id: str, action: str):
+    async def command(job_id: str, action: str, credential_handle: str | None = None):
         try:
             if action == "pause":
                 return await jobs.pause(job_id)
@@ -463,7 +485,7 @@ def create_app(
                 return await jobs.resume(job_id)
             if action == "cancel":
                 return await jobs.cancel(job_id)
-            return jobs.retry_failed(job_id)
+            return jobs.retry_failed(job_id, credential_handle=credential_handle)
         except KeyError as error:
             raise _not_found("job", job_id) from error
         except ValueError as error:
@@ -479,7 +501,15 @@ def create_app(
     async def cancel_job(job_id: str): return await command(job_id, "cancel")
 
     @app.post("/v1/jobs/{job_id}/retry-failed", status_code=202, response_model=JobResponse)
-    async def retry_job(job_id: str): return await command(job_id, "retry")
+    async def retry_job(job_id: str, payload: RetryJobPayload | None = Body(default=None)):
+        return await command(job_id, "retry", credential_handle=payload.credentialHandle if payload else None)
+
+    @app.post("/v1/internal/shutdown", status_code=202)
+    async def internal_shutdown():
+        server = getattr(app.state, "uvicorn_server", None)
+        if server is not None:
+            server.should_exit = True
+        return {"status": "shutting_down"}
 
     @app.put("/v1/internal/credentials", status_code=201)
     async def provision_credential(payload: CredentialPayload):

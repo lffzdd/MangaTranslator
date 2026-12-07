@@ -58,7 +58,7 @@ class NLLBTranslator(OfflineTranslator):
         'THA': 'tha_Thai',
         'IND': 'ind_Latn'
     }
-    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_DIR, OfflineTranslator._MODEL_SUB_DIR, 'nllb')
+    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_SUB_DIR, 'nllb')
     _TRANSLATOR_MODEL = 'facebook/nllb-200-distilled-600M'
 
     async def _load(self, from_lang: str, to_lang: str, device: str):
@@ -67,8 +67,8 @@ class NLLBTranslator(OfflineTranslator):
         if device not in ('cpu',) and ':' not in device:
             device = device + ':0'
         self.device = device
-        self.tokenizer = AutoTokenizer.from_pretrained(self._TRANSLATOR_MODEL)
-        self.model = AutoModelForSeq2SeqLM.from_pretrained(self._TRANSLATOR_MODEL)
+        self.tokenizer = AutoTokenizer.from_pretrained(self._TRANSLATOR_MODEL, cache_dir=self.model_dir)
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(self._TRANSLATOR_MODEL, cache_dir=self.model_dir)
         self.model = self.model.to(device)
         self.model.eval()
 
@@ -105,27 +105,29 @@ class NLLBTranslator(OfflineTranslator):
             return self.tokenizer.batch_decode(generated, skip_special_tokens=True)
         except Exception as e:
             self.logger.error(f'Batch translation failed: {e}')
-            return [''] * len(queries)
+            raise
 
     def _map_detected_lang_to_translator(self, lang):
         if lang not in ISO_639_1_TO_FLORES_200:
             return None
         return ISO_639_1_TO_FLORES_200[lang]
 
-    async def _download(self):
+    async def _download(self, force: bool = False):
         import huggingface_hub
         huggingface_hub.snapshot_download(
             self._TRANSLATOR_MODEL,
-            cache_dir=self._MODEL_SUB_DIR,
+            cache_dir=self.model_dir,
             ignore_patterns=['*.msgpack', '*.h5', '*.ot', '.*'],
         )
 
     def _check_downloaded(self) -> bool:
         import huggingface_hub
-        return (
-            huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'model.safetensors', cache_dir=self._MODEL_SUB_DIR) is not None
-            or huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'pytorch_model.bin', cache_dir=self._MODEL_SUB_DIR) is not None
+        has_weights = (
+            huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'model.safetensors', cache_dir=self.model_dir) is not None
+            or huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'pytorch_model.bin', cache_dir=self.model_dir) is not None
         )
+        has_config = huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'config.json', cache_dir=self.model_dir) is not None
+        return has_weights and has_config
 
 class NLLBBigTranslator(NLLBTranslator):
     _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_DIR, OfflineTranslator._MODEL_SUB_DIR, 'nllb_big')

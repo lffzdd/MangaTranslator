@@ -193,7 +193,10 @@ export interface TranslationConfigOverrides {
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
 
-export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const SettingsProvider: React.FC<{
+  children: React.ReactNode;
+  backendSessionKey?: string | null;
+}> = ({ children, backendSessionKey = null }) => {
   const [initialSettings] = useState<Partial<TranslationSettings>>(() => loadSettings());
 
   // Pipeline Mode
@@ -339,7 +342,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     translator,
     targetLanguage,
     llmModel,
-    activeKeyProfileId,
+    selectedProfileId,
     inpaintingSize,
     customUnclipRatio,
     customBoxThreshold,
@@ -382,11 +385,23 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // so it is asked rather than inferred. Mounting needs the engine process, which
   // may still be starting, so a few short retries are attempted; a failure keeps
   // the stored selection intact and just leaves nothing mounted.
+  const lastHydratedSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!selectedProfileId) {
       setActiveCredential(null);
       mountedProfileRef.current = null;
       return;
+    }
+    const sessionChanged = backendSessionKey !== lastHydratedSessionRef.current;
+    if (sessionChanged) {
+      lastHydratedSessionRef.current = backendSessionKey;
+      // Sidecar restarted or became ready after a slow cold start: the old
+      // in-memory CredentialVault handle is gone and must be re-minted.
+      mountedProfileRef.current = null;
+      if (!backendSessionKey) {
+        setActiveCredential(null);
+      }
     }
     if (mountedProfileRef.current === selectedProfileId) return;
     mountedProfileRef.current = selectedProfileId;
@@ -424,7 +439,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return;
         } catch {
           // The engine is probably still coming up; retry, then give up quietly
-          // and let readiness explain what is missing.
+          // and let readiness explain what is missing (or re-run once backendSessionKey becomes ready).
         }
       }
       if (!cancelled) {
@@ -436,7 +451,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       cancelled = true;
     };
-  }, [selectedProfileId, translator]);
+  }, [selectedProfileId, translator, backendSessionKey]);
 
   // Model names are provider-specific, so switching engine always clears the model.
   useEffect(() => {

@@ -113,7 +113,7 @@ class ModelMangaOCR(OfflineOCR):
 
         self.model = OCR(dictionary, 768)
         self.mocr = MangaOcr()
-        sd = torch.load(self._get_file_path('ocr_ar_48px.ckpt'))
+        sd = torch.load(self._get_file_path('ocr_ar_48px.ckpt'), map_location='cpu')
         self.model.load_state_dict(sd)
         self.model.eval()
         self.device = device

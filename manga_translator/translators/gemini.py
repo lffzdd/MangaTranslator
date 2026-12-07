@@ -4,7 +4,7 @@ from google.genai import types
 
 import asyncio
 from typing import List
-from .common import MissingAPIKeyException, InvalidServerResponse
+from .common import MissingAPIKeyException, InvalidServerResponse, InvalidServerResponse
 from .keys import GEMINI_API_KEY, GEMINI_MODEL
 from .common_gpt import CommonGPTTranslator, _CommonGPTTranslator_JSON
 
@@ -307,8 +307,19 @@ class GeminiTranslator(CommonGPTTranslator):
             nonlocal MAX_SPLIT_ATTEMPTS
             split_prefix = ' (split)' if split_level > 0 else ''  
 
-            # Assemble prompt for the current batch  
-            prompt, query_size = self._assemble_prompts(from_lang, to_lang, prompt_queries).__next__()
+            # Iterate every prompt chunk when the batch exceeds _MAX_TOKENS_IN.
+            chunks = list(self._assemble_prompts(from_lang, to_lang, prompt_queries))
+            if len(chunks) > 1:
+                offset = 0
+                for _, chunk_size in chunks:
+                    sub_queries = prompt_queries[offset : offset + chunk_size]
+                    sub_indices = prompt_query_indices[offset : offset + chunk_size]
+                    offset += chunk_size
+                    if not await translate_batch(sub_queries, sub_indices, split_level):
+                        return False
+                return True
+
+            prompt, query_size = chunks[0]
 
             server_error_attempt = 0
             for attempt in range(RETRY_ATTEMPTS):  
@@ -380,7 +391,7 @@ class GeminiTranslator(CommonGPTTranslator):
                     await asyncio.sleep(1)  
 
             # If retries exhausted and still not successful, proceed to split if allowed  
-            if split_level < MAX_SPLIT_ATTEMPTS:  
+            if split_level < MAX_SPLIT_ATTEMPTS and len(prompt_queries) > 1:
                 if split_level == 0:  
                     self.logger.warning('Retry limit reached. Starting to split the translation batch.')  
                 else:  
@@ -406,7 +417,10 @@ class GeminiTranslator(CommonGPTTranslator):
         await self._ensure_capabilities()
         prompt_queries = queries
         prompt_query_indices = list(range(len(queries)))
-        await translate_batch(prompt_queries, prompt_query_indices)  
+        if prompt_queries:
+            ok = await translate_batch(prompt_queries, prompt_query_indices)
+            if not ok:
+                raise InvalidServerResponse('Gemini failed to translate all queries after retries and splits')
 
         self.logger.debug(translations)  
         if self.token_count_last:  

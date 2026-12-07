@@ -624,8 +624,9 @@ def put_text_vertical(font_size: int, text: str, h: int, alignment: str, fg: Tup
     # colorize
     canvas_border = np.clip(canvas_border, 0, 255)
     line_box = add_color(canvas_text, fg, canvas_border, bg)
-    # rect
-    x, y, w, h = cv2.boundingRect(canvas_border)
+    # rect: when font border is disabled (bg is None), canvas_border is all zeros.
+    crop_mask = canvas_text if bg is None else np.maximum(canvas_text, canvas_border)
+    x, y, w, h = cv2.boundingRect(crop_mask)
     return line_box[y:y+h, x:x+w]
 
 def select_hyphenator(lang: str):
@@ -1173,7 +1174,8 @@ def put_text_horizontal(font_size: int, text: str, width: int, height: int, alig
     canvas_border = np.clip(canvas_border, 0, 255)
     line_box = add_color(canvas_text, fg, canvas_border, bg)
 
-    x, y, w, h = cv2.boundingRect(canvas_border)
+    crop_mask = canvas_text if bg is None else np.maximum(canvas_text, canvas_border)
+    x, y, w, h = cv2.boundingRect(crop_mask)
     return line_box[y:y+h, x:x+w]
 
 # def put_text(img: np.ndarray, text: str, line_count: int, x: int, y: int, w: int, h: int, fg: Tuple[int, int, int], bg: Optional[Tuple[int, int, int]]):

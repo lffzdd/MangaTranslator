@@ -103,4 +103,27 @@ describe("versioned engine client", () => {
     expect(listed.map((p) => p.id)).toEqual(pages.map((p) => p.id));
     expect(peakThumbnails).toBeLessThanOrEqual(6);
   });
+
+  it("reconnects after transient network error and fails fast on 404", async () => {
+    const first = { seq: 1, jobId: "j", pageId: "pg", phase: "detection", progress: 0.2, error: null };
+    const done = { seq: 2, jobId: "j", pageId: null, phase: "completed", progress: 1, error: null };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(sse(first))
+      .mockRejectedValueOnce(new TypeError("Load failed"))
+      .mockResolvedValueOnce(sse(first)) // duplicate seq=1 must be suppressed
+      .mockResolvedValueOnce(sse(done));
+    vi.stubGlobal("fetch", fetchMock);
+    const received: number[] = [];
+    await streamJobEvents(backend, "j", (event) => { received.push(event.seq); }, new AbortController().signal);
+    expect(received).toEqual([1, 2]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    const notFoundMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "job not found" }), { status: 404 }));
+    vi.stubGlobal("fetch", notFoundMock);
+    await expect(
+      streamJobEvents(backend, "missing", () => {}, new AbortController().signal),
+    ).rejects.toThrow("job not found");
+    expect(notFoundMock).toHaveBeenCalledTimes(1);
+  });
 });

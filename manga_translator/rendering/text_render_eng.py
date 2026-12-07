@@ -83,7 +83,8 @@ def render_lines(
     line_box = add_color(canvas_text, fg, canvas_border, bg)
 
     # rect
-    x, y, width, height = cv2.boundingRect(canvas_border)
+    crop_mask = canvas_text if (bg is None or bg_size == 0) else np.maximum(canvas_text, canvas_border)
+    x, y, width, height = cv2.boundingRect(crop_mask)
     return Image.fromarray(line_box[y:y+height, x:x+width])
 
     # c = Image.new('RGBA', (canvas_w, canvas_h), color = (0, 0, 0, 0))

@@ -52,7 +52,7 @@ class MBart50Translator(OfflineTranslator):
         "CHS": "zh_CN",
     }
     
-    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_DIR, OfflineTranslator._MODEL_SUB_DIR, 'mbart50')
+    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_SUB_DIR, 'mbart50')
     
     _TRANSLATOR_MODEL = "facebook/mbart-large-50-many-to-many-mmt"
 
@@ -63,14 +63,14 @@ class MBart50Translator(OfflineTranslator):
             MBartForConditionalGeneration,
             AutoTokenizer,
         )
-        if ':' not in device:
+        if device != 'cpu' and ':' not in device:
             device += ':0'
         self.device = device
-        self.model = MBartForConditionalGeneration.from_pretrained(self._TRANSLATOR_MODEL)
+        self.model = MBartForConditionalGeneration.from_pretrained(self._TRANSLATOR_MODEL, cache_dir=self.model_dir)
         if self.device != 'cpu':
             self.model.to(self.device)
         self.model.eval()
-        self.tokenizer = AutoTokenizer.from_pretrained(self._TRANSLATOR_MODEL)
+        self.tokenizer = AutoTokenizer.from_pretrained(self._TRANSLATOR_MODEL, cache_dir=self.model_dir)
 
     async def _unload(self):
         del self.model
@@ -116,11 +116,14 @@ class MBart50Translator(OfflineTranslator):
 
         return ISO_639_1_TO_MBart50[lang]
 
-    async def _download(self):
+    async def _download(self, force: bool = False):
         import huggingface_hub
         # do not download msgpack and h5 files as they are not needed to run the model
-        huggingface_hub.snapshot_download(self._TRANSLATOR_MODEL, cache_dir=self._MODEL_SUB_DIR, ignore_patterns=["*.msgpack", "*.h5", '*.ot',".*", "*.safetensors"])
+        huggingface_hub.snapshot_download(self._TRANSLATOR_MODEL, cache_dir=self.model_dir, ignore_patterns=["*.msgpack", "*.h5", '*.ot',".*", "*.safetensors"])
 
     def _check_downloaded(self) -> bool:
         import huggingface_hub
-        return huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'pytorch_model.bin', cache_dir=self._MODEL_SUB_DIR) is not None
+        return (
+            huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'pytorch_model.bin', cache_dir=self.model_dir) is not None
+            and huggingface_hub.try_to_load_from_cache(self._TRANSLATOR_MODEL, 'config.json', cache_dir=self.model_dir) is not None
+        )

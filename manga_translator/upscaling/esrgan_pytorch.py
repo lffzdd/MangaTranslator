@@ -519,11 +519,10 @@ class ESRGANUpscalerPytorch(OfflineUpscaler):
     _VALID_UPSCALE_RATIOS = [2, 3, 4]
 
     async def _load(self, device: str):
-        super().__init__()
         os.makedirs(self.model_dir, exist_ok=True)
         if os.path.exists('4xESRGAN.pth'):
             shutil.move('4xESRGAN.pth', self._get_file_path('4xESRGAN.pth'))
-        sd = torch.load(self._get_file_path('4xESRGAN.pth'))
+        sd = torch.load(self._get_file_path('4xESRGAN.pth'), map_location='cpu')
         in_nc, out_nc, nf, nb, plus, mscale = infer_params(sd)
         self.model = RRDBNet(in_nc=in_nc, out_nc=out_nc, nf=nf, nb=nb, upscale=mscale, plus=plus)
         self.model.load_state_dict(sd)
@@ -532,7 +531,8 @@ class ESRGANUpscalerPytorch(OfflineUpscaler):
         self.device = device
 
     async def _unload(self):
-        pass
+        if hasattr(self, 'model'):
+            del self.model
 
     async def _infer(self, image_batch: List[Image.Image], upscale_ratio: float) -> List[Image.Image]:
         assert upscale_ratio <= 4

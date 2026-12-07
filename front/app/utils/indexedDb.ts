@@ -14,6 +14,8 @@ import {
 
   listVolumes as listEngineVolumes,
 
+  mapWithConcurrency,
+
   patchPage as patchEnginePage,
 
   putProject as putEngineProject,
@@ -38,9 +40,15 @@ let engineBackend: ReadyBackend | null = null;
 
 export function configureEngineRepository(backend: ReadyBackend): void {
 
+  const unchanged =
+    engineBackend?.baseUrl === backend.baseUrl &&
+    engineBackend?.nonce === backend.nonce;
+
   engineBackend = backend;
 
-  window.dispatchEvent(new Event("manga-engine-repository-ready"));
+  if (!unchanged) {
+    window.dispatchEvent(new Event("manga-engine-repository-ready"));
+  }
 
 }
 
@@ -640,13 +648,14 @@ export async function saveProjectPagesBatchDB(pages: ComicProjectPage[]): Promis
 
   if (engineBackend) {
 
-    await Promise.all(pages.map((page) => {
+    const targetBackend = engineBackend;
+    await mapWithConcurrency(pages, 4, (page) => {
 
       const { originalBlob, resultBlob, ...metadata } = page;
 
-      return uploadEnginePage(engineBackend!, metadata, originalBlob || new Blob([]), resultBlob);
+      return uploadEnginePage(targetBackend, metadata, originalBlob || new Blob([]), resultBlob);
 
-    }));
+    });
 
     return;
 

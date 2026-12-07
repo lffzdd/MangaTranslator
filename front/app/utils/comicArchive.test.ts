@@ -41,6 +41,33 @@ describe("comic archive import and export", () => {
     expect(imported.files.map((page) => page.sourcePath)).toEqual(["OEBPS/images/b.png", "OEBPS/images/a.png"]);
   });
 
+  it("imports fixed-layout SVG <image> EPUB pages and percent-encoded paths in spine order", async () => {
+    const archive = zipSync({
+      "META-INF/container.xml": strToU8('<rootfile full-path="OEBPS/content.opf"/>'),
+      "OEBPS/content.opf": strToU8(
+        '<manifest>'
+        + '<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>'
+        + '<item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>'
+        + '<item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/>'
+        + '</manifest>'
+        + '<spine><itemref idref="cover"/><itemref idref="p1"/><itemref idref="p2"/></spine>',
+      ),
+      "OEBPS/cover.xhtml": strToU8('<img src="images/cover.png"/>'),
+      "OEBPS/p1.xhtml": strToU8('<svg><image xlink:href="images/page%201.png"/></svg>'),
+      "OEBPS/p2.xhtml": strToU8('<svg><image href="images/%E7%AC%AC2%E9%A1%B5.png"/></svg>'),
+      "OEBPS/images/cover.png": strToU8("c"),
+      "OEBPS/images/page 1.png": strToU8("1"),
+      "OEBPS/images/第2页.png": strToU8("2"),
+    });
+    const imported = await importComicInputs([new File([archive], "fixed-layout.epub")]);
+    expect(imported.errors).toEqual([]);
+    expect(imported.files.map((page) => page.sourcePath)).toEqual([
+      "OEBPS/images/cover.png",
+      "OEBPS/images/page 1.png",
+      "OEBPS/images/第2页.png",
+    ]);
+  });
+
   it.each(["cbz", "zip", "epub"] as const)("exports a readable %s archive", async (format) => {
     const output = await buildArchive(format, "Book", [
       { name: "2.png", blob: new Blob(["two"]), pageIndex: 1 },
