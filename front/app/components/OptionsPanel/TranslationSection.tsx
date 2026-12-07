@@ -41,8 +41,6 @@ export const TranslationSection: React.FC<TranslationSectionProps> = ({
     setTranslator,
     targetLanguage,
     setTargetLanguage,
-    llmModel,
-    setLlmModel,
     skipLang,
     setSkipLang,
     preDict,

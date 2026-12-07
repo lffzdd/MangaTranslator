@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { ArchivedBook } from "./types";
 import type { OutputFormat } from "@/types";
@@ -18,6 +18,26 @@ export const BookCard: React.FC<BookCardProps> = ({
   onOpenInWorkspace,
 }) => {
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowExportMenu(false);
+    };
+    window.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [showExportMenu]);
+
   const isComplete = book.finishedPages >= book.totalPages && book.totalPages > 0;
   const percent = book.totalPages > 0 ? Math.round((book.finishedPages / book.totalPages) * 100) : 0;
   const coverUrl = book.coverBlob ? getBlobUrl(book.coverBlob) : null;
@@ -116,7 +136,7 @@ export const BookCard: React.FC<BookCardProps> = ({
 
         {/* Footer Actions */}
         <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2" onClick={(e) => e.stopPropagation()}>
-          <div className="relative">
+          <div ref={menuRef} className="relative">
             <button
               type="button"
               onClick={() => setShowExportMenu(!showExportMenu)}

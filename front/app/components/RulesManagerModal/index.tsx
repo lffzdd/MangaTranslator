@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { DictionaryEntry } from "@/types";
 import type { RulesTab } from "./types";
@@ -47,6 +47,15 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<RulesTab>("post_dict");
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const filterTagsCount = filterText
@@ -56,6 +65,9 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="术语库与过滤规则管理"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >

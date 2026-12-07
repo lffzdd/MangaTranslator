@@ -176,7 +176,11 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   return (
     <div className="h-full w-full flex items-center justify-center relative">
       <span className="absolute top-3 left-6 bg-slate-900/80 text-slate-300 text-xs font-mono px-3 py-1 rounded-full border border-slate-700 z-10">
-        {effectiveMode === "translated" ? "汉化成品（按住空格闪切原图）" : "原始生肉（按住空格闪切汉化）"}
+        {effectiveMode === "translated"
+          ? "汉化成品（按住空格闪切原图）"
+          : resultUrl
+          ? "原始生肉（按住空格闪切汉化）"
+          : "原始生肉（尚未翻译）"}
       </span>
       {singleUrl && !singleErr ? (
         <img

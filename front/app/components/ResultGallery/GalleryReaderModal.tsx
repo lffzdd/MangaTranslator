@@ -33,6 +33,7 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    setShowOriginal(false);
     const page = pages[currentIndex];
     setHydratedResult(page?.resultBlob || page?.resultThumbnail || null);
     setHydratedOriginal(page?.originalBlob || null);
@@ -95,7 +96,12 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
   if (!currentPage) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex flex-col select-none animate-in fade-in duration-150">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`审阅阅读器：${bookTitle}`}
+      className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex flex-col select-none animate-in fade-in duration-150"
+    >
       {/* Top Navbar */}
       <div className="h-13 px-5 border-b border-slate-800/80 bg-slate-900/90 flex items-center justify-between text-slate-200 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -136,8 +142,9 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            disabled={!hydratedResult}
             onClick={() => hydratedResult && downloadBlob(hydratedResult, currentPage.name)}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition"
           >
             <Icon icon="carbon:download" className="w-3.5 h-3.5" />
             保存当前页
@@ -175,12 +182,17 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
         </button>
 
         {/* Image Display */}
-        {currentUrl && (
+        {currentUrl ? (
           <img
             src={currentUrl}
             alt={currentPage.name}
             className="max-h-full max-w-full object-contain rounded shadow-2xl transition-all duration-75"
           />
+        ) : (
+          <div className="flex flex-col items-center gap-2.5 text-slate-400 text-xs">
+            <Icon icon="carbon:circle-dash" className="w-7 h-7 animate-spin text-indigo-400" />
+            <span>正在读取高清页面...</span>
+          </div>
         )}
 
         {/* Status Indicator Tag */}
@@ -195,6 +207,13 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
             {showOriginal ? "🔍 正在审阅生肉原图" : "✨ 汉化完成熟肉"}
           </span>
         </div>
+      </div>
+
+      {/* Footer shortcut tips */}
+      <div className="h-9 px-6 bg-slate-900/90 border-t border-slate-800 flex items-center justify-center text-slate-400 text-[11px] gap-6 shrink-0">
+        <span>按键翻页: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">←</kbd> <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">→</kbd></span>
+        {hasOriginal && <span>按住 <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Space</kbd> 闪切生肉原图</span>}
+        <span>退出: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Esc</kbd></span>
       </div>
     </div>
   );

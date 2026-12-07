@@ -120,12 +120,19 @@ export const CompareModal: React.FC<CompareModalProps> = ({
     return { totalDurationText: formatDurationMs(totalSec !== null ? totalSec * 1000 : null), phases: list };
   }, [durationMs, phaseBreakdown]);
 
-  // When a translated result arrives, automatically switch to split view
+  const hasResult = Boolean(resultBlob);
+
+  // Sync view mode cleanly across page navigation and live translation updates:
+  // - Untranslated raw pages (not loading/translating) show full-bleed original.
+  // - Translated or actively loading/translating pages open split view.
   useEffect(() => {
-    if (resultBlob && viewMode === "original") {
+    setIsSpacePressed(false);
+    if (!resultBlob && !isTranslating && !isLoadingResult) {
+      setViewMode("original");
+    } else if ((resultBlob || isTranslating || isLoadingResult) && viewMode === "original") {
       setViewMode("split");
     }
-  }, [resultBlob]);
+  }, [resultBlob, isTranslating, isLoadingResult]);
 
   // Keyboard navigation & hold Space to toggle original
   useEffect(() => {
@@ -136,14 +143,14 @@ export const CompareModal: React.FC<CompareModalProps> = ({
         onPrev();
       } else if (e.key === "ArrowRight" && hasNext && onNext) {
         onNext();
-      } else if (e.code === "Space" && !e.repeat) {
+      } else if (e.code === "Space" && !e.repeat && hasResult) {
         e.preventDefault();
         setIsSpacePressed(true);
-      } else if (e.key === "1") {
+      } else if (e.key === "1" && hasResult) {
         setViewMode("split");
-      } else if (e.key === "2") {
+      } else if (e.key === "2" && hasResult) {
         setViewMode("translated");
-      } else if (e.key === "3") {
+      } else if (e.key === "3" && hasResult) {
         setViewMode("original");
       }
     };
@@ -161,17 +168,21 @@ export const CompareModal: React.FC<CompareModalProps> = ({
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [onClose, onPrev, onNext, hasPrev, hasNext]);
+  }, [onClose, onPrev, onNext, hasPrev, hasNext, hasResult]);
 
-  // Holding Space in single view flips to opposite mode
-  const effectiveMode = isSpacePressed
-    ? viewMode === "original"
-      ? "translated"
-      : "original"
-    : viewMode;
+  // Holding Space in single view flips to opposite mode (only when a translated result exists)
+  const effectiveMode =
+    isSpacePressed && hasResult
+      ? viewMode === "original"
+        ? "translated"
+        : "original"
+      : viewMode;
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`对照预览：${fileName}`}
       className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex flex-col select-none"
       onClick={onClose}
     >
@@ -378,14 +389,20 @@ export const CompareModal: React.FC<CompareModalProps> = ({
           originalFile={originalFile}
           resultBlob={resultBlob}
           onFallbackLoadOriginal={onFallbackLoadOriginal}
+          isTranslating={isTranslating}
+          isLoadingResult={isLoadingResult}
         />
       </div>
 
       {/* Footer shortcut tips */}
       <div className="h-9 px-6 bg-slate-900/90 border-t border-slate-800 flex items-center justify-center text-slate-400 text-[11px] gap-6 shrink-0">
         <span>按键翻页: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">←</kbd> <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">→</kbd></span>
-        {resultBlob && <span>单图模式下按住 <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Space</kbd> 极速对比原图</span>}
-        <span>切换视图: <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">1</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">2</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">3</kbd></span>
+        {resultBlob && (
+          <>
+            <span>单图模式下按住 <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Space</kbd> 极速对比原图</span>
+            <span>切换视图: <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">1</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">2</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">3</kbd></span>
+          </>
+        )}
         <span>退出: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Esc</kbd></span>
       </div>
     </div>
