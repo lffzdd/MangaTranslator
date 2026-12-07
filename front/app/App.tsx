@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Header } from "@/components/Header";
-import { OptionsPanel } from "@/components/OptionsPanel";
+import { OptionsPanel, type InspectorIntent } from "@/components/OptionsPanel";
 import { ProjectDashboard } from "@/components/ProjectDashboard";
 import { ProjectHome } from "@/components/ProjectHome";
 import { ProjectWorkspace } from "@/components/ProjectWorkspace";
@@ -28,6 +28,7 @@ import {
 } from "@/utils/indexedDb";
 import { migrateIndexedDbV4 } from "@/api/migrateIndexedDb";
 import { type FinishedImage, type QueuedFile, type ComicProject, type LogEntry, processingStatuses } from "@/types";
+import type { ErrorRecoveryAction } from "@/utils/errorMessages";
 
 function isSameBackendState(a: BackendState, b: BackendState): boolean {
   if (a.status !== b.status) return false;
@@ -56,6 +57,7 @@ const AppContent: React.FC<AppContentProps> = ({
   // Navigation & View Mode
   const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "archive">("workspace");
   const [isInspectorOpen, setIsInspectorOpen] = useState(true);
+  const [inspectorIntent, setInspectorIntent] = useState<InspectorIntent | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
   const [latestLog, setLatestLog] = useState<LogEntry | null>(null);
@@ -90,6 +92,7 @@ const AppContent: React.FC<AppContentProps> = ({
     maxConcurrency,
     translationReadiness,
     vramProfile,
+    setVramProfile,
     translator,
     credentialFor,
   } = useSettings();
@@ -126,6 +129,8 @@ const AppContent: React.FC<AppContentProps> = ({
   // Translation Task Hook
   const {
     taskState,
+    activeProjectIdInTask,
+    activeVolumeIdInTask,
     files,
     fileStatuses,
     isLoadingPages,
@@ -188,7 +193,51 @@ const AppContent: React.FC<AppContentProps> = ({
     handleDeleteVolume,
     handleDashboardImport,
     handleChangeOutputFormat,
+    refreshProjects,
   } = projectManager;
+
+  // Refresh project statistics whenever switching into the archive bookshelf
+  // so completed pages, renames, or volume deletions are always up to date.
+  useEffect(() => {
+    if (activeTab === "archive") {
+      void refreshProjects();
+    }
+  }, [activeTab, refreshProjects]);
+
+  const handleRemediationAction = useCallback(
+    (action: Exclude<ErrorRecoveryAction, null>) => {
+      if (action === "low-vram") {
+        setVramProfile("low");
+        setImportNotice("已切换为「低显存防爆」模式（单页串行 + FP16 + 自动回收显存），可点击重试失败项。");
+        return;
+      }
+      setIsInspectorOpen(true);
+      const nonce = Date.now();
+      if (action === "open-keys") {
+        setInspectorIntent({ nonce, sections: ["translation"], openKeyManager: true });
+      } else if (action === "switch-model") {
+        setInspectorIntent({ nonce, sections: ["translation", "performance"] });
+      } else if (action === "open-models") {
+        setInspectorIntent({ nonce, sections: ["vision", "enhance"] });
+      }
+    },
+    [setVramProfile, setImportNotice]
+  );
+
+  const archiveCount =
+    projects.filter((p) => (p.finishedCount || 0) > 0).length +
+    (finishedImages.length > 0 ? 1 : 0);
+
+  const canHeaderExport =
+    activeTab === "workspace" &&
+    Boolean(activeProject) &&
+    ((viewMode === "project_studio" && finishedCountInWorkspace > 0) ||
+      (viewMode === "project_home" && (activeProject?.finishedCount || 0) > 0));
+
+  const runningVolumeIdForProject =
+    isProcessing && activeProject && activeProjectIdInTask === activeProject.id
+      ? activeVolumeIdInTask
+      : null;
 
   // Compare Lightbox Handlers
   const openCompareForFile = useCallback(
@@ -299,10 +348,24 @@ const AppContent: React.FC<AppContentProps> = ({
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         workspaceCount={projects.length}
-        archiveCount={projects.length + (finishedImages.length > 0 ? 1 : 0)}
+        archiveCount={archiveCount}
         isInspectorOpen={isInspectorOpen}
         setIsInspectorOpen={setIsInspectorOpen}
-        canExport={finishedCountInWorkspace > 0}
+        canExport={canHeaderExport}
+        onExportCbz={
+          canHeaderExport && activeProject
+            ? () =>
+                void handleExportProject(
+                  activeProject,
+                  viewMode === "project_studio" ? activeVolumeId || undefined : undefined
+                )
+            : undefined
+        }
+        onExportZip={
+          canHeaderExport
+            ? () => setActiveTab("archive")
+            : undefined
+        }
         backend={backend}
         showInspectorToggle={
           activeTab === "workspace" &&
@@ -349,6 +412,7 @@ const AppContent: React.FC<AppContentProps> = ({
               project={activeProject}
               volumes={volumes}
               volumeSortMode={activeProject.volumeSortMode ?? "auto"}
+              runningVolumeId={runningVolumeIdForProject}
               onBackToDashboard={handleBackToDashboard}
               onDeleteProject={() => handleDeleteProject(activeProject.id)}
               onOpenVolume={(volumeId) => void handleSelectVolume(volumeId)}
@@ -396,6 +460,9 @@ const AppContent: React.FC<AppContentProps> = ({
                   isCanceling={taskState === "canceling"}
                   canStartTranslation={translationReadiness.canStart}
                   startBlockedReason={translationReadiness.blockedReason}
+                  isInspectorOpen={isInspectorOpen}
+                  onOpenInspector={() => setIsInspectorOpen(true)}
+                  onRemediationAction={handleRemediationAction}
                   onBackToProject={() => void loadProjectHome(activeProject.id)}
                   onAddVolumeInputs={handleAddVolumeInputs}
                   onRenameProject={(title) => void handleRenameProject(activeProject.id, title)}
@@ -419,7 +486,10 @@ const AppContent: React.FC<AppContentProps> = ({
 
               {/* Right Inspector Panel (Pipeline Parameters directly from Context) */}
               {isInspectorOpen && (
-                <OptionsPanel backend={backend.status === "ready" ? backend : null} />
+                <OptionsPanel
+                  backend={backend.status === "ready" ? backend : null}
+                  inspectorIntent={inspectorIntent}
+                />
               )}
             </div>
           )
@@ -468,6 +538,7 @@ const AppContent: React.FC<AppContentProps> = ({
             fileName={compareState.fileName}
             isTranslating={isCurrentTranslating}
             pageStatus={liveFileStatus?.status}
+            pageError={liveFileStatus?.error}
             durationMs={liveFileStatus?.durationMs}
             phaseBreakdown={liveFileStatus?.phaseBreakdown}
             onClose={() => setCompareState(null)}

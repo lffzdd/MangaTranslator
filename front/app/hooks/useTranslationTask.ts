@@ -27,22 +27,7 @@ import {
   type TranslationJob,
 } from "@/api/client";
 import { getBlobUrl } from "@/utils/blobUrlCache";
-
-function friendlyTranslationError(message: string): string {
-  const normalized = message.toLowerCase();
-  if (normalized.includes("some method is already being executed") || normalized.includes("service busy")) {
-    return "本地翻译引擎正在处理其他任务，请稍后重试此页。";
-  }
-  if (normalized.includes("429") || normalized.includes("rate limit") || normalized.includes("resource_exhausted")) {
-    const modelMatch = message.match(/model[:\s]+['"]?([a-zA-Z0-9_.-]+)['"]?/i) || message.match(/models\/([a-zA-Z0-9_.-]+)/i);
-    const modelName = modelMatch ? modelMatch[1] : null;
-    const isDaily = normalized.includes("generaterequestsperday") || normalized.includes("per day") || normalized.includes("day");
-    const detail = modelName ? `当前模型 [${modelName}] ` : "";
-    const reason = isDaily ? "免费每日配额已耗尽" : "请求过于频繁或配额不足";
-    return `翻译服务限流（429）：${detail}${reason}。请在设置中切换模型（推荐 gemini-flash-latest 或 deepseek-chat）重试。`;
-  }
-  return message;
-}
+import { friendlyTranslationError } from "@/utils/errorMessages";
 
 export interface BatchTimingInfo {
   elapsedMs: number;
@@ -77,6 +62,7 @@ export function useTranslationTask({
   const [files, setFiles] = useState<QueuedFile[]>([]);
   const [fileStatuses, setFileStatuses] = useState<Map<string, FileStatus>>(new Map());
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeVolumeIdInTask, setActiveVolumeIdInTask] = useState<string | null>(null);
   const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
   const [batchTiming, setBatchTiming] = useState<BatchTimingInfo | null>(null);
 
@@ -226,7 +212,7 @@ export function useTranslationTask({
   const finishedCountInWorkspace = useMemo(() => {
     let cnt = 0;
     for (const st of fileStatuses.values()) {
-      if (st && st.status === "finished" && st.result instanceof Blob) cnt++;
+      if (st && st.status === "finished") cnt++;
     }
     return cnt;
   }, [fileStatuses]);
@@ -386,6 +372,7 @@ export function useTranslationTask({
       detachActiveStreams();
       setIsLoadingPages(true);
       setActiveProjectId(projectId);
+      setActiveVolumeIdInTask(volumeId);
       resultsRef.current.clear();
       pendingUpdatesRef.current.clear();
 
@@ -923,6 +910,8 @@ export function useTranslationTask({
 
   return {
     taskState,
+    activeProjectIdInTask: activeProjectId,
+    activeVolumeIdInTask,
     files,
     fileStatuses,
     isLoadingPages,

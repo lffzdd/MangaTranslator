@@ -52,7 +52,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
     for (const p of projects) {
       totalPages += p.pageCount || 0;
       totalFinished += p.finishedCount || 0;
-      totalVolumes += p.volumeCount || 1;
+      totalVolumes += p.volumeCount ?? 0;
     }
     return {
       totalProjects: projects.length,

@@ -13,8 +13,11 @@ interface VisionSectionProps {
   localModelStatuses: LocalModelStatus[];
   downloadingModel: string | null;
   modelDownloadProgress: string;
+  modelDownloadError: string | null;
+  clearModelDownloadError: () => void;
   isCheckingLocalModels: boolean;
   localModelStatusError: string | null;
+  refreshLocalModelStatus: () => Promise<void>;
   downloadModel: (component: LocalModelComponent, key: string) => Promise<void>;
   getLocalModelStatus: (component: LocalModelComponent, key: string) => LocalModelStatus | undefined;
 }
@@ -25,7 +28,11 @@ export const VisionSection: React.FC<VisionSectionProps> = ({
   backend,
   downloadingModel,
   modelDownloadProgress,
+  modelDownloadError,
+  clearModelDownloadError,
   isCheckingLocalModels,
+  localModelStatusError,
+  refreshLocalModelStatus,
   downloadModel,
   getLocalModelStatus,
 }) => {
@@ -103,6 +110,37 @@ export const VisionSection: React.FC<VisionSectionProps> = ({
             <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] text-indigo-700">
               <div className="font-semibold">正在下载本地模型</div>
               <div className="mt-0.5 break-all">{fetchStatusText("model_download", modelDownloadProgress, null, null)}</div>
+            </div>
+          )}
+
+          {modelDownloadError && (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-rose-900">本地模型下载失败</div>
+                <div className="mt-0.5 break-words">{modelDownloadError}</div>
+              </div>
+              <button
+                type="button"
+                onClick={clearModelDownloadError}
+                aria-label="关闭模型下载报错"
+                className="shrink-0 rounded p-0.5 text-rose-600 hover:bg-rose-100"
+              >
+                <Icon icon="carbon:close" className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {localModelStatusError && (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+              <span className="break-words">模型状态检测失败：{localModelStatusError}</span>
+              <button
+                type="button"
+                disabled={isCheckingLocalModels}
+                onClick={() => void refreshLocalModelStatus()}
+                className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+              >
+                重试
+              </button>
             </div>
           )}
 

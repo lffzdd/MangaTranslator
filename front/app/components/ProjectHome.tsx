@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { ComicProject, OutputFormat, ProjectVolume } from "@/types";
 
@@ -6,6 +6,7 @@ export interface ProjectHomeProps {
   project: ComicProject;
   volumes: ProjectVolume[];
   volumeSortMode: "auto" | "manual";
+  runningVolumeId?: string | null;
   onBackToDashboard: () => void;
   onDeleteProject: () => Promise<void>;
   onOpenVolume: (volumeId: string) => void;
@@ -25,6 +26,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
   project,
   volumes,
   volumeSortMode,
+  runningVolumeId = null,
   onBackToDashboard,
   onDeleteProject,
   onOpenVolume,
@@ -45,6 +47,15 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
   const [editingVolumeName, setEditingVolumeName] = useState("");
   const volumeInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setProjectTitle(project.title);
+    setIsRenamingProject(false);
+  }, [project.id, project.title]);
+
+  const runningVolume = runningVolumeId
+    ? volumes.find((v) => v.id === runningVolumeId) ?? null
+    : null;
 
   const submitProjectName = () => {
     const next = projectTitle.trim();
@@ -175,6 +186,27 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
       </header>
 
       <main className="mx-auto w-full max-w-7xl p-6">
+        {runningVolume && (
+          <div
+            role="status"
+            className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900 shadow-2xs"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Icon icon="carbon:in-progress" className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+              <span className="truncate font-semibold">
+                分卷「{runningVolume.name}」正在后台执行翻译任务
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenVolume(runningVolume.id)}
+              className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700 transition"
+            >
+              返回查看实时进度
+            </button>
+          </div>
+        )}
+
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -246,13 +278,21 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
             {volumes.map((volume, index) => {
               const progress = volume.pageCount > 0 ? Math.round((volume.finishedCount / volume.pageCount) * 100) : 0;
               const editing = editingVolumeId === volume.id;
+              const isRunning = runningVolumeId === volume.id;
               return (
-                <article key={volume.id} className="group overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md">
+                <article key={volume.id} className={`group overflow-hidden rounded-2xl border bg-white shadow-2xs transition hover:-translate-y-0.5 hover:shadow-md ${isRunning ? "border-indigo-400 ring-2 ring-indigo-500/20" : "border-slate-200 hover:border-indigo-300"}`}>
                   <button type="button" onClick={() => onOpenVolume(volume.id)} className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500">
                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-slate-100">
                       {volume.coverThumbnailUrl ? <img src={volume.coverThumbnailUrl} alt="" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" /> : <Icon icon="carbon:book" className="h-14 w-14 text-slate-300" />}
                       <span className="absolute left-3 top-3 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-bold text-white">卷 {index + 1}</span>
-                      <span className="absolute right-3 top-3 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-slate-700">{volume.pageCount} 页</span>
+                      {isRunning ? (
+                        <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-indigo-600/95 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                          <Icon icon="carbon:in-progress" className="h-3 w-3 animate-spin" />
+                          翻译中
+                        </span>
+                      ) : (
+                        <span className="absolute right-3 top-3 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-slate-700">{volume.pageCount} 页</span>
+                      )}
                     </div>
                     <div className="p-3.5">
                       {editing ? (

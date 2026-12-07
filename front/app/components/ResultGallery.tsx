@@ -44,7 +44,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState<"all" | "completed" | "in_progress">("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
-  const [selectedBook, setSelectedBook] = useState<ArchivedBook | null>(null);
+  const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ kind: "error" | "ok"; message: string } | null>(null);
   const [readerState, setReaderState] = useState<{
     bookTitle: string;
@@ -67,6 +67,13 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
     () => books.reduce((acc, b) => acc + (b.finishedPages || 0), 0),
     [books]
   );
+
+  const selectedBook = useMemo(
+    () => (selectedBookId ? books.find((b) => b.id === selectedBookId) ?? null : null),
+    [books, selectedBookId]
+  );
+
+  const hasActiveFilter = Boolean(search.trim()) || filterMode !== "all";
 
   const filteredBooks = useMemo(() => {
     return books.filter((b) => {
@@ -245,9 +252,26 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
             <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-500 mb-3">
               <Icon icon="carbon:book" className="w-7 h-7" />
             </div>
-            <h4 className="text-sm font-bold text-slate-800">{search ? "未找到匹配的已归档作品" : "书架暂无汉化作品"}</h4>
-            <p className="text-xs text-slate-400 mt-1 max-w-sm">在【工作区】完成翻译的漫画将自动归档收纳至此，支持全卷审阅与一键打包分发。</p>
-            {onGoToWorkspace && !search && (
+            <h4 className="text-sm font-bold text-slate-800">
+              {hasActiveFilter ? "当前筛选条件下暂无匹配作品" : "书架暂无汉化作品"}
+            </h4>
+            <p className="text-xs text-slate-400 mt-1 max-w-sm">
+              {hasActiveFilter
+                ? "请尝试更换关键词，或切换回「全部」查看书架中的所有已完成作品。"
+                : "在【工作区】完成翻译的漫画将自动归档收纳至此，支持全卷审阅与一键打包分发。"}
+            </p>
+            {hasActiveFilter ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setFilterMode("all");
+                }}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+              >
+                清除筛选条件
+              </button>
+            ) : onGoToWorkspace && (
               <button
                 type="button"
                 onClick={() => onGoToWorkspace()}
@@ -264,7 +288,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
               <BookCard
                 key={book.id}
                 book={book}
-                onInspectBook={(b) => setSelectedBook(b)}
+                onInspectBook={(b) => setSelectedBookId(b.id)}
                 onExportBook={handleExportBook}
                 onOpenInWorkspace={(id) => onGoToWorkspace?.(id)}
               />
@@ -273,7 +297,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
         ) : (
           <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-xs">
             {filteredBooks.map((b) => (
-              <div key={b.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer" onClick={() => setSelectedBook(b)}>
+              <div key={b.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer" onClick={() => setSelectedBookId(b.id)}>
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
                     <Icon icon="carbon:book" className="w-4 h-4" />
@@ -298,7 +322,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
       {selectedBook && (
         <BookDetailModal
           book={selectedBook}
-          onClose={() => setSelectedBook(null)}
+          onClose={() => setSelectedBookId(null)}
           onOpenReader={(pages, idx) => setReaderState({ bookTitle: selectedBook.title, pages, initialIndex: idx })}
           onExportVolume={handleExportVolume}
           onExportBook={handleExportBook}

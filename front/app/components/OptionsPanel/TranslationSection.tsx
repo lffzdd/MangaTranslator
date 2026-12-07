@@ -7,6 +7,8 @@ import {
   cloudTranslators,
   freeCloudTranslators,
   getTranslatorLabel,
+  needsManagedKey,
+  unsupportedCredentialReason,
 } from "@/config";
 import type { TranslatorKey } from "@/types";
 import type { BackendState } from "@/utils/backend";
@@ -48,10 +50,8 @@ export const TranslationSection: React.FC<TranslationSectionProps> = ({
     filterText,
   } = useSettings();
 
-  const isLlm =
-    translator === "deepseek" ||
-    translator === "gemini" ||
-    translator === "custom_openai";
+  const isLlm = needsManagedKey(translator);
+  const unsupportedReason = unsupportedCredentialReason(translator);
 
   const totalRules = preDict.length + postDict.length;
 
@@ -129,6 +129,30 @@ export const TranslationSection: React.FC<TranslationSectionProps> = ({
                 ))}
               </optgroup>
             </select>
+            {unsupportedReason && (
+              <div
+                role="alert"
+                className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 space-y-2"
+              >
+                <p className="leading-relaxed font-medium">{unsupportedReason}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setTranslator("custom_openai")}
+                    className="rounded-md border border-amber-300 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 transition"
+                  >
+                    切换为自定义 OpenAI 接口
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTranslator("deepseek")}
+                    className="rounded-md bg-indigo-600 px-2 py-1 font-semibold text-white hover:bg-indigo-700 transition"
+                  >
+                    切换为 DeepSeek
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Rules & Dictionary Hub Trigger */}

@@ -335,7 +335,7 @@ export function KeyManagerModal({
               </div>
               <h3 className="text-sm font-semibold text-slate-800">尚未保存任何 API Key</h3>
               <p className="text-xs text-slate-400 mt-1 max-w-[280px]">
-                添加后可一键切换不同账户，密钥安全存放于 macOS 钥匙串中。
+                添加后可一键切换不同账户，密钥安全存放于系统钥匙串中。
               </p>
               <button
                 type="button"

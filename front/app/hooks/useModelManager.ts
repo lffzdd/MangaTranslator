@@ -44,7 +44,9 @@ export function useModelManager({
   const [localModelStatusError, setLocalModelStatusError] = useState<string | null>(null);
   const [downloadingModel, setDownloadingModel] = useState<string | null>(null);
   const [modelDownloadProgress, setModelDownloadProgress] = useState("");
+  const [modelDownloadError, setModelDownloadError] = useState<string | null>(null);
   const localModelRequestId = useRef(0);
+  const autoFetchedKeyRef = useRef<string | null>(null);
 
   const refreshModels = useCallback(async (announce = true) => {
     if (!credentialHandle) {
@@ -82,7 +84,24 @@ export function useModelManager({
     const { models } = getAvailableModels(translator);
     setAvailableModels(models);
     setModelNotice(null);
-  }, [translator]);
+    // Keep llmModel aligned with cached provider models so the dropdown never
+    // visually shows models[0] while React state remains "".
+    if (models.length > 0) {
+      setLlmModel((current) => (current && models.includes(current) ? current : models[0]));
+    }
+  }, [translator, setLlmModel]);
+
+  // When a managed key becomes active and no cached models exist for this
+  // translator yet, fetch once automatically so the user does not hit a
+  // hidden extra click before starting translation.
+  useEffect(() => {
+    if (!credentialHandle || !activeKeyProfileId) return;
+    if (availableModels.length > 0) return;
+    const fetchKey = `${translator}|${activeKeyProfileId}`;
+    if (autoFetchedKeyRef.current === fetchKey) return;
+    autoFetchedKeyRef.current = fetchKey;
+    void refreshModels(false);
+  }, [translator, credentialHandle, activeKeyProfileId, availableModels.length, refreshModels]);
 
   const refreshLocalModelStatus = useCallback(async () => {
     if (!backend || backend.status !== "ready") {
@@ -129,20 +148,28 @@ export function useModelManager({
       if (!backend || backend.status !== "ready") return;
       const downloadKey = `${component}:${key}`;
       setDownloadingModel(downloadKey);
+      setModelDownloadError(null);
       setModelDownloadProgress("准备下载…");
       try {
         await downloadLocalModel(backend, component, key, (progress) =>
           setModelDownloadProgress(progress)
         );
+        setModelDownloadProgress("");
         await refreshLocalModelStatus();
       } catch (error) {
-        setModelDownloadProgress(error instanceof Error ? error.message : "模型下载失败");
+        const msg = error instanceof Error ? error.message : "模型下载失败";
+        setModelDownloadError(msg);
+        setModelDownloadProgress("");
       } finally {
         setDownloadingModel(null);
       }
     },
     [backend, refreshLocalModelStatus]
   );
+
+  const clearModelDownloadError = useCallback(() => {
+    setModelDownloadError(null);
+  }, []);
 
   return {
     availableModels,
@@ -154,6 +181,8 @@ export function useModelManager({
     localModelStatusError,
     downloadingModel,
     modelDownloadProgress,
+    modelDownloadError,
+    clearModelDownloadError,
     refreshLocalModelStatus,
     getLocalModelStatus,
     downloadModel,
