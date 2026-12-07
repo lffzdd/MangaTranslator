@@ -411,6 +411,77 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.get(first["id"])["state"], "completed")
         self.assertEqual(self.manager.get(second["id"])["state"], "completed")
 
+    async def test_cancel_unwinds_inflight_pages_and_preserves_existing_finished_result(self) -> None:
+        # pg1 already has a saved translated result; pg2 has never been translated.
+        self.storage.save_page_result("pg1", b"previous-good-result")
+        self.storage.save_page(
+            {"id": "pg2", "projectId": "p1", "volumeId": "v1", "name": "2.png", "pageIndex": 1, "globalOrder": 1},
+            b"orig2",
+            None,
+        )
+        entered = asyncio.Event()
+
+        async def blocking_translate(source, config, credential, progress, cancellation, resume_gate):
+            await progress("inpainting", 0.5)
+            entered.set()
+            await asyncio.sleep(30)
+            return b"never"
+
+        self.pipeline.translate = blocking_translate
+        job = self.manager.submit("p1", ["pg1", "pg2"], {"concurrency": 2}, None)
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        canceled = await self.manager.cancel(job["id"])
+
+        self.assertEqual(canceled["state"], "canceled")
+        self.assertTrue(all(p["state"] == "canceled" for p in canceled["pages"]), canceled["pages"])
+        # pg1 kept its previous valid result and remains 'finished' for export; pg2 is cleanly reset.
+        self.assertEqual(self.storage.get_page("pg1")["status"], "finished")
+        self.assertIsNone(self.storage.get_page("pg2")["status"])
+
+    async def test_pause_quiescence_not_satisfied_by_pre_admission_waiting_pages(self) -> None:
+        self.manager.pause_quiesce_seconds = 1.0
+        self.storage.save_page(
+            {"id": "pg2", "projectId": "p1", "volumeId": "v1", "name": "2.png", "pageIndex": 1, "globalOrder": 1},
+            b"orig2",
+            None,
+        )
+        self.storage.save_page(
+            {"id": "pg3", "projectId": "p1", "volumeId": "v1", "name": "3.png", "pageIndex": 2, "globalOrder": 2},
+            b"orig3",
+            None,
+        )
+        p1_started = asyncio.Event()
+        p2_finished = asyncio.Event()
+        release_p1 = asyncio.Event()
+        p1_done_stage = False
+
+        async def staggered_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal p1_done_stage
+            if source == b"original":
+                p1_started.set()
+                await release_p1.wait()
+                p1_done_stage = True
+                await progress("translation", 0.5)
+                return b"done1"
+            await p1_started.wait()
+            p2_finished.set()
+            return b"done-fast"
+
+        self.pipeline.translate = staggered_translate
+        # in_flight=2 with 3 pages: pg1 & pg2 enter, pg3 waits on page_slots.
+        job = self.manager.submit("p1", ["pg1", "pg2", "pg3"], {"concurrency": 2, "prefetch_concurrency": 2}, None)
+        await asyncio.wait_for(p1_started.wait(), timeout=2.0)
+        await asyncio.wait_for(p2_finished.wait(), timeout=2.0)
+        pause_task = asyncio.create_task(self.manager.pause(job["id"]))
+        await asyncio.sleep(0.08)
+        # pg3 woke into wait_if_paused() when pg2 exited, but pg1 is still active -> pause must NOT finish yet!
+        self.assertFalse(pause_task.done())
+        release_p1.set()
+        paused = await asyncio.wait_for(pause_task, timeout=2.0)
+        self.assertTrue(p1_done_stage)
+        self.assertEqual(paused["state"], "paused")
+        await self.manager.cancel(job["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

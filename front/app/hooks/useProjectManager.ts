@@ -47,6 +47,35 @@ import { importComicInputs, type ImportProgress } from "@/utils/comicArchive";
 
 const COVER_THUMBNAIL_VERSION = 2;
 
+function isDurableCoverUrl(url?: string | null): boolean {
+  return Boolean(url) && !url!.startsWith("blob:");
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function resolveDurableCoverUrl(page: ComicProjectPage): Promise<string> {
+  if (isDurableCoverUrl(page.originalThumbnailUrl)) {
+    return page.originalThumbnailUrl!;
+  }
+  if (page.originalThumbnail instanceof Blob && page.originalThumbnail.size > 0) {
+    return blobToDataUrl(page.originalThumbnail);
+  }
+  if (page.originalBlob instanceof Blob && page.originalBlob.size > 0) {
+    const coverFile = new File([page.originalBlob], page.name, {
+      type: page.originalBlob.type || "image/png",
+    });
+    return generateCoverThumbnail(coverFile);
+  }
+  return "";
+}
+
 
 
 async function generateCoverThumbnail(file: File): Promise<string> {
@@ -213,7 +242,11 @@ export function useProjectManager(
 
       const syncedProject = await syncProjectStatsDB(project.id);
 
-      if (!syncedProject || syncedProject.coverThumbnailVersion === COVER_THUMBNAIL_VERSION) {
+      if (
+        !syncedProject ||
+        (syncedProject.coverThumbnailVersion === COVER_THUMBNAIL_VERSION &&
+          isDurableCoverUrl(syncedProject.coverThumbnailUrl))
+      ) {
 
         return syncedProject;
 
@@ -225,13 +258,8 @@ export function useProjectManager(
 
       if (!firstPage) return syncedProject;
 
-      let coverThumbnailUrl = firstPage.originalThumbnailUrl || "";
-      if (!coverThumbnailUrl && firstPage.originalBlob) {
-        const coverFile = new File([firstPage.originalBlob], firstPage.name, {
-          type: firstPage.originalBlob.type || "image/png",
-        });
-        coverThumbnailUrl = await generateCoverThumbnail(coverFile);
-      }
+      const coverThumbnailUrl = await resolveDurableCoverUrl(firstPage);
+      if (!coverThumbnailUrl) return syncedProject;
 
       const updatedProject = {
 
@@ -377,7 +405,7 @@ export function useProjectManager(
 
         if (
 
-          volume.coverThumbnailUrl &&
+          isDurableCoverUrl(volume.coverThumbnailUrl) &&
 
           volume.coverThumbnailVersion === COVER_THUMBNAIL_VERSION
 
@@ -385,13 +413,8 @@ export function useProjectManager(
 
         if (!firstPage) return volume;
 
-        let coverThumbnailUrl = firstPage.originalThumbnailUrl || "";
-        if (!coverThumbnailUrl && firstPage.originalBlob) {
-          const coverFile = new File([firstPage.originalBlob], firstPage.name, {
-            type: firstPage.originalBlob.type || "image/png",
-          });
-          coverThumbnailUrl = await generateCoverThumbnail(coverFile);
-        }
+        const coverThumbnailUrl = await resolveDurableCoverUrl(firstPage);
+        if (!coverThumbnailUrl) return volume;
         return {
           ...volume,
           coverThumbnailUrl,
@@ -787,12 +810,18 @@ export function useProjectManager(
       // 2. Client-side fallback for offline/browser mode
 
       const pages = await loadProjectPagesDB(projectToExport.id, volumeId);
+      const projectVols = volumeId ? [] : await loadVolumesByProjectDB(projectToExport.id);
+      const volumeOrderMap = new Map(projectVols.map((v, idx) => [v.id, v.order ?? idx]));
 
-      const finishedPages = pages.filter(
-
-        (p) => p.status === "finished" || p.resultBlob instanceof Blob || Boolean(p.resultThumbnailUrl)
-
-      );
+      const finishedPages = pages
+        .filter(
+          (p) => p.status === "finished" || p.resultBlob instanceof Blob || Boolean(p.resultThumbnailUrl)
+        )
+        .sort((a, b) => {
+          const volDiff = (volumeOrderMap.get(a.volumeId) ?? 0) - (volumeOrderMap.get(b.volumeId) ?? 0);
+          if (volDiff !== 0) return volDiff;
+          return (a.pageIndex ?? 0) - (b.pageIndex ?? 0);
+        });
 
 
 
@@ -810,7 +839,7 @@ export function useProjectManager(
 
       const exportItems = await Promise.all(
 
-        finishedPages.map(async (p) => {
+        finishedPages.map(async (p, sequentialIndex) => {
 
           let blob = p.resultBlob instanceof Blob ? p.resultBlob : null;
 
@@ -826,7 +855,7 @@ export function useProjectManager(
 
             blob: blob!,
 
-            pageIndex: p.pageIndex,
+            pageIndex: sequentialIndex,
 
           };
 
@@ -992,6 +1021,10 @@ export function useProjectManager(
 
         setImportNotice([summary, ...result.errors].join("；"));
 
+      } catch (error) {
+        console.error("导入分卷失败:", error);
+        setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
+        void loadProjectHome(activeProjectId).catch(() => {});
       } finally {
 
         setImportProgress(null);
@@ -1186,6 +1219,10 @@ export function useProjectManager(
 
         setImportNotice(result.errors.length ? result.errors.join("；") : null);
 
+      } catch (error) {
+        console.error("导入作品失败:", error);
+        setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
+        void refreshProjects().catch(() => {});
       } finally {
 
         setImportProgress(null);

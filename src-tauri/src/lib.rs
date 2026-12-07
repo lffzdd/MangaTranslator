@@ -11,6 +11,110 @@ use std::{
 };
 use tauri::Manager;
 
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    type Handle = *mut c_void;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            h_job: Handle,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    pub struct KillOnCloseJob(Handle);
+
+    // Win32 job handles are process-wide kernel handles and safe to send across threads.
+    unsafe impl Send for KillOnCloseJob {}
+
+    impl KillOnCloseJob {
+        pub fn new() -> Option<Self> {
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let mut info = JobObjectExtendedLimitInformation::default();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    &info as *const _ as *const c_void,
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(handle);
+                    return None;
+                }
+                Some(Self(handle))
+            }
+        }
+
+        pub fn assign(&self, child: &Child) -> bool {
+            unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as Handle) != 0 }
+        }
+    }
+
+    impl Drop for KillOnCloseJob {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackendInfo {
@@ -21,31 +125,82 @@ struct BackendInfo {
 struct ManagedBackend {
     child: Child,
     info: BackendInfo,
+    port: u16,
+    terminated: bool,
     #[cfg(unix)]
     pgid: i32,
+    #[cfg(windows)]
+    _job: Option<win_job::KillOnCloseJob>,
 }
 
 impl ManagedBackend {
+    fn request_graceful_shutdown(&self) {
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", self.port)) {
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(300)));
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+            let request = format!(
+                "POST /v1/internal/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Manga-Translator-Nonce: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                self.info.nonce
+            );
+            let _ = stream.write_all(request.as_bytes());
+            let mut buf = [0_u8; 64];
+            let _ = stream.read(&mut buf);
+        }
+    }
+
+    fn wait_for_exit(&mut self, max_wait_ms: u64) -> bool {
+        let mut waited = 0_u64;
+        while waited < max_wait_ms {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return true;
+            }
+            let step = 50_u64.min(max_wait_ms - waited);
+            std::thread::sleep(std::time::Duration::from_millis(step));
+            waited += step;
+        }
+        self.child.try_wait().ok().flatten().is_some()
+    }
+
     fn terminate_group(&mut self) {
+        if self.terminated {
+            return;
+        }
+        self.terminated = true;
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+
+        // Ask uvicorn/FastAPI for a graceful lifespan shutdown first so SQLite,
+        // active jobs, and model wrappers unwind cleanly on Windows and Unix.
+        self.request_graceful_shutdown();
+        if self.wait_for_exit(1500) {
+            return;
+        }
+
         #[cfg(unix)]
         {
             if self.pgid > 0 {
                 unsafe {
                     libc::kill(-self.pgid, libc::SIGTERM);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                unsafe {
-                    libc::kill(-self.pgid, libc::SIGKILL);
+                if !self.wait_for_exit(500) {
+                    unsafe {
+                        libc::kill(-self.pgid, libc::SIGKILL);
+                    }
                 }
             }
         }
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let _ = Command::new("taskkill")
+                .creation_flags(CREATE_NO_WINDOW)
                 .args(["/PID", &self.child.id().to_string(), "/T", "/F"])
                 .status();
         }
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -55,7 +210,27 @@ impl Drop for ManagedBackend {
     }
 }
 
-struct BackendProcess(Mutex<Option<ManagedBackend>>);
+struct BackendSlot {
+    managed: bool,
+    process: Option<ManagedBackend>,
+}
+
+struct BackendProcess {
+    slot: Mutex<BackendSlot>,
+    restart_lock: Mutex<()>,
+}
+
+impl BackendProcess {
+    fn new() -> Self {
+        Self {
+            slot: Mutex::new(BackendSlot {
+                managed: false,
+                process: None,
+            }),
+            restart_lock: Mutex::new(()),
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,9 +379,10 @@ async fn activate_key_profile(
         .ok_or("找不到要启用的 Key 记录")?;
     let secret = read_key_secret(&app, &id)?;
     let info = state
-        .0
+        .slot
         .lock()
         .map_err(|_| "本地引擎状态锁已损坏")?
+        .process
         .as_ref()
         .map(|backend| backend.info.clone())
         .ok_or("本地引擎尚未启动")?;
@@ -525,31 +701,46 @@ fn delete_key_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
     write_profiles(&app, &profiles)
 }
 
-fn project_root() -> PathBuf {
-    if let Some(root) = std::env::var_os("MANGA_TRANSLATOR_ROOT").map(PathBuf::from) {
+fn resolve_project_root(
+    env_root: Option<PathBuf>,
+    resource_dir: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    manifest_parent: PathBuf,
+) -> PathBuf {
+    if let Some(root) = env_root {
         return root;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            // A released app must prefer its bundled sources over the build
-            // machine's checkout, which might no longer exist on another Mac.
-            for candidate in [
-                parent.join("../Resources/_up_"),
-                parent.join("../Resources"),
-                parent.to_path_buf(),
-                parent.join(".."),
-            ] {
-                if candidate.join("server/main.py").exists() {
-                    return candidate;
-                }
-            }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res_dir) = resource_dir {
+        candidates.push(res_dir.join("_up_"));
+        candidates.push(res_dir);
+    }
+    if let Some(parent) = exe_dir {
+        // Tauri v2 bundles `../server` etc. into `_up_` on Windows/Linux and
+        // `../Resources/_up_` on macOS. Always prefer bundled resources over
+        // the build machine's checkout path.
+        candidates.push(parent.join("_up_"));
+        candidates.push(parent.join("../Resources/_up_"));
+        candidates.push(parent.join("../Resources"));
+        candidates.push(parent.clone());
+        candidates.push(parent.join(".."));
+    }
+    for candidate in candidates {
+        if candidate.join("server/main.py").exists() {
+            return candidate;
         }
     }
-    let manifest_parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    if manifest_parent.join("server/main.py").exists() {
-        return manifest_parent;
-    }
     manifest_parent
+}
+
+fn project_root(app: &tauri::AppHandle) -> PathBuf {
+    let env_root = std::env::var_os("MANGA_TRANSLATOR_ROOT").map(PathBuf::from);
+    let resource_dir = app.path().resource_dir().ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let manifest_parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    resolve_project_root(env_root, resource_dir, exe_dir, manifest_parent)
 }
 
 fn model_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -784,74 +975,156 @@ fn wait_for_engine(child: &mut Child, port: u16, nonce: &str) -> Result<(), Stri
     Err("Python 引擎启动后未能在 120 秒内通过身份健康检查".to_string())
 }
 
-fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
-    let root = project_root();
-    let model_dir = model_cache_dir(app)?;
-    let app_data_dir = data_dir(app)?;
-    let python = embedded_python(app, &root)?;
+fn spawn_backend_once(
+    root: &Path,
+    python: &Path,
+    model_dir: &Path,
+    app_data_dir: &Path,
+) -> Result<ManagedBackend, String> {
     let port = reserve_loopback_port()?;
     let nonce = generate_nonce()?;
     let port_text = port.to_string();
     let model_dir_text = model_dir.to_string_lossy().into_owned();
     let data_dir_text = app_data_dir.to_string_lossy().into_owned();
-    let mut command = Command::new(&python);
+    let mut command = Command::new(python);
     command
-        .current_dir(&root)
+        .current_dir(root)
         .env("MT_WEB_NONCE", &nonce)
         .args([
-        "server/main.py",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &port_text,
-        "--device",
-        "limited",
-        "--data-dir",
-        &data_dir_text,
-        "--model-dir",
-        &model_dir_text,
-    ]);
+            "server/main.py",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port_text,
+            "--device",
+            "limited",
+            "--data-dir",
+            &data_dir_text,
+            "--model-dir",
+            &model_dir_text,
+        ]);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command.spawn().map_err(|error| {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command.spawn().map_err(|error| {
         format!(
             "无法启动内置 Python 引擎 (路径 {:?})：{error}",
             python
         )
     })?;
-    if let Err(error) = wait_for_engine(&mut child, port, &nonce) {
-        let _ = child.kill();
-        return Err(error);
-    }
     #[cfg(unix)]
     let pgid = child.id() as i32;
+    #[cfg(windows)]
+    let job = win_job::KillOnCloseJob::new().filter(|j| j.assign(&child));
 
-    Ok(ManagedBackend {
+    let mut managed = ManagedBackend {
         child,
         info: BackendInfo {
             base_url: format!("http://127.0.0.1:{port}"),
-            nonce,
+            nonce: nonce.clone(),
         },
+        port,
+        terminated: false,
         #[cfg(unix)]
         pgid,
-    })
+        #[cfg(windows)]
+        _job: job,
+    };
+    if let Err(error) = wait_for_engine(&mut managed.child, port, &nonce) {
+        managed.terminate_group();
+        return Err(error);
+    }
+    Ok(managed)
+}
+
+fn start_backend(app: &tauri::AppHandle) -> Result<ManagedBackend, String> {
+    let root = project_root(app);
+    let model_dir = model_cache_dir(app)?;
+    let app_data_dir = data_dir(app)?;
+    let python = embedded_python(app, &root)?;
+    match spawn_backend_once(&root, &python, &model_dir, &app_data_dir) {
+        Ok(managed) => Ok(managed),
+        Err(first_error) if first_error.contains("在握手前退出") => {
+            // Retry once with a fresh ephemeral port in case of a loopback bind collision.
+            spawn_backend_once(&root, &python, &model_dir, &app_data_dir)
+                .map_err(|second| format!("{first_error}；重试失败：{second}"))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[tauri::command]
-fn backend_info(app: tauri::AppHandle, state: tauri::State<'_, BackendProcess>) -> Result<Option<BackendInfo>, String> {
-    let mut guard = state.0.lock().map_err(|_| "本地引擎状态锁已损坏")?;
-    let exited = match guard.as_mut() {
-        Some(backend) => backend.child.try_wait().map_err(|error| error.to_string())?.is_some(),
-        None => false,
-    };
-    if exited {
-        guard.take();
-        guard.replace(start_backend(&app)?);
+async fn backend_info(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, BackendProcess>,
+) -> Result<Option<BackendInfo>, String> {
+    {
+        let mut guard = state.slot.lock().map_err(|_| "本地引擎状态锁已损坏")?;
+        if !guard.managed {
+            return Ok(None);
+        }
+        if let Some(backend) = guard.process.as_mut() {
+            if backend
+                .child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Ok(Some(backend.info.clone()));
+            }
+        }
     }
-    Ok(guard.as_ref().map(|backend| backend.info.clone()))
+
+    let app_for_restart = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_restart.state::<BackendProcess>();
+        let _restart_guard = state
+            .restart_lock
+            .lock()
+            .map_err(|_| "本地引擎重启锁已损坏")?;
+
+        let dead_backend = {
+            let mut guard = state.slot.lock().map_err(|_| "本地引擎状态锁已损坏")?;
+            if !guard.managed {
+                return Ok(None);
+            }
+            if let Some(backend) = guard.process.as_mut() {
+                if backend
+                    .child
+                    .try_wait()
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+                {
+                    return Ok(Some(backend.info.clone()));
+                }
+            }
+            guard.process.take()
+        };
+        if let Some(mut dead) = dead_backend {
+            dead.terminate_group();
+        }
+
+        // Start outside `slot` lock so credential calls and app exit never block for 120s.
+        let started = start_backend(&app_for_restart)?;
+        let info = started.info.clone();
+        let mut guard = state.slot.lock().map_err(|_| "本地引擎状态锁已损坏")?;
+        if !guard.managed {
+            drop(started);
+            return Ok(None);
+        }
+        guard.process = Some(started);
+        Ok(Some(info))
+    })
+    .await
+    .map_err(|error| format!("本地引擎重启任务异常: {error}"))?
 }
 
 #[tauri::command]
@@ -879,7 +1152,7 @@ async fn open_logs_window(app: tauri::AppHandle) -> Result<(), String> {
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(BackendProcess(Mutex::new(None)))
+        .manage(BackendProcess::new())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             backend_info,
@@ -895,11 +1168,9 @@ pub fn run() {
         .setup(|app| {
             if std::env::var("TAURI_SKIP_BACKEND").as_deref() != Ok("1") {
                 let process = start_backend(app.handle()).map_err(std::io::Error::other)?;
-                app.state::<BackendProcess>()
-                    .0
-                    .lock()
-                    .unwrap()
-                    .replace(process);
+                let mut guard = app.state::<BackendProcess>().slot.lock().unwrap();
+                guard.managed = true;
+                guard.process = Some(process);
             }
             Ok(())
         })
@@ -908,10 +1179,17 @@ pub fn run() {
         .run(|app, event| {
             match event {
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
-                    if let Ok(mut guard) = app.state::<BackendProcess>().0.lock() {
-                        if let Some(mut process) = guard.take() {
-                            process.terminate_group();
-                        }
+                    let process = app
+                        .state::<BackendProcess>()
+                        .slot
+                        .lock()
+                        .ok()
+                        .and_then(|mut guard| {
+                            guard.managed = false;
+                            guard.process.take()
+                        });
+                    if let Some(mut process) = process {
+                        process.terminate_group();
                     }
                 }
                 _ => {}
@@ -1033,5 +1311,29 @@ mod tests {
         assert_eq!(runtime_archive_parts(&archive_path).unwrap().len(), 2);
         assert_eq!(verified_runtime_digest(&archive_path).unwrap(), format!("{digest:x}"));
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn resolve_project_root_prefers_windows_up_bundle_over_manifest() {
+        let base = std::env::temp_dir().join(format!(
+            "manga-translator-root-test-{}-{}",
+            std::process::id(),
+            generate_nonce().unwrap()
+        ));
+        let exe_dir = base.join("install");
+        let bundled = exe_dir.join("_up_");
+        fs::create_dir_all(bundled.join("server")).unwrap();
+        fs::write(bundled.join("server/main.py"), b"# bundled").unwrap();
+        let fake_manifest = base.join("missing-checkout");
+
+        let resolved = resolve_project_root(None, Some(exe_dir.clone()), Some(exe_dir), fake_manifest);
+        assert_eq!(resolved, bundled);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_object_initializes_kill_on_close() {
+        assert!(win_job::KillOnCloseJob::new().is_some());
     }
 }

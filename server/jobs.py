@@ -53,6 +53,12 @@ class JobRuntime:
         self.active_pages = max(0, self.active_pages - 1)
         self._refresh_quiesced()
 
+    async def wait_if_paused(self) -> None:
+        """Wait on the resume gate before a page has been admitted to active_pages."""
+        if self.resume_gate.is_set():
+            return
+        await self.resume_gate.wait()
+
     async def park(self) -> None:
         """Wait on the gate while counting towards pause quiescence."""
         if self.resume_gate.is_set():
@@ -114,6 +120,26 @@ class JobManager:
                 return True
         return False
 
+    def _try_update_project_status(self, project_id: str | None, status: str) -> None:
+        if not project_id:
+            return
+        with contextlib.suppress(KeyError):
+            self.storage.update_project_status(project_id, status)
+
+    def list_project_jobs(self, project_id: str, active_only: bool = False) -> list[dict[str, Any]]:
+        return self.storage.list_project_jobs(project_id, active_only=active_only)
+
+    async def cancel_project_jobs(self, project_id: str) -> None:
+        """Cancel all active jobs associated with a project before deleting it."""
+        target_ids = [
+            job_id
+            for job_id, runtime in list(self._runtimes.items())
+            if runtime.project_id == project_id
+        ]
+        for job_id in target_ids:
+            with contextlib.suppress(Exception):
+                await self.cancel(job_id)
+
     def submit(self, project_id: str | None, page_ids: list[str], config: dict[str, Any], credential_handle: str | None = None) -> dict[str, Any]:
         if not page_ids:
             raise ValueError("a job needs at least one page")
@@ -158,7 +184,7 @@ class JobManager:
             return current
         self.storage.update_job_state(job_id, "paused")
         if current["projectId"] and not self._has_other_active_project_job(current["projectId"], job_id):
-            self.storage.update_project_status(current["projectId"], "paused")
+            self._try_update_project_status(current["projectId"], "paused")
         await self._emit(job_id, None, "paused", None, None)
         return self.get(job_id)
 
@@ -168,9 +194,8 @@ class JobManager:
         if current["state"] != "paused":
             raise ValueError("only a paused job can be resumed")
         self.storage.update_job_state(job_id, "running")
-        if current["projectId"]:
-            self.storage.update_project_status(current["projectId"], "translating")
         runtime.resume()
+        self._try_update_project_status(current["projectId"], "translating")
         await self._emit(job_id, None, "running", None, None)
         return self.get(job_id)
 
@@ -178,7 +203,16 @@ class JobManager:
         current = self.get(job_id)
         if current["state"] in TERMINAL_STATES:
             return current
-        runtime = self._runtime(job_id)
+        runtime = self._runtimes.get(job_id)
+        if runtime is None:
+            # Defensive recovery if a non-terminal job has no active runtime
+            # (e.g. orphaned row); never trap the user in an uncancellable 409.
+            self.storage.cancel_unfinished_job_pages(job_id)
+            self.storage.update_job_state(job_id, "canceled")
+            if current["projectId"] and not self._has_other_active_project_job(current["projectId"], job_id):
+                self._try_update_project_status(current["projectId"], "idle")
+            await self._emit(job_id, None, "canceled", None, None)
+            return self.get(job_id)
         self.storage.update_job_state(job_id, "canceling")
         runtime.cancellation.set()
         runtime.resume()
@@ -187,9 +221,15 @@ class JobManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await runtime.task
         # _run owns the final state transition. Waiting above guarantees the
-        # job task has unwound before this call returns.
+        # job task has unwound before this call returns; handle the edge case
+        # where the task was canceled before _run entered its try block.
+        if self._runtimes.get(job_id) is runtime and (runtime.task is None or runtime.task.done()):
+            self._runtimes.pop(job_id, None)
         if self.get(job_id)["state"] == "canceling":
+            self.storage.cancel_unfinished_job_pages(job_id)
             self.storage.update_job_state(job_id, "canceled")
+            if current["projectId"] and not self._has_other_active_project_job(current["projectId"], job_id):
+                self._try_update_project_status(current["projectId"], "idle")
             await self._emit(job_id, None, "canceled", None, None)
         return self.get(job_id)
 
@@ -200,12 +240,13 @@ class JobManager:
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
 
-    def retry_failed(self, job_id: str) -> dict[str, Any]:
+    def retry_failed(self, job_id: str, credential_handle: str | None = None) -> dict[str, Any]:
         previous = self.get(job_id)
         failed = [page["pageId"] for page in previous["pages"] if page["state"] in {"failed", "interrupted"}]
         if not failed:
             raise ValueError("job has no failed pages")
-        return self.submit(previous["projectId"], failed, previous["config"], previous["credentialHandle"])
+        effective_handle = credential_handle if credential_handle is not None else previous["credentialHandle"]
+        return self.submit(previous["projectId"], failed, previous["config"], effective_handle)
 
     async def events(self, job_id: str, after_seq: int = 0) -> AsyncIterator[dict[str, Any]]:
         self.storage.get_job(job_id)
@@ -257,7 +298,7 @@ class JobManager:
             if self.get(job_id)["state"] in {"queued", "running"}:
                 self.storage.update_job_state(job_id, "running")
             if job["projectId"]:
-                self.storage.update_project_status(job["projectId"], "translating")
+                self._try_update_project_status(job["projectId"], "translating")
             await self._emit(job_id, None, "running", 0.0, None)
             pages = job["pages"]
             config = job["config"] or {}
@@ -273,11 +314,11 @@ class JobManager:
                 nonlocal completed
                 page_id = page_ref["pageId"]
                 async with page_slots:
-                    await runtime.park()
+                    await runtime.wait_if_paused()
                     if runtime.cancellation.is_set():
                         raise asyncio.CancelledError
                     async with self._page_guard(page_id):
-                        await runtime.park()
+                        await runtime.wait_if_paused()
                         if runtime.cancellation.is_set():
                             raise asyncio.CancelledError
                         self.storage.update_job_page(job_id, page_id, "running")
@@ -376,18 +417,19 @@ class JobManager:
             final = "failed" if any(page["state"] == "failed" for page in self.get(job_id)["pages"]) else "completed"
             self.storage.update_job_state(job_id, final)
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
-                self.storage.update_project_status(job["projectId"], "error" if final == "failed" else "completed")
+                self._try_update_project_status(job["projectId"], "error" if final == "failed" else "completed")
             await self._emit(job_id, None, final, 1.0, None)
         except asyncio.CancelledError:
+            self.storage.cancel_unfinished_job_pages(job_id)
             self.storage.update_job_state(job_id, "canceled")
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
-                self.storage.update_project_status(job["projectId"], "idle")
+                self._try_update_project_status(job["projectId"], "idle")
             await self._emit(job_id, None, "canceled", None, None)
             raise
         except Exception as error:
             self.storage.update_job_state(job_id, "failed", str(error))
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
-                self.storage.update_project_status(job["projectId"], "error")
+                self._try_update_project_status(job["projectId"], "error")
             await self._emit(job_id, None, "failed", None, str(error))
         finally:
             if self._runtimes.get(job_id) is runtime:

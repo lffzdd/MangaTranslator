@@ -50,7 +50,7 @@ class Model48pxOCR(OfflineOCR):
             dictionary = [s[:-1] for s in fp.readlines()]
 
         self.model = OCR(dictionary, 768)
-        sd = torch.load(self._get_file_path('ocr_ar_48px.ckpt'))
+        sd = torch.load(self._get_file_path('ocr_ar_48px.ckpt'), map_location='cpu')
         self.model.load_state_dict(sd)
         self.model.eval()
         self.device = device
@@ -63,7 +63,51 @@ class Model48pxOCR(OfflineOCR):
 
 
     async def _unload(self):
-        del self.model
+        if hasattr(self, 'model'):
+            del self.model
+
+    @staticmethod
+    def _is_oom(error: BaseException) -> bool:
+        if isinstance(error, torch.cuda.OutOfMemoryError):
+            return True
+        return isinstance(error, RuntimeError) and 'out of memory' in str(error).lower()
+
+    @staticmethod
+    def _clear_device_cache() -> None:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif hasattr(torch, 'xpu') and torch.xpu.is_available():
+            torch.xpu.empty_cache()
+        elif hasattr(torch, 'mps') and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+
+    def _infer_regions_with_oom_backoff(self, region_list: List[np.ndarray], text_height: int):
+        widths = [item.shape[1] for item in region_list]
+        max_width = 4 * (max(widths) + 7) // 4
+        batch = np.zeros((len(region_list), text_height, max_width, 3), dtype=np.uint8)
+        for index, item in enumerate(region_list):
+            batch[index, :, :widths[index], :] = item
+        tensor = (torch.from_numpy(batch).float() - 127.5) / 127.5
+        tensor = einops.rearrange(tensor, 'N H W C -> N C H W')
+        if self.use_gpu:
+            tensor = tensor.to(self.device)
+        try:
+            with torch.no_grad():
+                return self.model.infer_beam_batch_tensor(tensor, widths, beams_k=5, max_seq_length=255)
+        except Exception as error:
+            if not self._is_oom(error) or len(region_list) <= 1:
+                if self._is_oom(error):
+                    del tensor
+                    self._clear_device_cache()
+                raise
+            del tensor
+            self._clear_device_cache()
+            mid = len(region_list) // 2
+            self.logger.warning(f'OCR chunk of {len(region_list)} hit OOM; splitting into {mid} + {len(region_list) - mid}')
+            return (
+                self._infer_regions_with_oom_backoff(region_list[:mid], text_height)
+                + self._infer_regions_with_oom_backoff(region_list[mid:], text_height)
+            )
     
     async def _infer(self, image: np.ndarray, textlines: List[Quadrilateral], config: OcrConfig, verbose: bool = False, ignore_bubble: int = 0) -> List[TextBlock]:
         text_height = 48
@@ -113,12 +157,8 @@ class Model48pxOCR(OfflineOCR):
                     compression_params = [cv2.IMWRITE_PNG_COMPRESSION, 9]
                     cv2.imwrite(os.path.join(ocr_result_dir, f'{ix}.png'), img_data, compression_params)
                 ix += 1
-            image_tensor = (torch.from_numpy(region).float() - 127.5) / 127.5
-            image_tensor = einops.rearrange(image_tensor, 'N H W C -> N C H W')
-            if self.use_gpu:
-                image_tensor = image_tensor.to(self.device)
-            with torch.no_grad():
-                ret = self.model.infer_beam_batch_tensor(image_tensor, widths, beams_k = 5, max_seq_length = 255)
+            chunk_regions = [region_imgs[idx] for idx in indices]
+            ret = self._infer_regions_with_oom_backoff(chunk_regions, text_height)
             for i, (pred_chars_index, prob, fg_pred, bg_pred, fg_ind_pred, bg_ind_pred) in enumerate(ret):
                 if prob < threshold:
                     continue
@@ -204,17 +244,7 @@ class Model48pxOCR(OfflineOCR):
 
         accepted = [[] for _ in requests]
         for chunk in chunks(sorted(entries, key=lambda item: item[3].shape[1]), max_chunk_size):
-            widths = [entry[3].shape[1] for entry in chunk]
-            max_width = 4 * (max(widths) + 7) // 4
-            regions = np.zeros((len(chunk), text_height, max_width, 3), dtype=np.uint8)
-            for index, entry in enumerate(chunk):
-                regions[index, :, :widths[index], :] = entry[3]
-            tensor = (torch.from_numpy(regions).float() - 127.5) / 127.5
-            tensor = einops.rearrange(tensor, 'n h w c -> n c h w')
-            if self.use_gpu:
-                tensor = tensor.to(self.device)
-            with torch.no_grad():
-                decoded = self.model.infer_beam_batch_tensor(tensor, widths, beams_k=5, max_seq_length=255)
+            decoded = self._infer_regions_with_oom_backoff([entry[3] for entry in chunk], text_height)
             for entry, result in zip(chunk, decoded):
                 page_index, region, _, _, config = entry
                 pred_chars_index, probability, fg_pred, bg_pred, fg_ind_pred, bg_ind_pred = result

@@ -65,16 +65,26 @@ def export_project_archive(
         safe_title = "".join(c for c in title if c.isalnum() or c in (" ", "_", "-")).strip() or "export"
         out_path = temp_dir / f"{safe_title}_{uuid.uuid4().hex[:8]}.{fmt}"
 
-    # Package files according to format
-    if fmt in ("cbz", "zip"):
-        # Comic book archives (CBZ) use standard zip with uncompressed images for instant page-flipping
-        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED) as zf:
-            for index, page in enumerate(exportable_pages, 1):
-                img_path = storage.resolve_file(page["resultPath"])
-                arcname = f"images/{index:04d}.png"
-                zf.write(img_path, arcname=arcname)
-    elif fmt == "epub":
-        _build_epub(out_path, title, exportable_pages, storage)
+    # Package files according to format using a sibling temp file + atomic replace
+    # so failures or crashes never truncate an existing archive or leave partial outputs.
+    tmp_path = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        if fmt in ("cbz", "zip"):
+            # Comic book archives (CBZ) use standard zip with uncompressed images for instant page-flipping
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                for index, page in enumerate(exportable_pages, 1):
+                    img_path = storage.resolve_file(page["resultPath"])
+                    arcname = f"images/{index:04d}.png"
+                    zf.write(img_path, arcname=arcname)
+        elif fmt == "epub":
+            _build_epub(tmp_path, title, exportable_pages, storage)
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
     file_size = out_path.stat().st_size
     return out_path, len(exportable_pages), file_size

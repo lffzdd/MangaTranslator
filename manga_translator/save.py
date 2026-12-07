@@ -49,6 +49,8 @@ class ImageFormat(ExportFormat):
     SUPPORTED_FORMATS = ['png', 'webp']
 
     def _save(self, result: Image.Image, dest: str, ctx: Context):
+        if result.mode not in ('RGB', 'RGBA', 'L', 'LA'):
+            result = result.convert('RGB')
         result.save(dest)
 
 class JPGFormat(ExportFormat):

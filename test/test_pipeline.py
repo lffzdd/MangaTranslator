@@ -287,8 +287,10 @@ class ProcessEngineTests(unittest.IsolatedAsyncioTestCase):
 
             works = []
             for _ in range(4):
+                gate = asyncio.Event()
+                gate.set()
                 w = PageWork(
-                    b"", JobConfig({}, None), None, progress, asyncio.Event(), asyncio.Event(),
+                    b"", JobConfig({}, None), None, progress, asyncio.Event(), gate,
                     policy=policy, translation_slots=slots,
                 )
                 w.core_config = SimpleNamespace(translator=SimpleNamespace(model_dump=lambda mode="json": {}))

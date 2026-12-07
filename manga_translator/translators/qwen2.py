@@ -41,7 +41,7 @@ class Qwen2Translator(OfflineTranslator, ConfigGPT):
     }
 
     _TRANSLATOR_MODEL = "Qwen/Qwen2-1.5B-Instruct"
-    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_DIR, OfflineTranslator._MODEL_SUB_DIR, _TRANSLATOR_MODEL)
+    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_SUB_DIR, _TRANSLATOR_MODEL)
     _IS_4_BIT = False
 
     def __init__(self):
@@ -63,10 +63,11 @@ class Qwen2Translator(OfflineTranslator, ConfigGPT):
             self._TRANSLATOR_MODEL,
             torch_dtype="auto",
             quantization_config=quantization_config,
-            device_map="auto"
+            device_map="auto",
+            cache_dir=self.model_dir,
         )
         self.model.eval()
-        self.tokenizer = AutoTokenizer.from_pretrained(self._TRANSLATOR_MODEL)
+        self.tokenizer = AutoTokenizer.from_pretrained(self._TRANSLATOR_MODEL, cache_dir=self.model_dir)
 
     async def _unload(self):
         del self.model
@@ -153,5 +154,5 @@ class Qwen2Translator(OfflineTranslator, ConfigGPT):
 
 class Qwen2BigTranslator(Qwen2Translator):
     _TRANSLATOR_MODEL = "Qwen/Qwen2-7B-Instruct"
-    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_DIR, OfflineTranslator._MODEL_SUB_DIR, _TRANSLATOR_MODEL)
+    _MODEL_SUB_DIR = os.path.join(OfflineTranslator._MODEL_SUB_DIR, _TRANSLATOR_MODEL)
     _IS_4_BIT = True

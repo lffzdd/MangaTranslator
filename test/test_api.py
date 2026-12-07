@@ -174,6 +174,63 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(closed)
             self.assertEqual(app.state.jobs._runtimes, {})
 
+    async def test_list_active_project_jobs_and_delete_project_cancels_active_job(self) -> None:
+        import asyncio
+
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def slow_translate(source, config, credential, progress, cancellation, resume_gate):
+            started.set()
+            await gate.wait()
+            return b"done"
+
+        self.app.state.jobs.pipeline.translate = slow_translate
+        self.app.state.storage.upsert_project({"id": "p", "title": "Book"})
+        self.app.state.storage.upsert_volume({"id": "v", "projectId": "p", "name": "Volume"})
+        self.app.state.storage.save_page({"id": "pg", "projectId": "p", "volumeId": "v", "name": "1.png"}, b"x")
+
+        created = await self.client.post("/v1/jobs", json={"projectId": "p", "pageIds": ["pg"], "config": {}})
+        self.assertEqual(created.status_code, 202)
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+        active = await self.client.get("/v1/projects/p/jobs?active=true")
+        self.assertEqual(active.status_code, 200)
+        self.assertEqual(len(active.json()["jobs"]), 1)
+
+        deleted = await self.client.delete("/v1/projects/p")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.app.state.jobs._runtimes, {})
+
+    async def test_retry_failed_endpoint_accepts_new_credential_handle(self) -> None:
+        import asyncio
+
+        self.app.state.storage.upsert_project({"id": "p", "title": "Book"})
+        self.app.state.storage.upsert_volume({"id": "v", "projectId": "p", "name": "Volume"})
+        self.app.state.storage.save_page({"id": "pg", "projectId": "p", "volumeId": "v", "name": "1.png"}, b"x")
+
+        # Submit with an unknown/expired handle -> page fails.
+        created = await self.client.post(
+            "/v1/jobs",
+            json={"projectId": "p", "pageIds": ["pg"], "config": {"translator": {"translator": "deepseek"}}, "credentialHandle": "stale-handle"},
+        )
+        self.assertEqual(created.status_code, 202)
+        first_id = created.json()["id"]
+        runtime = self.app.state.jobs._runtimes.get(first_id)
+        if runtime and runtime.task:
+            await runtime.task
+        self.assertEqual(self.app.state.jobs.get(first_id)["state"], "failed")
+
+        # Provision a fresh handle and pass it to /retry-failed.
+        fresh_handle = self.app.state.credentials.provision("deepseek", "sk-live-test")
+        retried = await self.client.post(f"/v1/jobs/{first_id}/retry-failed", json={"credentialHandle": fresh_handle})
+        self.assertEqual(retried.status_code, 202, retried.text)
+        retry_id = retried.json()["id"]
+        retry_runtime = self.app.state.jobs._runtimes.get(retry_id)
+        if retry_runtime and retry_runtime.task:
+            await retry_runtime.task
+        self.assertEqual(self.app.state.jobs.get(retry_id)["state"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

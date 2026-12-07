@@ -331,7 +331,7 @@ def render(
 
     middle_pts = (dst_points[:, [1, 2, 3, 0]] + dst_points) / 2
     norm_h = np.linalg.norm(middle_pts[:, 1] - middle_pts[:, 3], axis=1)
-    norm_v = np.linalg.norm(middle_pts[:, 2] - middle_pts[:, 0], axis=1)
+    norm_v = np.maximum(np.linalg.norm(middle_pts[:, 2] - middle_pts[:, 0], axis=1), 1e-6)
     r_orig = np.mean(norm_h / norm_v)
 
     # If configuration is set to non-automatic mode, use configuration to determine direction directly
@@ -372,6 +372,8 @@ def render(
             bg,
             line_spacing,
         )
+    if temp_box is None or temp_box.size == 0 or temp_box.shape[0] == 0 or temp_box.shape[1] == 0:
+        return img
     h, w, _ = temp_box.shape
     r_temp = w / h
 
@@ -456,11 +458,17 @@ def render(
     #src_pts[:, 1] = np.clip(np.round(src_pts[:, 1]), 0, enlarged_h * 2)
 
     M, _ = cv2.findHomography(src_points, dst_points, cv2.RANSAC, 5.0)
+    if M is None:
+        return img
     rgba_region = cv2.warpPerspective(box, M, (img.shape[1], img.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     x, y, w, h = cv2.boundingRect(dst_points.astype(np.int32))
-    canvas_region = rgba_region[y:y+h, x:x+w, :3]
-    mask_region = rgba_region[y:y+h, x:x+w, 3:4].astype(np.float32) / 255.0
-    img[y:y+h, x:x+w] = np.clip((img[y:y+h, x:x+w].astype(np.float32) * (1 - mask_region) + canvas_region.astype(np.float32) * mask_region), 0, 255).astype(np.uint8)
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(img.shape[1], x + w), min(img.shape[0], y + h)
+    if x1 >= x2 or y1 >= y2:
+        return img
+    canvas_region = rgba_region[y1:y2, x1:x2, :3]
+    mask_region = rgba_region[y1:y2, x1:x2, 3:4].astype(np.float32) / 255.0
+    img[y1:y2, x1:x2] = np.clip((img[y1:y2, x1:x2].astype(np.float32) * (1 - mask_region) + canvas_region.astype(np.float32) * mask_region), 0, 255).astype(np.uint8)
     return img
 
 def _dispatch_eng_render_sync(img_canvas: np.ndarray, original_img: np.ndarray, text_regions: List[TextBlock], font_path: str = '', line_spacing: int = 0, disable_font_border: bool = False) -> np.ndarray:

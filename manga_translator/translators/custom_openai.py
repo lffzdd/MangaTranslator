@@ -10,7 +10,7 @@ except ImportError:
 import asyncio
 import time
 from typing import List
-from .common import CommonTranslator, VALID_LANGUAGES
+from .common import CommonTranslator, InvalidServerResponse, VALID_LANGUAGES
 from .keys import CUSTOM_OPENAI_API_KEY, CUSTOM_OPENAI_API_BASE, CUSTOM_OPENAI_MODEL, CUSTOM_OPENAI_MODEL_CONF
 
 
@@ -48,6 +48,12 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
 
     def parse_args(self, args: TranslatorConfig):
         self.config = args.chatgpt_config
+        api_key = getattr(args, 'api_key', None)
+        if api_key:
+            self.client.api_key = api_key
+        model = getattr(args, 'model', None)
+        if model:
+            self.model = model
 
 
     def extract_capture_groups(self, text, regex=r"(.*)"):
@@ -161,7 +167,9 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
             
 
             # Use regex to extract response 
-            response=self.extract_capture_groups(response, rf"{self.rgx_capture}")
+            response = self.extract_capture_groups(response, rf"{self.rgx_capture}")
+            if response is None:
+                raise InvalidServerResponse("Custom OpenAI response did not match capture pattern")
 
 
             # Sometimes it will return line like "<|9>demo", and we need to fix it.
@@ -229,12 +237,17 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
             top_p=self.top_p,
         )
 
+        if not response.choices or response.choices[0].message.content is None:
+            raise InvalidServerResponse("Empty response from Custom OpenAI API")
+
+        content = response.choices[0].message.content
         self.logger.debug('\n-- GPT Response (raw) --')
-        self.logger.debug(response.choices[0].message.content)
+        self.logger.debug(content)
         self.logger.debug('------------------------\n')
 
+        usage = getattr(response, 'usage', None)
+        if usage is not None and getattr(usage, 'total_tokens', None) is not None:
+            self.token_count += usage.total_tokens
+            self.token_count_last = usage.total_tokens
 
-        self.token_count += response.usage.total_tokens
-        self.token_count_last = response.usage.total_tokens
-
-        return response.choices[0].message.content
+        return content

@@ -160,45 +160,65 @@ def download_url_with_progressbar(
     downloaded_size = 0
     if os.path.isfile(path):
         downloaded_size = os.path.getsize(path)
-        headers['Range'] = 'bytes=%d-' % downloaded_size
-        headers['Accept-Encoding'] = 'deflate'
+        if downloaded_size > 0:
+            headers['Range'] = 'bytes=%d-' % downloaded_size
+            headers['Accept-Encoding'] = 'deflate'
 
     r = requests.get(url, stream=True, allow_redirects=True, headers=headers, timeout=(10, 60))
-    if downloaded_size and r.status_code != 206 and r.headers.get('Accept-Ranges') != 'bytes':
-        print('Error: Webserver does not support partial downloads. Restarting from the beginning.')
+    try:
+        if downloaded_size and r.status_code != 206:
+            # Either the server ignored Range and returned 200 (full body) or
+            # returned 416 (stale/oversized partial file). Never append a full
+            # response onto an existing partial file.
+            if r.status_code == 416:
+                r.close()
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                r = requests.get(url, stream=True, allow_redirects=True, timeout=(10, 60))
+            elif r.status_code != 200:
+                r.close()
+                r = requests.get(url, stream=True, allow_redirects=True, timeout=(10, 60))
+            downloaded_size = 0
+        total = int(r.headers.get('content-length', 0))
+        chunk_size = 8192
+
+        if r.ok:
+            overall_total = total + downloaded_size
+            if progress_callback:
+                progress_callback(downloaded_size, overall_total)
+            bytes_written = 0
+            with tqdm.tqdm(
+                desc=os.path.basename(path),
+                initial=downloaded_size,
+                total=overall_total,
+                unit='iB',
+                unit_scale=True,
+                unit_divisor=1024,
+            ) as bar:
+                with open(path, 'ab' if downloaded_size else 'wb') as f:
+                    is_tty = sys.stdout.isatty()
+                    downloaded_chunks = 0
+                    for data in r.iter_content(chunk_size=chunk_size):
+                        if not data:
+                            continue
+                        size = f.write(data)
+                        bytes_written += size
+                        bar.update(size)
+                        if progress_callback:
+                            progress_callback(bar.n, overall_total)
+
+                        # Fallback for non TTYs so output still shown
+                        downloaded_chunks += 1
+                        if not is_tty and downloaded_chunks % 1000 == 0:
+                            print(bar)
+            if total > 0 and bytes_written < total:
+                raise IOError(f'Incomplete download for "{url}": expected {total} bytes, got {bytes_written}')
+        else:
+            raise Exception(f'Couldn\'t resolve url: "{url}" (Error: {r.status_code})')
+    finally:
         r.close()
-        r = requests.get(url, stream=True, allow_redirects=True, timeout=(10, 60))
-        downloaded_size = 0
-    total = int(r.headers.get('content-length', 0))
-    chunk_size = 1024
-
-    if r.ok:
-        overall_total = total + downloaded_size
-        if progress_callback:
-            progress_callback(downloaded_size, overall_total)
-        with tqdm.tqdm(
-            desc=os.path.basename(path),
-            initial=downloaded_size,
-            total=total+downloaded_size,
-            unit='iB',
-            unit_scale=True,
-            unit_divisor=chunk_size,
-        ) as bar:
-            with open(path, 'ab' if downloaded_size else 'wb') as f:
-                is_tty = sys.stdout.isatty()
-                downloaded_chunks = 0
-                for data in r.iter_content(chunk_size=chunk_size):
-                    size = f.write(data)
-                    bar.update(size)
-                    if progress_callback:
-                        progress_callback(bar.n, overall_total)
-
-                    # Fallback for non TTYs so output still shown
-                    downloaded_chunks += 1
-                    if not is_tty and downloaded_chunks % 1000 == 0:
-                        print(bar)
-    else:
-        raise Exception(f'Couldn\'t resolve url: "{url}" (Error: {r.status_code})')
 
 def prompt_yes_no(query: str, default: bool = None) -> bool:
     s = '%s (%s/%s): ' % (query, 'Y' if default == True else 'y', 'N' if default == False else 'n')
@@ -231,32 +251,39 @@ class AvgMeter():
             return 0
 
 def load_image(img: Image.Image) -> Tuple[np.ndarray, Optional[Image.Image]]:
-    if img.mode == 'RGBA':
-        # from https://stackoverflow.com/questions/9166400/convert-rgba-png-to-rgb-with-pil
-        img.load()  # needed for split()
-        background = Image.new('RGB', img.size, (255, 255, 255))
-        alpha_ch = img.split()[3]
-        background.paste(img, mask = alpha_ch)  # 3 is the alpha channel
+    if img.mode in ('I;16', 'I;16L', 'I;16B', 'I;16N'):
+        arr = (np.asarray(img, dtype=np.uint16) >> 8).astype(np.uint8)
+        return np.stack([arr, arr, arr], axis=-1), None
+    if img.mode in ('I', 'F'):
+        arr = np.asarray(img, dtype=np.float32)
+        lo, hi = float(np.nanmin(arr)), float(np.nanmax(arr))
+        if hi > lo:
+            if hi <= 1.0 and lo >= 0.0:
+                scaled = np.clip(arr * 255.0, 0, 255).astype(np.uint8)
+            elif hi <= 255.0 and lo >= 0.0:
+                scaled = np.clip(arr, 0, 255).astype(np.uint8)
+            else:
+                scaled = np.clip((arr - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
+        else:
+            scaled = np.zeros(arr.shape, dtype=np.uint8)
+        return np.stack([scaled, scaled, scaled], axis=-1), None
+    if img.mode in ('RGBA', 'LA', 'PA', 'RGBa') or (img.mode == 'P' and 'transparency' in img.info):
+        rgba = img.convert('RGBA')
+        rgba.load()
+        background = Image.new('RGB', rgba.size, (255, 255, 255))
+        alpha_ch = rgba.split()[3]
+        background.paste(rgba, mask=alpha_ch)
         return np.array(background), alpha_ch
-    elif img.mode == 'P':
-        img = img.convert('RGBA')
-        img.load()  # needed for split()
-        background = Image.new('RGB', img.size, (255, 255, 255))
-        alpha_ch = img.split()[3]
-        background.paste(img, mask = alpha_ch)  # 3 is the alpha channel
-        return np.array(background), alpha_ch
-    else:
-        return np.array(img.convert('RGB')), None
+    return np.array(img.convert('RGB')), None
 
 def dump_image(img_pil: Image.Image, img: np.ndarray, alpha_ch: Image.Image = None):
     if alpha_ch is not None:
-        if img.shape[2] != 4 :
-            img = np.concatenate([img.astype(np.uint8), np.array(alpha_ch).astype(np.uint8)[..., None]], axis = 2)
-    else:
-        img = img.astype(np.uint8)
-    result = img_pil.convert('RGBA').resize((img.shape[1], img.shape[0]))
-    result.paste(Image.fromarray(img), mask = alpha_ch)
-    return result
+        if img.shape[2] != 4:
+            if alpha_ch.size != (img.shape[1], img.shape[0]):
+                alpha_ch = alpha_ch.resize((img.shape[1], img.shape[0]), Image.Resampling.BILINEAR)
+            img = np.concatenate([img.astype(np.uint8), np.array(alpha_ch).astype(np.uint8)[..., None]], axis=2)
+        return Image.fromarray(img.astype(np.uint8), mode='RGBA')
+    return Image.fromarray(img.astype(np.uint8))
 
 def resize_keep_aspect(img, size):
     ratio = (float(size)/max(img.shape[0], img.shape[1]))
@@ -456,7 +483,9 @@ class Quadrilateral(object):
         [l1a, l1b, l2a, l2b] = [a.astype(np.float32) for a in self.structure]
         v_vec = l1b - l1a
         h_vec = l2b - l2a
-        ratio = np.linalg.norm(v_vec) / np.linalg.norm(h_vec)
+        norm_h = float(np.linalg.norm(h_vec))
+        norm_v = float(np.linalg.norm(v_vec))
+        ratio = norm_v / max(norm_h, 1e-6)
 
         src_pts = self.pts.astype(np.int64).copy()
         im_h, im_w = img.shape[:2]
@@ -468,17 +497,22 @@ class Quadrilateral(object):
         y2 = np.clip(y2, 0, im_h)
         # cv2.warpPerspective could overflow if image size is too large, better crop it here
         img_croped = img[y1: y2, x1: x2]
+        channels = img.shape[2] if img.ndim == 3 else 1
+        if img_croped.size == 0 or norm_h < 1e-6 or norm_v < 1e-6:
+            fallback_shape = (max(int(textheight), 2), max(int(textheight), 2), channels) if img.ndim == 3 else (max(int(textheight), 2), max(int(textheight), 2))
+            return np.zeros(fallback_shape, dtype=img.dtype)
 
-        
         src_pts[:, 0] -= x1
         src_pts[:, 1] -= y1
 
         self.assigned_direction = direction
         if direction == 'h':
             h = max(int(textheight), 2)
-            w = max(int(round(textheight / ratio)), 2)
+            w = max(int(round(textheight / max(ratio, 1e-6))), 2)
             dst_pts = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]]).astype(np.float32)
             M, _ = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
+            if M is None:
+                return cv2.resize(img_croped, (w, h))
             region = cv2.warpPerspective(img_croped, M, (w, h))
             return region
         elif direction == 'v':
@@ -486,7 +520,10 @@ class Quadrilateral(object):
             h = max(int(round(textheight * ratio)), 2)
             dst_pts = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]]).astype(np.float32)
             M, _ = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
-            region = cv2.warpPerspective(img_croped, M, (w, h))
+            if M is None:
+                region = cv2.resize(img_croped, (w, h))
+            else:
+                region = cv2.warpPerspective(img_croped, M, (w, h))
             region = cv2.rotate(region, cv2.ROTATE_90_COUNTERCLOCKWISE)
             return region
 

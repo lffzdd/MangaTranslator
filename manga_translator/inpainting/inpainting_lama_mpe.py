@@ -55,7 +55,23 @@ class LamaMPEInpainter(OfflineInpainter):
             self.model.to(device)
 
     async def _unload(self):
-        del self.model
+        if hasattr(self, 'model'):
+            del self.model
+
+    @staticmethod
+    def _is_oom(error: BaseException) -> bool:
+        if isinstance(error, torch.cuda.OutOfMemoryError):
+            return True
+        return isinstance(error, RuntimeError) and 'out of memory' in str(error).lower()
+
+    @staticmethod
+    def _clear_device_cache() -> None:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif hasattr(torch, 'xpu') and torch.xpu.is_available():
+            torch.xpu.empty_cache()
+        elif hasattr(torch, 'mps') and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
     async def _infer(self, image: np.ndarray, mask: np.ndarray, config: InpainterConfig, inpainting_size: int = 1024, verbose: bool = False) -> np.ndarray:
         img_original = np.copy(image)
@@ -64,51 +80,58 @@ class LamaMPEInpainter(OfflineInpainter):
         mask_original[mask_original >= 127] = 1
         mask_original = mask_original[:, :, None]
 
-        height, width, c = image.shape
-        if max(image.shape[0: 2]) > inpainting_size:
-            image = resize_keep_aspect(image, inpainting_size)
-            mask = resize_keep_aspect(mask, inpainting_size)
-        pad_size = 8
-        h, w, c = image.shape
-        if h % pad_size != 0:
-            new_h = (pad_size - (h % pad_size)) + h
-        else:
-            new_h = h
-        if w % pad_size != 0:
-            new_w = (pad_size - (w % pad_size)) + w
-        else:
-            new_w = w
-        if new_h != h or new_w != w:
-            image = cv2.resize(image, (new_w, new_h), interpolation = cv2.INTER_LINEAR)
-            mask = cv2.resize(mask, (new_w, new_h), interpolation = cv2.INTER_LINEAR)
-        self.logger.info(f'Inpainting resolution: {new_w}x{new_h}')
-        if isinstance(self.model, LamaFourier):
-            img_torch = torch.from_numpy(image).permute(2, 0, 1).unsqueeze_(0).float() / 255.
-        else:
-            img_torch = torch.from_numpy(image).permute(2, 0, 1).unsqueeze_(0).float() / 127.5 - 1.0
-        mask_torch = torch.from_numpy(mask).unsqueeze_(0).unsqueeze_(0).float() / 255.0
-        mask_torch[mask_torch < 0.5] = 0
-        mask_torch[mask_torch >= 0.5] = 1
-        if self.device.startswith('cuda') or self.device == 'mps' or self.device == 'xpu':
-            img_torch = img_torch.to(self.device)
-            mask_torch = mask_torch.to(self.device)
-        with torch.no_grad():
-            img_torch *= (1 - mask_torch)
-            if not (self.device.startswith('cuda')):
-                # mps devices here
-                img_inpainted_torch = self.model(img_torch, mask_torch)
+        height, width, _ = image.shape
+        current_size = inpainting_size
+        while True:
+            work_image = image
+            work_mask = mask
+            if max(work_image.shape[0: 2]) > current_size:
+                work_image = resize_keep_aspect(work_image, current_size)
+                work_mask = resize_keep_aspect(work_mask, current_size)
+            pad_size = 8
+            h, w, _ = work_image.shape
+            new_h = (pad_size - (h % pad_size)) + h if h % pad_size != 0 else h
+            new_w = (pad_size - (w % pad_size)) + w if w % pad_size != 0 else w
+            if new_h != h or new_w != w:
+                work_image = cv2.resize(work_image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+                work_mask = cv2.resize(work_mask, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+            self.logger.info(f'Inpainting resolution: {new_w}x{new_h}')
+            if isinstance(self.model, LamaFourier):
+                img_torch = torch.from_numpy(work_image).permute(2, 0, 1).unsqueeze_(0).float() / 255.
             else:
-                # Note: lama's weight shouldn't be convert to fp16 or bf16 otherwise it produces darkened results.
-                # but it can inference under torch.autocast
-
-                precision = TORCH_DTYPE_MAP[str(config.inpainting_precision)]
-                
-                if precision == torch.float16:
-                    precision = torch.bfloat16
-                    self.logger.warning('Switch to bf16 due to Lama only compatible with bf16 and fp32.')
-
-                with torch.autocast(device_type="cuda", dtype=precision):
-                    img_inpainted_torch = self.model(img_torch, mask_torch)
+                img_torch = torch.from_numpy(work_image).permute(2, 0, 1).unsqueeze_(0).float() / 127.5 - 1.0
+            mask_torch = torch.from_numpy(work_mask).unsqueeze_(0).unsqueeze_(0).float() / 255.0
+            mask_torch[mask_torch < 0.5] = 0
+            mask_torch[mask_torch >= 0.5] = 1
+            try:
+                if self.device.startswith('cuda') or self.device == 'mps' or self.device == 'xpu':
+                    img_torch = img_torch.to(self.device)
+                    mask_torch = mask_torch.to(self.device)
+                with torch.no_grad():
+                    img_torch *= (1 - mask_torch)
+                    if not (self.device.startswith('cuda')):
+                        # mps devices here
+                        img_inpainted_torch = self.model(img_torch, mask_torch)
+                    else:
+                        # Note: lama's weight shouldn't be convert to fp16 or bf16 otherwise it produces darkened results.
+                        # but it can inference under torch.autocast
+                        precision = TORCH_DTYPE_MAP[str(config.inpainting_precision)]
+                        if precision == torch.float16:
+                            precision = torch.bfloat16
+                            self.logger.warning('Switch to bf16 due to Lama only compatible with bf16 and fp32.')
+                        with torch.autocast(device_type="cuda", dtype=precision):
+                            img_inpainted_torch = self.model(img_torch, mask_torch)
+                break
+            except Exception as error:
+                del img_torch, mask_torch
+                if not self._is_oom(error) or current_size <= 512:
+                    if self._is_oom(error):
+                        self._clear_device_cache()
+                    raise
+                self._clear_device_cache()
+                next_size = max(512, current_size // 2)
+                self.logger.warning(f'Inpainting hit OOM at size {current_size}; retrying at {next_size}')
+                current_size = next_size
 
         if isinstance(self.model, LamaFourier):
             img_inpainted_torch = img_inpainted_torch.to(torch.float32)
@@ -117,7 +140,7 @@ class LamaMPEInpainter(OfflineInpainter):
             img_inpainted_torch = img_inpainted_torch.to(torch.float32)
             img_inpainted = ((img_inpainted_torch.cpu().squeeze_(0).permute(1, 2, 0).numpy() + 1.0) * 127.5).astype(np.uint8)
         if new_h != height or new_w != width:
-            img_inpainted = cv2.resize(img_inpainted, (width, height), interpolation = cv2.INTER_LINEAR)
+            img_inpainted = cv2.resize(img_inpainted, (width, height), interpolation=cv2.INTER_LINEAR)
         ans = img_inpainted * mask_original + img_original * (1 - mask_original)
         return ans
 

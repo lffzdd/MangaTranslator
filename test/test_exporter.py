@@ -115,3 +115,58 @@ class ExporterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/vnd.comicbook+zip")
         self.assertGreater(len(response.content), 0)
+
+    def test_export_respects_volume_sort_order_and_is_atomic_on_failure(self) -> None:
+        # Add a second volume with earlier sort_order=0 while moving vol-1 to sort_order=1.
+        self.app.state.storage.upsert_volume({"id": "vol-1", "projectId": "proj-1", "name": "Chapter 2", "order": 1})
+        self.app.state.storage.upsert_volume({"id": "vol-0", "projectId": "proj-1", "name": "Chapter 1", "order": 0})
+        red = BytesIO()
+        Image.new("RGB", (64, 64), color="red").save(red, format="PNG")
+        red_bytes = red.getvalue()
+        self.app.state.storage.save_page(
+            {"id": "p0", "projectId": "proj-1", "volumeId": "vol-0", "pageIndex": 0, "globalOrder": 99, "name": "00.png"},
+            red_bytes,
+            result=red_bytes,
+        )
+        self.app.state.storage.update_page_state("p0", "finished")
+
+        target = self.data_dir / "ordered.cbz"
+        _, count, _ = export_project_archive(
+            storage=self.app.state.storage,
+            project_id="proj-1",
+            format="cbz",
+            target_path=str(target),
+        )
+        self.assertEqual(count, 3)
+        with zipfile.ZipFile(target, "r") as zf:
+            # First page in archive must come from vol-0 (red), despite globalOrder=99.
+            self.assertEqual(zf.read("images/0001.png"), red_bytes)
+
+        # Atomic replacement: if writing fails mid-archive, pre-existing target file stays intact.
+        sentinel = b"existing-valid-archive"
+        target.write_bytes(sentinel)
+        # Corrupt the second page's path so packaging fails mid-write.
+        self.app.state.storage.resolve_file(self.app.state.storage.get_page("p1")["resultPath"]).unlink()
+        original_resolve = self.app.state.storage.resolve_file
+        call_count = 0
+
+        def fail_on_write(rel: str) -> Path:
+            nonlocal call_count
+            call_count += 1
+            if call_count > 3:
+                raise OSError("simulated disk full")
+            return original_resolve(rel)
+
+        self.app.state.storage.resolve_file = fail_on_write
+        try:
+            with self.assertRaises(OSError):
+                export_project_archive(
+                    storage=self.app.state.storage,
+                    project_id="proj-1",
+                    format="cbz",
+                    target_path=str(target),
+                )
+        finally:
+            self.app.state.storage.resolve_file = original_resolve
+        self.assertEqual(target.read_bytes(), sentinel)
+        self.assertEqual(list(self.data_dir.glob("*.part")), [])

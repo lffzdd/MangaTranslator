@@ -60,6 +60,14 @@ class JobConfig:
         return payload
 
 
+@dataclass(slots=True)
+class _ActiveDownload:
+    subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set)
+    last_event: dict[str, Any] | None = None
+    terminal: dict[str, Any] | None = None
+    task: asyncio.Task[None] | None = None
+
+
 class PipelineRunner:
     """One explicit stage-aware adapter around the existing translation core."""
 
@@ -76,6 +84,8 @@ class PipelineRunner:
         self._prepared_model_sets: set[str] = set()
         self._engine: PipelineEngine | None = None
         self._engine_lock = asyncio.Lock()
+        self._active_downloads: dict[tuple[str, str], _ActiveDownload] = {}
+        self._downloads_lock = asyncio.Lock()
 
     def invalidate_prepared_models(self) -> None:
         self._prepared_model_sets.clear()
@@ -128,10 +138,24 @@ class PipelineRunner:
     async def start(self) -> None:
         async with self._engine_lock:
             if self._engine is None:
-                self._engine = PipelineEngine(self)
-                await self._engine.start()
+                engine = PipelineEngine(self)
+                try:
+                    await engine.start()
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        await engine.close()
+                    raise
+                self._engine = engine
 
     async def close(self) -> None:
+        async with self._downloads_lock:
+            downloads = list(self._active_downloads.values())
+            self._active_downloads.clear()
+        for dl in downloads:
+            if dl.task and not dl.task.done():
+                dl.task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await dl.task
         async with self._engine_lock:
             if self._engine is not None:
                 await self._engine.close()
@@ -149,34 +173,62 @@ class PipelineRunner:
         assert self._engine is not None
         core = self._engine.core
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        dl_key = (component, key)
 
-        async def hook(state: str, _finished: bool) -> None:
-            if state.startswith("model_download|"):
-                queue.put_nowait({"type": "progress", "progress": state})
+        def _broadcast(dl: _ActiveDownload, event: dict[str, Any], *, is_terminal: bool = False) -> None:
+            if is_terminal:
+                dl.terminal = event
+            else:
+                dl.last_event = event
+            for sub in tuple(dl.subscribers):
+                sub.put_nowait(event)
 
-        async with self.model_lock:
-            core.add_progress_hook(hook)
+        async with self._downloads_lock:
+            dl = self._active_downloads.get(dl_key)
+            if dl is None or dl.terminal is not None:
+                dl = _ActiveDownload()
+                dl.subscribers.add(queue)
+                self._active_downloads[dl_key] = dl
 
-            async def run() -> None:
-                try:
-                    queue.put_nowait({"type": "done", "status": await core.download_model(component, key)})
-                except Exception as error:
-                    queue.put_nowait({"type": "error", "message": str(error)})
+                async def _run_download(active_dl: _ActiveDownload) -> None:
+                    async def hook(state: str, _finished: bool) -> None:
+                        if state.startswith("model_download|"):
+                            _broadcast(active_dl, {"type": "progress", "progress": state})
 
-            task = asyncio.create_task(run(), name=f"model-download:{component}:{key}")
-            try:
-                while True:
-                    event = await queue.get()
-                    yield event
-                    if event["type"] in {"done", "error"}:
-                        break
-                await task
-            finally:
-                core.remove_progress_hook(hook)
-                if not task.done():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+                    try:
+                        async with self.model_lock:
+                            core.add_progress_hook(hook)
+                            try:
+                                status = await core.download_model(component, key)
+                            finally:
+                                core.remove_progress_hook(hook)
+                        _broadcast(active_dl, {"type": "done", "status": status}, is_terminal=True)
+                    except asyncio.CancelledError:
+                        _broadcast(active_dl, {"type": "error", "message": "download canceled"}, is_terminal=True)
+                        raise
+                    except Exception as error:
+                        _broadcast(active_dl, {"type": "error", "message": str(error)}, is_terminal=True)
+                    finally:
+                        async with self._downloads_lock:
+                            if self._active_downloads.get(dl_key) is active_dl:
+                                self._active_downloads.pop(dl_key, None)
+
+                dl.task = asyncio.create_task(_run_download(dl), name=f"model-download:{component}:{key}")
+            else:
+                # Re-attach to the already running download without starting a
+                # duplicate concurrent writer on the same `.part` file.
+                dl.subscribers.add(queue)
+                if dl.last_event is not None:
+                    queue.put_nowait(dl.last_event)
+
+        try:
+            while True:
+                event = await queue.get()
+                yield event
+                if event["type"] in {"done", "error"}:
+                    break
+        finally:
+            dl.subscribers.discard(queue)
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,8 +384,6 @@ class PipelineEngine:
         self._reaper = asyncio.create_task(self._reap_idle_models(), name="pipeline:model-reaper")
 
     async def close(self) -> None:
-        if not self.started:
-            return
         if self._reaper:
             self._reaper.cancel()
             try:
@@ -341,8 +391,9 @@ class PipelineEngine:
             except asyncio.CancelledError:
                 pass
             self._reaper = None
-        await asyncio.gather(*(stage.close() for stage in self.stages.values()))
-        self.stages.clear()
+        if self.stages:
+            await asyncio.gather(*(stage.close() for stage in self.stages.values()), return_exceptions=True)
+            self.stages.clear()
         self.started = False
 
     async def _reap_once(self) -> None:
@@ -381,9 +432,13 @@ class PipelineEngine:
     async def _empty_cuda_cache(self) -> None:
         try:
             import torch
+            from manga_translator.utils.inference import run_in_gpu_thread
             if torch.cuda.is_available():
-                from manga_translator.utils.inference import run_in_gpu_thread
                 await run_in_gpu_thread(torch.cuda.empty_cache)
+            elif hasattr(torch, "xpu") and torch.xpu.is_available():
+                await run_in_gpu_thread(torch.xpu.empty_cache)
+            elif hasattr(torch, "mps") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                await run_in_gpu_thread(torch.mps.empty_cache)
         except Exception:
             pass
 
@@ -427,25 +482,55 @@ class PipelineEngine:
         phase = {"preprocess": "preprocessing", "merge": "text_merge", "render": "rendering"}.get(stage, stage)
         await work.checkpoint(phase)
         if stage == "translation" and work.translation_slots is not None and not work.completed_early:
-            slot_wait_start = time.perf_counter()
-            async with work.translation_slots:
-                slot_wait_ms = max(0, round((time.perf_counter() - slot_wait_start) * 1000))
-                if slot_wait_ms > 0:
-                    work.record_stage_timing(phase, slot_wait_ms, 0)
-                if work.cancellation.is_set():
-                    raise asyncio.CancelledError
-                return await self.stages[stage].submit(
-                    work,
-                    self._key(stage, work),
-                    batch_limit=1,
-                    on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
-                )
+            while True:
+                slot_wait_start = time.perf_counter()
+                need_repark = False
+                async with work.translation_slots:
+                    slot_wait_ms = max(0, round((time.perf_counter() - slot_wait_start) * 1000))
+                    if slot_wait_ms > 0:
+                        work.record_stage_timing(phase, slot_wait_ms, 0)
+                    if work.cancellation.is_set():
+                        raise asyncio.CancelledError
+                    if not work.resume_gate.is_set():
+                        # Release the translation slot before parking so paused
+                        # pages neither dispatch new LLM calls nor starve others.
+                        need_repark = True
+                    else:
+                        return await self.stages[stage].submit(
+                            work,
+                            self._key(stage, work),
+                            batch_limit=1,
+                            on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
+                        )
+                if need_repark:
+                    await work.checkpoint(phase)
+                    if not work.resume_gate.is_set():
+                        # Fallback for direct callers whose progress hook does not
+                        # gate on resume_gate: proceed instead of busy-looping.
+                        async with work.translation_slots:
+                            if work.cancellation.is_set():
+                                raise asyncio.CancelledError
+                            return await self.stages[stage].submit(
+                                work,
+                                self._key(stage, work),
+                                batch_limit=1,
+                                on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
+                            )
         return await self.stages[stage].submit(
             work,
             self._key(stage, work),
             batch_limit=work.policy.batch_size if self._can_batch(stage, work) else 1,
             on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
         )
+
+    @staticmethod
+    def _encode_png(image: Any) -> bytes:
+        # CMYK / YCbCr / LAB images cannot be saved directly as PNG when a page
+        # completes early with zero text regions.
+        export_img = image if image.mode in ("RGB", "RGBA", "L", "LA") else image.convert("RGB")
+        output = io.BytesIO()
+        export_img.save(output, "PNG")
+        return output.getvalue()
 
     async def execute(self, work: PageWork) -> bytes:
         # This is the page business workflow.  It has no locks, semaphores,
@@ -456,18 +541,22 @@ class PipelineEngine:
             raise asyncio.CancelledError
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
-        output = io.BytesIO()
-        await asyncio.to_thread(work.context.result.save, output, "PNG")
-        return output.getvalue()
+        return await asyncio.to_thread(self._encode_png, work.context.result)
+
+    @staticmethod
+    def _decode_image_bytes(source: bytes) -> Any:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(source)) as opened:
+            transposed = ImageOps.exif_transpose(opened)
+            return transposed.copy()
 
     async def _decode(self, works: list[PageWork]) -> list[PageWork | BaseException]:
-        from PIL import Image
         from manga_translator import Config
         output: list[PageWork | BaseException] = []
         for work in works:
             try:
                 work.core_config = Config.model_validate(work.job_config.materialize(work.credential))
-                work.image = await asyncio.to_thread(lambda source=work.source: Image.open(io.BytesIO(source)).copy())
+                work.image = await asyncio.to_thread(self._decode_image_bytes, work.source)
                 from manga_translator.utils import Context
                 work.context = Context(input=work.image, result=None, verbose=False)
                 await self.runner._prepare_models_once(self.core, work.core_config, work.job_config.payload)

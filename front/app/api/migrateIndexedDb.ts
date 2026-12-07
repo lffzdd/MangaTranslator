@@ -11,11 +11,26 @@ async function sha256(blob: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
 }
 
+const inflightMigrations = new Map<string, Promise<void>>();
+
 /**
  * One-way, idempotent copy from the legacy v4 database. The old IndexedDB is
  * intentionally left untouched for at least this product version.
  */
 export async function migrateIndexedDbV4(backend: ReadyBackend): Promise<void> {
+  const key = `${backend.baseUrl}|${backend.nonce ?? ""}`;
+  const existing = inflightMigrations.get(key);
+  if (existing) return existing;
+  const run = runMigrateIndexedDbV4(backend).finally(() => {
+    if (inflightMigrations.get(key) === run) {
+      inflightMigrations.delete(key);
+    }
+  });
+  inflightMigrations.set(key, run);
+  return run;
+}
+
+async function runMigrateIndexedDbV4(backend: ReadyBackend): Promise<void> {
   if (await migrationStatus(backend)) return;
   const projects = await loadAllProjectsDB({ source: "indexeddb" });
   const volumeGroups = await Promise.all(projects.map((project) => loadVolumesByProjectDB(project.id, { source: "indexeddb" })));

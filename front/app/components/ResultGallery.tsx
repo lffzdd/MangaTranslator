@@ -16,7 +16,8 @@ async function blobsForExport(pages: ArchivedPage[]): Promise<Array<{ name: stri
       ? page.resultBlob
       : await loadProjectPageResultBlobDB(page.id);
     if (!blob || blob.size === 0) return null;
-    return { name: page.name, blob, pageIndex: page.pageIndex ?? index };
+    // Preserve caller's already volume-ordered sequence rather than per-volume pageIndex.
+    return { name: page.name, blob, pageIndex: index };
   }));
   return items.filter((item): item is { name: string; blob: Blob; pageIndex: number } => item !== null);
 }
@@ -44,6 +45,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
   const [filterMode, setFilterMode] = useState<"all" | "completed" | "in_progress">("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [selectedBook, setSelectedBook] = useState<ArchivedBook | null>(null);
+  const [exportNotice, setExportNotice] = useState<{ kind: "error" | "ok"; message: string } | null>(null);
   const [readerState, setReaderState] = useState<{
     bookTitle: string;
     pages: ArchivedPage[];
@@ -76,37 +78,104 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
     });
   }, [books, search, filterMode]);
 
+  const isEngineExportable = (book: ArchivedBook | null | undefined): boolean =>
+    Boolean(
+      backend &&
+      backend.status === "ready" &&
+      book?.id &&
+      !book.isLegacy &&
+      !book.id.startsWith("transient-") &&
+      !book.id.startsWith("legacy-")
+    );
+
   const handleExportBook = async (book: ArchivedBook, format: OutputFormat) => {
-    if (backend && backend.status === "ready" && book.id && !book.id.startsWith("transient-")) {
-      const res = await exportProjectDirectly(backend, book.id, undefined, format, book.title);
-      if (res.status === "ok" && res.targetPath) {
-        void revealFile(backend, res.targetPath);
+    setExportNotice(null);
+    try {
+      if (isEngineExportable(book) && backend && backend.status === "ready") {
+        const res = await exportProjectDirectly(backend, book.id, undefined, format, book.title);
+        if (res.status === "ok") {
+          if (res.targetPath) {
+            void revealFile(backend, res.targetPath);
+            setExportNotice({ kind: "ok", message: `已导出至 ${res.targetPath}` });
+          } else {
+            setExportNotice({ kind: "ok", message: `作品「${book.title}」导出成功` });
+          }
+        } else if (res.status === "error") {
+          setExportNotice({ kind: "error", message: `导出失败：${res.message || "未知错误"}` });
+        }
+        return;
       }
-      return;
+      const pages = book.volumes.flatMap((v) => v.pages);
+      if (!pages.length) {
+        setExportNotice({ kind: "error", message: `作品「${book.title}」暂无可导出的已完成翻译页` });
+        return;
+      }
+      const items = await blobsForExport(pages);
+      if (!items.length) {
+        setExportNotice({ kind: "error", message: `作品「${book.title}」缺少可读取的结果图像文件` });
+        return;
+      }
+      await exportPages(format, items, book.title);
+      setExportNotice({ kind: "ok", message: `作品「${book.title}」导出完成` });
+    } catch (error) {
+      setExportNotice({ kind: "error", message: `导出失败：${error instanceof Error ? error.message : String(error)}` });
     }
-    const pages = book.volumes.flatMap((v) => v.pages);
-    if (!pages.length) return;
-    const items = await blobsForExport(pages);
-    if (!items.length) return;
-    await exportPages(format, items, book.title);
   };
 
   const handleExportVolume = async (volume: ArchivedVolume, format: OutputFormat) => {
-    if (backend && backend.status === "ready" && selectedBook?.id && !selectedBook.id.startsWith("transient-")) {
-      const res = await exportProjectDirectly(backend, selectedBook.id, volume.id, format, volume.name);
-      if (res.status === "ok" && res.targetPath) {
-        void revealFile(backend, res.targetPath);
+    setExportNotice(null);
+    try {
+      if (isEngineExportable(selectedBook) && selectedBook && backend && backend.status === "ready") {
+        const res = await exportProjectDirectly(backend, selectedBook.id, volume.id, format, volume.name);
+        if (res.status === "ok") {
+          if (res.targetPath) {
+            void revealFile(backend, res.targetPath);
+            setExportNotice({ kind: "ok", message: `已导出至 ${res.targetPath}` });
+          } else {
+            setExportNotice({ kind: "ok", message: `分卷「${volume.name}」导出成功` });
+          }
+        } else if (res.status === "error") {
+          setExportNotice({ kind: "error", message: `导出失败：${res.message || "未知错误"}` });
+        }
+        return;
       }
-      return;
+      if (!volume.pages.length) {
+        setExportNotice({ kind: "error", message: `分卷「${volume.name}」暂无可导出的已完成翻译页` });
+        return;
+      }
+      const items = await blobsForExport(volume.pages);
+      if (!items.length) {
+        setExportNotice({ kind: "error", message: `分卷「${volume.name}」缺少可读取的结果图像文件` });
+        return;
+      }
+      await exportPages(format, items, volume.name);
+      setExportNotice({ kind: "ok", message: `分卷「${volume.name}」导出完成` });
+    } catch (error) {
+      setExportNotice({ kind: "error", message: `导出失败：${error instanceof Error ? error.message : String(error)}` });
     }
-    if (!volume.pages.length) return;
-    const items = await blobsForExport(volume.pages);
-    if (!items.length) return;
-    await exportPages(format, items, volume.name);
   };
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-100/60 select-none">
+      {exportNotice && (
+        <div
+          role="alert"
+          className={`px-5 py-2 border-b text-xs flex items-center justify-between gap-3 shrink-0 ${
+            exportNotice.kind === "error"
+              ? "bg-rose-50 border-rose-200 text-rose-800"
+              : "bg-emerald-50 border-emerald-200 text-emerald-800"
+          }`}
+        >
+          <span>{exportNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="px-2 py-0.5 rounded border border-current/20 hover:bg-black/5 font-semibold shrink-0"
+          >
+            关闭
+          </button>
+        </div>
+      )}
       {/* Top Header & Shelf Stats */}
       <div className="h-13 px-5 border-b border-slate-200 bg-white flex items-center justify-between gap-3 text-xs shrink-0">
         <div className="flex items-center gap-3">

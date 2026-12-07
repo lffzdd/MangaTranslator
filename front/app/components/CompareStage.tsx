@@ -30,6 +30,7 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   const retryResultCountRef = useRef(0);
 
   useEffect(() => {
+    let cancelled = false;
     retryOriginalCountRef.current = 0;
     setActiveOriginal(originalFile);
     const url = getBlobUrl(originalFile);
@@ -39,12 +40,16 @@ export const CompareStage: React.FC<CompareStageProps> = ({
     // If original URL cannot be generated, try fallback load immediately
     if (!url && onFallbackLoadOriginal) {
       void onFallbackLoadOriginal().then((recovered) => {
+        if (cancelled) return;
         if (recovered && recovered.size > 0) {
           setActiveOriginal(recovered);
           setOriginalUrl(getBlobUrl(recovered));
         }
       });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [originalFile, onFallbackLoadOriginal]);
 
   useEffect(() => {

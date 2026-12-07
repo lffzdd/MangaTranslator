@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -183,15 +185,16 @@ class Storage:
 
     def recover_interrupted_jobs(self) -> int:
         with self.transaction() as connection:
+            timestamp = now_ms()
             job_ids = [row[0] for row in connection.execute(
-                "SELECT id FROM jobs WHERE state IN ('running', 'pausing', 'canceling')"
+                "SELECT id FROM jobs WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')"
             ).fetchall()]
             cursor = connection.execute(
                 """
                 UPDATE jobs SET state = 'interrupted', updated_at = ?
-                WHERE state IN ('running', 'pausing', 'canceling')
+                WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')
                 """,
-                (now_ms(),),
+                (timestamp,),
             )
             if job_ids:
                 placeholders = ",".join("?" for _ in job_ids)
@@ -200,17 +203,47 @@ class Storage:
                     job_ids,
                 )
                 connection.execute(
-                    f"UPDATE pages SET status='interrupted', updated_at=? WHERE id IN (SELECT page_id FROM job_pages WHERE job_id IN ({placeholders}) AND state='interrupted')",
-                    (now_ms(), *job_ids),
+                    f"""
+                    UPDATE pages SET status='interrupted', progress=NULL, updated_at=?
+                    WHERE id IN (SELECT page_id FROM job_pages WHERE job_id IN ({placeholders}) AND state='interrupted')
+                    """,
+                    (timestamp, *job_ids),
                 )
-            connection.execute(
-                """
-                UPDATE projects SET status = 'error', updated_at = ?
-                WHERE id IN (SELECT project_id FROM jobs WHERE state = 'interrupted')
-                """,
-                (now_ms(),),
-            )
+                connection.execute(
+                    f"""
+                    UPDATE projects SET status = 'error', updated_at = ?
+                    WHERE id IN (SELECT project_id FROM jobs WHERE id IN ({placeholders}) AND project_id IS NOT NULL)
+                    """,
+                    (timestamp, *job_ids),
+                )
             return cursor.rowcount
+
+    def cancel_unfinished_job_pages(self, job_id: str) -> None:
+        """Mark unfinished job_pages canceled and unwind in-flight page statuses."""
+        with self.transaction() as connection:
+            timestamp = now_ms()
+            page_ids = [row[0] for row in connection.execute(
+                "SELECT page_id FROM job_pages WHERE job_id=? AND state IN ('queued', 'running')",
+                (job_id,),
+            ).fetchall()]
+            connection.execute(
+                "UPDATE job_pages SET state='canceled' WHERE job_id=? AND state IN ('queued', 'running')",
+                (job_id,),
+            )
+            if page_ids:
+                placeholders = ",".join("?" for _ in page_ids)
+                # Preserve exportability of pages that already had a translated result on disk.
+                connection.execute(
+                    f"""
+                    UPDATE pages
+                    SET status = CASE WHEN result_path IS NOT NULL THEN 'finished' ELSE NULL END,
+                        progress = NULL,
+                        updated_at = ?
+                    WHERE id IN ({placeholders})
+                      AND (status IS NULL OR status NOT IN ('finished', 'error'))
+                    """,
+                    (timestamp, *page_ids),
+                )
 
     def upsert_project(self, payload: dict[str, Any]) -> dict[str, Any]:
         timestamp = now_ms()
@@ -293,7 +326,10 @@ class Storage:
                 raise KeyError(project_id)
         for relative in paths:
             path = self.resolve_file(relative)
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                logging.getLogger(__name__).warning("Unable to delete project file %s: %s", path, error)
 
     def update_project_status(self, project_id: str, status: str) -> None:
         with self.transaction() as connection:
@@ -357,7 +393,11 @@ class Storage:
             if not cursor.rowcount:
                 raise KeyError(volume_id)
         for relative in paths:
-            self.resolve_file(relative).unlink(missing_ok=True)
+            path = self.resolve_file(relative)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                logging.getLogger(__name__).warning("Unable to delete volume file %s: %s", path, error)
 
     def ensure_lab_workspace(self) -> tuple[str, str]:
         """Hidden scratch project used by Playground trials and benchmarks."""
@@ -404,44 +444,63 @@ class Storage:
         page_id = metadata["id"]
         project_id = metadata.get("projectId")
         volume_id = metadata.get("volumeId")
-        if not project_id or not volume_id:
+        if not project_id and not volume_id:
             project_id, volume_id = self.ensure_lab_workspace()
             metadata = {**metadata, "projectId": project_id, "volumeId": volume_id}
-        extension = Path(metadata.get("name", "page.png")).suffix.lower() or ".bin"
+        elif not project_id or not volume_id:
+            raise ValueError("both projectId and volumeId are required when saving a project page")
+        raw_ext = Path(str(metadata.get("name", "page.png"))).suffix.lower()
+        extension = raw_ext if re.fullmatch(r"\.[a-z0-9]{1,8}", raw_ext) else ".bin"
         original_relative = f"projects/{project_id}/original/{page_id}{extension}"
+        original_existed = self.resolve_file(original_relative).exists()
         original_sha = self._write_verified(original_relative, data)
         result_relative = None
         result_sha = None
+        result_existed = False
         if result is not None:
             result_relative = f"projects/{project_id}/result/{page_id}.png"
+            result_existed = self.resolve_file(result_relative).exists()
             result_sha = self._write_verified(result_relative, result)
         timestamp = int(metadata.get("updatedAt") or now_ms())
-        with self.transaction() as connection:
-            connection.execute(
-                """
-                INSERT INTO pages(id, project_id, volume_id, page_index, global_order, name, source_path,
-                    original_path, original_sha256, original_size, result_path, result_sha256, result_size,
-                    status, progress, error, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    project_id=excluded.project_id, volume_id=excluded.volume_id,
-                    page_index=excluded.page_index, global_order=excluded.global_order, name=excluded.name,
-                    source_path=excluded.source_path, original_path=excluded.original_path,
-                    original_sha256=excluded.original_sha256, original_size=excluded.original_size,
-                    result_path=COALESCE(excluded.result_path, pages.result_path),
-                    result_sha256=COALESCE(excluded.result_sha256, pages.result_sha256),
-                    result_size=COALESCE(excluded.result_size, pages.result_size),
-                    status=excluded.status, progress=excluded.progress, error=excluded.error,
-                    updated_at=excluded.updated_at
-                """,
-                (page_id, project_id, metadata["volumeId"], int(metadata.get("pageIndex") or 0),
-                 int(metadata.get("globalOrder") or 0), metadata.get("name", page_id),
-                 metadata.get("sourcePath", ""), original_relative, original_sha, len(data),
-                 result_relative, result_sha, len(result) if result is not None else None,
-                 metadata.get("status") or ("finished" if result is not None else None),
-                 metadata.get("progress"), metadata.get("error"), timestamp),
-            )
-            connection.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (timestamp, project_id))
+        try:
+            with self.transaction() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO pages(id, project_id, volume_id, page_index, global_order, name, source_path,
+                        original_path, original_sha256, original_size, result_path, result_sha256, result_size,
+                        status, progress, error, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        project_id=excluded.project_id, volume_id=excluded.volume_id,
+                        page_index=excluded.page_index, global_order=excluded.global_order, name=excluded.name,
+                        source_path=excluded.source_path, original_path=excluded.original_path,
+                        original_sha256=excluded.original_sha256, original_size=excluded.original_size,
+                        result_path=COALESCE(excluded.result_path, pages.result_path),
+                        result_sha256=COALESCE(excluded.result_sha256, pages.result_sha256),
+                        result_size=COALESCE(excluded.result_size, pages.result_size),
+                        status=excluded.status, progress=excluded.progress, error=excluded.error,
+                        updated_at=excluded.updated_at
+                    """,
+                    (page_id, project_id, metadata["volumeId"], int(metadata.get("pageIndex") or 0),
+                     int(metadata.get("globalOrder") or 0), metadata.get("name", page_id),
+                     metadata.get("sourcePath", ""), original_relative, original_sha, len(data),
+                     result_relative, result_sha, len(result) if result is not None else None,
+                     metadata.get("status") or ("finished" if result is not None else None),
+                     metadata.get("progress"), metadata.get("error"), timestamp),
+                )
+                connection.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (timestamp, project_id))
+        except Exception:
+            if not original_existed:
+                try:
+                    self.resolve_file(original_relative).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if result_relative and not result_existed:
+                try:
+                    self.resolve_file(result_relative).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         try:
             self.ensure_page_thumbnail(page_id, "original")
             if result is not None:
@@ -536,7 +595,15 @@ class Storage:
                 (project_id, volume_id),
             )
         else:
-            rows = self._query("SELECT * FROM pages WHERE project_id=? ORDER BY global_order", (project_id,))
+            rows = self._query(
+                """
+                SELECT p.* FROM pages p
+                LEFT JOIN volumes v ON v.id = p.volume_id
+                WHERE p.project_id=?
+                ORDER BY COALESCE(v.sort_order, 0) ASC, p.page_index ASC, p.global_order ASC
+                """,
+                (project_id,),
+            )
         return [self._page_dict(row) for row in rows]
 
     @staticmethod
@@ -564,7 +631,11 @@ class Storage:
             connection.execute("DELETE FROM pages WHERE id=?", (page_id,))
         for relative in (page["originalPath"], page["resultPath"]):
             if relative:
-                self.resolve_file(relative).unlink(missing_ok=True)
+                path = self.resolve_file(relative)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as error:
+                    logging.getLogger(__name__).warning("Unable to delete page file %s: %s", path, error)
 
     def read_page_file(self, page_id: str, variant: str) -> Path:
         page = self.get_page(page_id)
@@ -681,6 +752,16 @@ class Storage:
                 "config": json.loads(row["config_json"]), "credentialHandle": row["credential_handle"],
                 "error": row["error"], "createdAt": row["created_at"], "updatedAt": row["updated_at"],
                 "pages": [{"pageId": p["page_id"], "position": p["position"], "state": p["state"], "error": p["error"]} for p in pages]}
+
+    def list_project_jobs(self, project_id: str, active_only: bool = False) -> list[dict[str, Any]]:
+        if active_only:
+            rows = self._query(
+                "SELECT id FROM jobs WHERE project_id=? AND state IN ('queued', 'running', 'pausing', 'paused', 'canceling') ORDER BY created_at DESC",
+                (project_id,),
+            )
+        else:
+            rows = self._query("SELECT id FROM jobs WHERE project_id=? ORDER BY created_at DESC", (project_id,))
+        return [self.get_job(row["id"]) for row in rows]
 
     def update_job_state(self, job_id: str, state: str, error: str | None = None) -> None:
         with self.transaction() as connection:
