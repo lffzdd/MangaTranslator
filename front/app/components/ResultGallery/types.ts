@@ -1,5 +1,5 @@
 import type { ComicProject, OutputFormat, SourceKind, FinishedImage, ComicProjectPage, ProjectVolume } from "@/types";
-import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
+import { loadProjectPageResultThumbnailDB, loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 
 export interface ArchivedPage {
   id: string;
@@ -50,7 +50,10 @@ export async function buildArchivedBooks(
     try {
       const [vols, pages] = await Promise.all([
         loadVolumesByProjectDB(project.id),
-        loadProjectPagesDB(project.id),
+        // Metadata-only load: avoids fetching thousands of thumbnails up front on
+        // multi-volume books. Only the book cover is fetched here; BookDetailModal
+        // lazy-loads visible page thumbnails on demand.
+        loadProjectPagesDB(project.id, undefined, { includeThumbnails: false }),
       ]);
 
       const finishedPages = pages.filter((p) => p.status === "finished");
@@ -89,7 +92,11 @@ export async function buildArchivedBooks(
       }
       volumes.sort((a, b) => a.order - b.order);
 
-      const firstCover = volumes[0]?.pages[0]?.resultThumbnail || volumes[0]?.pages[0]?.resultBlob || null;
+      const firstPage = volumes[0]?.pages[0];
+      let firstCover = firstPage?.resultThumbnail || firstPage?.resultBlob || null;
+      if (!firstCover && firstPage?.id) {
+        firstCover = await loadProjectPageResultThumbnailDB(firstPage.id).catch(() => null);
+      }
 
       books.push({
         id: project.id,

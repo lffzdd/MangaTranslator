@@ -116,10 +116,10 @@ export const BookCard: React.FC<BookCardProps> = ({
           >
             {book.title}
           </h3>
-          <div className="mt-1 flex items-center justify-between text-xs text-slate-500 font-mono">
-            <span>{book.volumes.length} 卷 / 章节</span>
+          <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-500 font-mono whitespace-nowrap">
+            <span>{book.volumes.length} 卷</span>
             <span className="font-semibold text-slate-700">
-              {book.finishedPages} / {book.totalPages} 页
+              {book.finishedPages}/{book.totalPages} 页
             </span>
           </div>
 

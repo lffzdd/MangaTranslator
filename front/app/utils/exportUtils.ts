@@ -5,6 +5,8 @@ import type { BackendState } from "./backend";
 export interface DirectExportResult {
   status: "ok" | "cancelled" | "error";
   targetPath?: string;
+  filename?: string;
+  savedToDisk?: boolean;
   pageCount?: number;
   sizeBytes?: number;
   message?: string;
@@ -118,16 +120,20 @@ export async function exportProjectDirectly(
         return {
           status: "ok",
           targetPath: data.targetPath || targetPath,
+          filename: defaultFilename,
+          savedToDisk: true,
           pageCount: data.pageCount,
           sizeBytes: data.sizeBytes,
         };
       } else {
-        // Fallback for browser mode without target path: download returned blob
+        // Fallback for browser mode without target path: download returned blob.
+        // Do NOT populate targetPath with a bare filename (would 404 on /reveal-file).
         const blob = await response.blob();
         downloadBlob(blob, defaultFilename);
         return {
           status: "ok",
-          targetPath: defaultFilename,
+          filename: defaultFilename,
+          savedToDisk: false,
           sizeBytes: blob.size,
         };
       }

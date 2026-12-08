@@ -1,13 +1,81 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { ArchivedBook, ArchivedVolume, ArchivedPage } from "./types";
 import type { OutputFormat } from "@/types";
 import { getBlobUrl } from "@/utils/blobUrlCache";
 import { downloadBlob } from "@/utils/exportUtils";
-import { loadProjectPageResultBlobDB } from "@/utils/indexedDb";
+import { loadProjectPageResultBlobDB, loadProjectPageResultThumbnailDB } from "@/utils/indexedDb";
+
+const LazyArchivedPageThumb: React.FC<{ page: ArchivedPage }> = ({ page }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [blob, setBlob] = useState<Blob | null>(page.resultThumbnail || page.resultBlob || null);
+
+  useEffect(() => {
+    const initial = page.resultThumbnail || page.resultBlob || null;
+    if (initial && initial.size > 0) {
+      setBlob(initial);
+      return;
+    }
+    setBlob(null);
+    const el = containerRef.current;
+    if (!el || !page.id) return;
+
+    let cancelled = false;
+    let loaded = false;
+    const loadNow = () => {
+      if (loaded || cancelled) return;
+      loaded = true;
+      void loadProjectPageResultThumbnailDB(page.id).then((fetched) => {
+        if (!cancelled && fetched && fetched.size > 0) {
+          setBlob(fetched);
+        }
+      });
+    };
+
+    if (typeof IntersectionObserver === "undefined") {
+      loadNow();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          loadNow();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [page.id, page.resultThumbnail, page.resultBlob]);
+
+  const url = blob ? getBlobUrl(blob) : null;
+
+  return (
+    <div ref={containerRef} className="w-full h-full bg-slate-100 flex items-center justify-center">
+      {url ? (
+        <img
+          src={url}
+          alt={page.name}
+          className="w-full h-full object-cover group-hover:scale-103 transition-transform duration-200"
+          loading="lazy"
+        />
+      ) : (
+        <Icon icon="carbon:image" className="w-6 h-6 text-slate-300" />
+      )}
+    </div>
+  );
+};
 
 interface BookDetailModalProps {
   book: ArchivedBook;
+  isReaderOpen?: boolean;
   onClose: () => void;
   onOpenReader: (pages: ArchivedPage[], startIndex: number) => void;
   onExportVolume: (volume: ArchivedVolume, format: OutputFormat) => void;
@@ -16,6 +84,7 @@ interface BookDetailModalProps {
 
 export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   book,
+  isReaderOpen = false,
   onClose,
   onOpenReader,
   onExportVolume,
@@ -37,12 +106,13 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   }, [book.volumes, selectedVolId]);
 
   useEffect(() => {
+    if (isReaderOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [onClose, isReaderOpen]);
 
   const activeVolume = book.volumes.find((v) => v.id === selectedVolId) || book.volumes[0];
   const allPages = book.volumes.flatMap((v) => v.pages);
@@ -60,16 +130,16 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="h-16 px-6 border-b border-slate-200 flex items-center justify-between bg-slate-50/60 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="min-h-16 px-6 py-3 border-b border-slate-200 flex items-center justify-between gap-4 bg-slate-50/60 shrink-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
               <Icon icon="carbon:book" className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2 className="font-bold text-base text-slate-900 truncate" title={book.title}>
                 {book.title}
               </h2>
-              <div className="flex items-center gap-2 text-xs text-slate-500 font-mono">
+              <div className="flex items-center gap-2 text-xs text-slate-500 font-mono whitespace-nowrap">
                 <span>{book.volumes.length} 卷</span>
                 <span>•</span>
                 <span>{book.finishedPages} / {book.totalPages} 页已汉化</span>
@@ -77,14 +147,14 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
             <button
               type="button"
               onClick={() => onOpenReader(allPages, 0)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-xs transition"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-xs transition whitespace-nowrap"
             >
-              <Icon icon="carbon:play" className="w-4 h-4" />
-              开始阅读审阅
+              <Icon icon="carbon:play" className="w-4 h-4 shrink-0" />
+              <span>开始阅读审阅</span>
             </button>
 
             <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-semibold">
@@ -107,10 +177,10 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
             <button
               type="button"
               onClick={() => onExportBook(book, exportFormat)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition whitespace-nowrap"
             >
-              <Icon icon="carbon:box" className="w-4 h-4 text-indigo-600" />
-              打包全作 ({exportFormat.toUpperCase()})
+              <Icon icon="carbon:box" className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>打包全作 ({exportFormat.toUpperCase()})</span>
             </button>
 
             <button
@@ -118,7 +188,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               onClick={onClose}
               aria-label="关闭作品详情"
               title="关闭 (Esc)"
-              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition ml-1"
+              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition ml-1 shrink-0"
             >
               <Icon icon="carbon:close" className="w-5 h-5" />
             </button>
@@ -132,14 +202,16 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               <button
                 key={vol.id}
                 type="button"
+                title={vol.name}
                 onClick={() => setSelectedVolId(vol.id)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 ${
+                className={`px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 shrink-0 ${
                   selectedVolId === vol.id
                     ? "bg-slate-900 text-white shadow-xs"
                     : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                 }`}
               >
-                <span>{vol.name}</span>
+                <span className="font-mono text-[10px] opacity-80">卷 {vol.order + 1}</span>
+                <span className="max-w-[140px] truncate">{vol.name}</span>
                 <span className="text-[10px] opacity-80">({vol.finishedPages}页)</span>
               </button>
             ))}
@@ -178,20 +250,13 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
         <div className="flex-1 overflow-y-auto p-6 bg-slate-100/60">
           {activeVolume && activeVolume.pages.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
-              {activeVolume.pages.map((page, idx) => {
-                const url = getBlobUrl(page.resultThumbnail || page.resultBlob);
-                return (
+              {activeVolume.pages.map((page, idx) => (
                   <div
                     key={page.id}
                     onClick={() => onOpenReader(activeVolume.pages, idx)}
                     className="group relative comic-card-ratio rounded-xl overflow-hidden bg-white border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all cursor-pointer shadow-2xs"
                   >
-                    <img
-                      src={url ?? undefined}
-                      alt={page.name}
-                      className="w-full h-full object-cover group-hover:scale-103 transition-transform duration-200"
-                      loading="lazy"
-                    />
+                    <LazyArchivedPageThumb page={page} />
 
                     {/* Page Index Badge */}
                     <div className="absolute top-1.5 left-1.5 z-10">
@@ -221,8 +286,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                       </button>
                     </div>
                   </div>
-                );
-              })}
+              ))}
             </div>
           ) : (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 text-xs">

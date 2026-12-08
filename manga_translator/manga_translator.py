@@ -1185,11 +1185,11 @@ class MangaTranslator:
                             filter_reason = ""
 
                             trans_str = str(region.translation or "").strip()
-                            if not trans_str:
-                                should_filter = True
-                                filter_reason = "Translation contain blank areas"
-                            elif config.translator.translator != Translator.none:
-                                if trans_str.isnumeric():
+                            if config.translator.translator != Translator.none:
+                                if not trans_str:
+                                    should_filter = True
+                                    filter_reason = "Translation contain blank areas"
+                                elif trans_str.isnumeric():
                                     should_filter = True
                                     filter_reason = "Numeric translation"
                                 elif config.filter_text and matches_filter_text(config.re_filter_text, trans_str):

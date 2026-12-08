@@ -5,12 +5,12 @@ import { AIDiagnosisModal, type AIDiagnosisResult } from "./AIDiagnosisModal";
 import { LabCredentialPicker } from "./LabCredentialPicker";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
-import type { ComicProject, QueuedFile, CredentialBinding, TranslatorKey } from "@/types";
+import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, TranslatorKey } from "@/types";
 import { createTranslationJob, streamJobEvents, commandJob, cloneLabPages, removePage, type ReadyBackend } from "@/api/client";
 import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
 import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
-import { loadProjectPagesDB } from "@/utils/indexedDb";
+import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MIN_PIPELINE_VALUE, RECOMMENDED_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
 
 const PIPELINE_PHASE_LABELS: Record<string, string> = {
@@ -69,18 +69,25 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
     { requireModel: false }
   );
 
-  // Test Sample Selection
-  const [selectedProjectId, setSelectedProjectId] = useState<string>(activeProjectId || projects[0]?.id || "");
+  // Test Sample Selection (prefer first project with pages)
+  const defaultProjectId =
+    activeProjectId ||
+    projects.find((p) => (p.pageCount || 0) > 0)?.id ||
+    projects[0]?.id ||
+    "";
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(defaultProjectId);
+  const [projectVolumes, setProjectVolumes] = useState<ProjectVolume[]>([]);
+  const [selectedVolumeId, setSelectedVolumeId] = useState<string>("");
   const [allPages, setAllPages] = useState<QueuedFile[]>([]);
   const [samplePreset, setSamplePreset] = useState<"5" | "20" | "50" | "100" | "all" | "custom">("20");
   const [customRange, setCustomRange] = useState<string>("1-20");
 
   // Auto-sync selected project when projects load or activeProjectId changes
   useEffect(() => {
-    if (!selectedProjectId && (activeProjectId || projects[0]?.id)) {
-      setSelectedProjectId(activeProjectId || projects[0]?.id || "");
+    if (!selectedProjectId && defaultProjectId) {
+      setSelectedProjectId(defaultProjectId);
     }
-  }, [activeProjectId, projects, selectedProjectId]);
+  }, [defaultProjectId, selectedProjectId]);
 
   // Running Benchmark State
   const [isRunning, setIsRunning] = useState(false);
@@ -124,10 +131,33 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
       .catch((err) => console.warn("Failed to fetch system info:", err));
   }, [backend]);
 
-  // Load project pages
+  // Load volumes for selected project
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setProjectVolumes([]);
+      setSelectedVolumeId("");
+      setAllPages([]);
+      return;
+    }
+    let cancelled = false;
+    setSelectedVolumeId("");
+    void loadVolumesByProjectDB(selectedProjectId).then((vols) => {
+      if (cancelled) return;
+      setProjectVolumes([...vols].sort((a, b) => a.order - b.order));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId]);
+
+  // Load metadata-only project pages (instant even on 1,700+ page multi-volume books)
   useEffect(() => {
     if (!selectedProjectId) return;
-    loadProjectPagesDB(selectedProjectId).then((pages) => {
+    let cancelled = false;
+    void loadProjectPagesDB(selectedProjectId, selectedVolumeId || undefined, {
+      includeThumbnails: false,
+    }).then((pages) => {
+      if (cancelled) return;
       const qFiles: QueuedFile[] = pages.map((p) => ({
         id: p.id,
         file: p.originalBlob instanceof File ? p.originalBlob : new File([p.originalBlob || ""], p.name),
@@ -137,7 +167,10 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
       }));
       setAllPages(qFiles);
     });
-  }, [selectedProjectId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId, selectedVolumeId]);
 
   // Timer ticker during running
   useEffect(() => {
@@ -434,10 +467,26 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.title}
+                  {p.title} ({p.pageCount || 0} 页)
                 </option>
               ))}
             </select>
+            {projectVolumes.length > 1 && (
+              <select
+                value={selectedVolumeId}
+                onChange={(e) => setSelectedVolumeId(e.target.value)}
+                disabled={isRunning}
+                aria-label="限定分卷样本"
+                className="w-full mt-1.5 text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden"
+              >
+                <option value="">全书合并 ({projects.find((p) => p.id === selectedProjectId)?.pageCount || 0} 页)</option>
+                {projectVolumes.map((vol, idx) => (
+                  <option key={vol.id} value={vol.id}>
+                    卷 {idx + 1}: {vol.name} ({vol.pageCount} 页)
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>

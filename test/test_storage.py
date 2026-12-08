@@ -98,9 +98,14 @@ class StorageTests(unittest.TestCase):
 
     def test_recover_interrupted_jobs_includes_paused_and_queued_and_preserves_completed_projects(self) -> None:
         seed(self.storage)
-        self.storage.create_job("j-paused", "p1", ["pg1"], {}, None)
+        self.storage.save_page(
+            {"id": "pg-pending", "projectId": "p1", "volumeId": "v1", "name": "2.png", "pageIndex": 1, "globalOrder": 1},
+            b"orig2",
+            None,
+        )
+        self.storage.create_job("j-paused", "p1", ["pg-pending"], {}, None)
         self.storage.update_job_state("j-paused", "paused")
-        self.storage.create_job("j-queued", "p1", ["pg1"], {}, None)
+        self.storage.create_job("j-queued", "p1", ["pg-pending"], {}, None)
 
         self.assertEqual(self.storage.recover_interrupted_jobs(), 2)
         self.assertEqual(self.storage.get_job("j-paused")["state"], "interrupted")
@@ -111,6 +116,20 @@ class StorageTests(unittest.TestCase):
         # not clobber it back to 'error' because of old interrupted job rows.
         self.storage.update_project_status("p1", "completed")
         self.assertEqual(self.storage.recover_interrupted_jobs(), 0)
+        self.assertEqual(self.storage.get_project("p1")["status"], "completed")
+
+    def test_recover_interrupted_jobs_never_clobbers_already_finished_pages(self) -> None:
+        seed(self.storage)
+        # Simulate an older paused job whose page was later finished by a newer job.
+        self.storage.create_job("j-old-paused", "p1", ["pg1"], {}, None)
+        self.storage.update_job_state("j-old-paused", "paused")
+        self.storage.save_page_result("pg1", b"translated-png")
+        self.storage.update_project_status("p1", "completed")
+
+        self.assertEqual(self.storage.recover_interrupted_jobs(), 1)
+        self.assertEqual(self.storage.get_job("j-old-paused")["state"], "interrupted")
+        page = self.storage.list_pages("p1")[0]
+        self.assertEqual(page["status"], "finished")
         self.assertEqual(self.storage.get_project("p1")["status"], "completed")
 
     def test_save_page_sanitizes_extension_and_rejects_partial_project_volume(self) -> None:

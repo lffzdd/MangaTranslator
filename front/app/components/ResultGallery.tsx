@@ -101,11 +101,11 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
       if (isEngineExportable(book) && backend && backend.status === "ready") {
         const res = await exportProjectDirectly(backend, book.id, undefined, format, book.title);
         if (res.status === "ok") {
-          if (res.targetPath) {
+          if (res.savedToDisk && res.targetPath) {
             void revealFile(backend, res.targetPath);
             setExportNotice({ kind: "ok", message: `已导出至 ${res.targetPath}` });
           } else {
-            setExportNotice({ kind: "ok", message: `作品「${book.title}」导出成功` });
+            setExportNotice({ kind: "ok", message: `作品「${book.title}」已开始下载${res.filename ? `（${res.filename}）` : ""}` });
           }
         } else if (res.status === "error") {
           setExportNotice({ kind: "error", message: `导出失败：${res.message || "未知错误"}` });
@@ -135,11 +135,11 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
       if (isEngineExportable(selectedBook) && selectedBook && backend && backend.status === "ready") {
         const res = await exportProjectDirectly(backend, selectedBook.id, volume.id, format, volume.name);
         if (res.status === "ok") {
-          if (res.targetPath) {
+          if (res.savedToDisk && res.targetPath) {
             void revealFile(backend, res.targetPath);
             setExportNotice({ kind: "ok", message: `已导出至 ${res.targetPath}` });
           } else {
-            setExportNotice({ kind: "ok", message: `分卷「${volume.name}」导出成功` });
+            setExportNotice({ kind: "ok", message: `分卷「${volume.name}」已开始下载${res.filename ? `（${res.filename}）` : ""}` });
           }
         } else if (res.status === "error") {
           setExportNotice({ kind: "error", message: `导出失败：${res.message || "未知错误"}` });
@@ -167,13 +167,13 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
       {exportNotice && (
         <div
           role="alert"
-          className={`px-5 py-2 border-b text-xs flex items-center justify-between gap-3 shrink-0 ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-[70] max-w-[min(92vw,680px)] rounded-xl px-4 py-2.5 border shadow-xl text-xs flex items-center justify-between gap-3 ${
             exportNotice.kind === "error"
-              ? "bg-rose-50 border-rose-200 text-rose-800"
-              : "bg-emerald-50 border-emerald-200 text-emerald-800"
+              ? "bg-rose-50 border-rose-300 text-rose-900"
+              : "bg-emerald-50 border-emerald-300 text-emerald-900"
           }`}
         >
-          <span>{exportNotice.message}</span>
+          <span className="truncate font-medium" title={exportNotice.message}>{exportNotice.message}</span>
           <button
             type="button"
             onClick={() => setExportNotice(null)}
@@ -322,6 +322,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
       {selectedBook && (
         <BookDetailModal
           book={selectedBook}
+          isReaderOpen={Boolean(readerState)}
           onClose={() => setSelectedBookId(null)}
           onOpenReader={(pages, idx) => setReaderState({ bookTitle: selectedBook.title, pages, initialIndex: idx })}
           onExportVolume={handleExportVolume}

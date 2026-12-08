@@ -202,17 +202,30 @@ class Storage:
                     f"UPDATE job_pages SET state='interrupted' WHERE job_id IN ({placeholders}) AND state IN ('queued', 'running')",
                     job_ids,
                 )
+                # Never overwrite pages that already finished (e.g. completed by a
+                # subsequent job after an older paused job was left behind).
                 connection.execute(
                     f"""
                     UPDATE pages SET status='interrupted', progress=NULL, updated_at=?
                     WHERE id IN (SELECT page_id FROM job_pages WHERE job_id IN ({placeholders}) AND state='interrupted')
+                      AND (status IS NULL OR status != 'finished')
+                      AND result_path IS NULL
                     """,
                     (timestamp, *job_ids),
                 )
                 connection.execute(
                     f"""
                     UPDATE projects SET status = 'error', updated_at = ?
-                    WHERE id IN (SELECT project_id FROM jobs WHERE id IN ({placeholders}) AND project_id IS NOT NULL)
+                    WHERE id IN (
+                        SELECT DISTINCT j.project_id
+                        FROM jobs j
+                        JOIN job_pages jp ON jp.job_id = j.id
+                        JOIN pages p ON p.id = jp.page_id
+                        WHERE j.id IN ({placeholders})
+                          AND j.project_id IS NOT NULL
+                          AND jp.state = 'interrupted'
+                          AND p.status = 'interrupted'
+                    )
                     """,
                     (timestamp, *job_ids),
                 )
