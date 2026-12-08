@@ -28,6 +28,31 @@ function writeModelCache(store: ModelCacheStore): void {
   }
 }
 
+const GEMINI_NON_TRANSLATION_TOKENS = [
+  "-tts",
+  "-image",
+  "-audio",
+  "-transcribe",
+  "robotics",
+  "computer-use",
+  "embedding",
+  "aqa",
+  "nano-banana",
+  "-live",
+  "customtools",
+];
+
+export function filterProviderModels(provider: string, models: string[]): string[] {
+  if (provider.trim().toLowerCase() !== "gemini") return models;
+  return models.filter((name) => {
+    const lower = name.trim().toLowerCase();
+    return (
+      lower.startsWith("gemini") &&
+      !GEMINI_NON_TRANSLATION_TOKENS.some((token) => lower.includes(token))
+    );
+  });
+}
+
 /**
  * Reads only models previously returned by the provider. We deliberately do
  * not ship a guessed model list: availability depends on the account and can
@@ -37,7 +62,10 @@ export function getAvailableModels(provider: string): { models: string[]; isCach
   const store = readModelCache();
   const entry = store[provider];
   if (entry && Array.isArray(entry.models) && entry.models.length > 0) {
-    return { models: entry.models, isCached: true, updatedAt: entry.updatedAt };
+    const filtered = filterProviderModels(provider, entry.models);
+    if (filtered.length > 0) {
+      return { models: filtered, isCached: true, updatedAt: entry.updatedAt };
+    }
   }
   return {
     models: [],
@@ -49,10 +77,11 @@ export function getAvailableModels(provider: string): { models: string[]; isCach
  * Saves fetched models to the persistent cache.
  */
 export function setCachedModels(provider: string, models: string[]): void {
-  if (!models.length) return;
+  const filtered = filterProviderModels(provider, models);
+  if (!filtered.length) return;
   const store = readModelCache();
   store[provider] = {
-    models,
+    models: filtered,
     updatedAt: Date.now(),
   };
   writeModelCache(store);

@@ -118,7 +118,9 @@ class LamaMPEInpainter(OfflineInpainter):
                         precision = TORCH_DTYPE_MAP[str(config.inpainting_precision)]
                         if precision == torch.float16:
                             precision = torch.bfloat16
-                            self.logger.warning('Switch to bf16 due to Lama only compatible with bf16 and fp32.')
+                            if not getattr(self, '_logged_bf16_switch', False):
+                                self._logged_bf16_switch = True
+                                self.logger.info('Switch to bf16 due to Lama only compatible with bf16 and fp32.')
                         with torch.autocast(device_type="cuda", dtype=precision):
                             img_inpainted_torch = self.model(img_torch, mask_torch)
                 break

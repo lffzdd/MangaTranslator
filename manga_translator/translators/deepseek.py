@@ -179,35 +179,36 @@ class DeepseekTranslator(CommonGPTTranslator):
                     response = str(response)
                     self.logger.debug(f'-- GPT Response{split_prefix} --\n{response}')  
 
-                    # Split response into translations  
-                    new_translations = re.split(r'<\|\d+\|>', response)  
+                    # Split response into translations (tolerating malformed `<|7|+>` / `<|3%|>` tags)
+                    from .common_gpt import PROMPT_INDEX_TAG_RE, strip_prompt_index_tags
+                    new_translations = PROMPT_INDEX_TAG_RE.split(response)
                     
                     # 立即清理每个翻译文本的前后空格
                     # Immediately clean leading and trailing whitespace from each translation text
                     new_translations = [t.strip() for t in new_translations]
                     
-                    if not new_translations[0].strip():  
+                    if new_translations and not new_translations[0].strip():
                         new_translations = new_translations[1:]
 
-                    if len(prompt_queries) == 1 and len(new_translations) == 1 and not re.match(r'^\s*<\|\d+\|>', response):  
-                        self.logger.warning(f'Single query response does not contain prefix, retrying...(Attempt {attempt + 1})')  
-                        continue  
+                    if len(prompt_queries) == 1 and len(new_translations) == 1 and not PROMPT_INDEX_TAG_RE.match(response.lstrip()):
+                        self.logger.warning(f'Single query response does not contain prefix, retrying...(Attempt {attempt + 1})')
+                        continue
 
-                    if len(new_translations) < query_size:  
-                        # Try splitting by newlines instead  
-                        new_translations = re.split(r'\n', response)  
+                    if len(new_translations) < query_size:
+                        # Try splitting by newlines instead
+                        new_translations = [line for line in re.split(r'\r?\n', response) if line.strip()]
 
-                    if len(new_translations) < query_size:  
-                        remaining_attempts = RETRY_ATTEMPTS - attempt - 1  
-                        self.logger.warning(f'Incomplete response, remaining {remaining_attempts} time(s) before splitting the translation.')  
-                        continue  
+                    if len(new_translations) < query_size:
+                        remaining_attempts = RETRY_ATTEMPTS - attempt - 1
+                        self.logger.warning(f'Incomplete response, remaining {remaining_attempts} time(s) before splitting the translation.')
+                        continue
 
-                    # Trim excess translations and pad if necessary  
-                    new_translations = new_translations[:query_size] + [''] * (query_size - len(new_translations))  
-                    # Clean translations by keeping only the content before the first newline  
-                    new_translations = [t.split('\n')[0].strip() for t in new_translations]  
-                    # Remove any potential prefix markers  
-                    new_translations = [re.sub(r'^\s*<\|\d+\|>\s*', '', t) for t in new_translations]  
+                    # Trim excess translations and pad if necessary
+                    new_translations = new_translations[:query_size] + [''] * (query_size - len(new_translations))
+                    # Clean translations by keeping only the content before the first newline
+                    new_translations = [t.split('\n')[0].strip() for t in new_translations]
+                    # Remove any standard or malformed `<|N|>` prompt markers
+                    new_translations = [strip_prompt_index_tags(t) for t in new_translations]  
                     # Check if any translations are empty  
                     if any(not t.strip() for t in new_translations):  
                         self.logger.warning(f'Empty translations detected. Resplitting the batch.') 

@@ -27,6 +27,8 @@ export interface TranslationReadiness {
 export interface ReadinessOptions {
   /** The tuning lab may rely on the engine's own default model; the workspace may not. */
   requireModel?: boolean;
+  /** Where the key selector sits in the current view (default: "右侧参数"). */
+  locationLabel?: string;
 }
 
 /**
@@ -53,9 +55,10 @@ export function getTranslationReadiness(
     return { canStart: true, blockedReason: null };
   }
   if (!credential) {
+    const locationLabel = options.locationLabel ?? "右侧参数";
     return {
       canStart: false,
-      blockedReason: `请先在右侧参数中为「${getTranslatorLabel(translator)}」选择一个 API Key`,
+      blockedReason: `请先在${locationLabel}中为「${getTranslatorLabel(translator)}」选择一个 API Key`,
     };
   }
   if ((options.requireModel ?? true) && !model.trim()) {

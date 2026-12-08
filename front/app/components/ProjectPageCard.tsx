@@ -5,7 +5,33 @@ import PreviewImage from "./PreviewImage";
 import { fetchStatusText } from "@/utils/fetchStatusText";
 import { downloadBlob } from "@/utils/exportUtils";
 import { formatDurationMs } from "@/utils/duration";
-import { loadProjectPageResultBlobDB } from "@/utils/indexedDb";
+import {
+  loadProjectPageOriginalThumbnailDB,
+  loadProjectPageResultBlobDB,
+  loadProjectPageResultThumbnailDB,
+} from "@/utils/indexedDb";
+
+const WORKSPACE_THUMB_CACHE_MAX = 400;
+const workspaceThumbCache = new Map<string, Blob>();
+
+function getCachedWorkspaceThumb(key: string): Blob | null {
+  const hit = workspaceThumbCache.get(key);
+  if (!hit) return null;
+  // Refresh LRU recency
+  workspaceThumbCache.delete(key);
+  workspaceThumbCache.set(key, hit);
+  return hit;
+}
+
+function setCachedWorkspaceThumb(key: string, blob: Blob): void {
+  if (workspaceThumbCache.has(key)) {
+    workspaceThumbCache.delete(key);
+  } else if (workspaceThumbCache.size >= WORKSPACE_THUMB_CACHE_MAX) {
+    const oldestKey = workspaceThumbCache.keys().next().value;
+    if (oldestKey) workspaceThumbCache.delete(oldestKey);
+  }
+  workspaceThumbCache.set(key, blob);
+}
 
 export interface ProjectPageCardProps {
   file: QueuedFile;
@@ -15,6 +41,7 @@ export interface ProjectPageCardProps {
   canStartTranslation?: boolean;
   startBlockedReason?: string | null;
   isSelected?: boolean;
+  hasAnySelection?: boolean;
   onToggleSelect?: (fileId: string, event: React.MouseEvent) => void;
   onOpenCompare: (file: QueuedFile, resultBlob: Blob | null) => void;
   onRemoveFile: (fileId: string) => void;
@@ -29,6 +56,7 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
   canStartTranslation = true,
   startBlockedReason = null,
   isSelected = false,
+  hasAnySelection = false,
   onToggleSelect,
   onOpenCompare,
   onRemoveFile,
@@ -41,6 +69,108 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
     status?.status !== "finished" &&
     status?.status !== "error" &&
     status?.status !== "pending";
+
+  const thumbContainerRef = React.useRef<HTMLDivElement>(null);
+  const desiredThumbKind: "result" | "original" = isFinished ? "result" : "original";
+  const thumbCacheKey = `${file.id}:${desiredThumbKind}`;
+
+  // Hydrated blobs/URLs passed via props always take priority (e.g. freshly
+  // completed or re-translated pages, or newly imported local File objects).
+  const directBlob: Blob | null = isFinished
+    ? file.resultThumbnail ||
+      (status?.result instanceof Blob && status.result.size > 0 ? status.result : null)
+    : file.originalThumbnail ||
+      (file.file instanceof Blob && file.file.size > 0 ? file.file : null);
+  const directUrl: string | null = isFinished
+    ? file.resultThumbnailUrl || null
+    : file.originalThumbnailUrl || null;
+
+  // Keep fresh direct thumbnails mirrored in the LRU cache so scrolling away
+  // and back preserves re-translated previews with zero extra network calls.
+  React.useEffect(() => {
+    if (directBlob && directBlob.size > 0) {
+      setCachedWorkspaceThumb(thumbCacheKey, directBlob);
+    }
+  }, [thumbCacheKey, directBlob]);
+
+  const [lazyThumbBlob, setLazyThumbBlob] = React.useState<Blob | null>(
+    () => directBlob || getCachedWorkspaceThumb(thumbCacheKey)
+  );
+  const [lazyThumbFailed, setLazyThumbFailed] = React.useState(false);
+  const [lazyRetryNonce, setLazyRetryNonce] = React.useState(0);
+
+  React.useEffect(() => {
+    if (directBlob || directUrl) {
+      setLazyThumbBlob(directBlob);
+      setLazyThumbFailed(false);
+      return;
+    }
+
+    const cached = getCachedWorkspaceThumb(thumbCacheKey);
+    if (cached && cached.size > 0) {
+      setLazyThumbBlob(cached);
+      setLazyThumbFailed(false);
+      return;
+    }
+
+    setLazyThumbBlob(null);
+    setLazyThumbFailed(false);
+
+    const el = thumbContainerRef.current;
+    if (!el || !file.id) return;
+
+    let cancelled = false;
+    let started = false;
+    const fetchThumb = async () => {
+      if (started || cancelled) return;
+      started = true;
+      let fetched: Blob | null = null;
+      if (desiredThumbKind === "result") {
+        fetched = await loadProjectPageResultThumbnailDB(file.id);
+        if (!fetched || fetched.size === 0) {
+          fetched = await loadProjectPageOriginalThumbnailDB(file.id);
+        }
+      } else {
+        fetched = await loadProjectPageOriginalThumbnailDB(file.id);
+      }
+      if (cancelled) return;
+      if (fetched && fetched.size > 0) {
+        setCachedWorkspaceThumb(thumbCacheKey, fetched);
+        setLazyThumbBlob(fetched);
+        setLazyThumbFailed(false);
+      } else {
+        setLazyThumbFailed(true);
+      }
+    };
+
+    if (typeof IntersectionObserver === "undefined") {
+      void fetchThumb();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          void fetchThumb();
+        }
+      },
+      { rootMargin: "320px" }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [file.id, desiredThumbKind, thumbCacheKey, directBlob, directUrl, lazyRetryNonce]);
+
+  const resolvedThumbnail = directBlob || lazyThumbBlob;
+  const resolvedThumbnailUrl = directUrl;
+  const hasPreviewSource = Boolean(
+    resolvedThumbnail || resolvedThumbnailUrl || (file.file && file.file.size > 0)
+  );
 
   const [isDownloading, setIsDownloading] = React.useState(false);
 
@@ -95,16 +225,39 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
       }`}
     >
       {/* Thumbnail */}
-      <div className="flex-1 w-full h-full relative overflow-hidden bg-slate-50">
-        <PreviewImage
-          file={file.file}
-          thumbnail={file.resultThumbnail || file.originalThumbnail}
-          thumbnailUrl={
-            status?.status === "finished" && file.resultThumbnailUrl
-              ? file.resultThumbnailUrl
-              : file.originalThumbnailUrl
-          }
-        />
+      <div
+        ref={thumbContainerRef}
+        className="flex-1 w-full h-full relative overflow-hidden bg-slate-50"
+      >
+        {hasPreviewSource ? (
+          <PreviewImage
+            file={file.file}
+            thumbnail={resolvedThumbnail}
+            thumbnailUrl={resolvedThumbnailUrl}
+          />
+        ) : lazyThumbFailed ? (
+          <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100/90 text-slate-400 p-2 text-center select-none">
+            <Icon icon="carbon:image-reference" className="w-6 h-6 mb-1 text-slate-400" />
+            <span className="text-[10px] text-slate-500 font-medium">缩略图加载失败</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLazyRetryNonce((n) => n + 1);
+              }}
+              className="mt-1 text-[10px] text-indigo-600 hover:text-indigo-800 underline font-semibold cursor-pointer"
+            >
+              点击重试
+            </button>
+          </div>
+        ) : (
+          <div className="w-full h-full bg-gradient-to-b from-slate-100 via-slate-50 to-slate-200/70 animate-pulse flex flex-col items-center justify-center p-3 select-none">
+            <div className="w-9 h-9 rounded-xl bg-slate-200/70 flex items-center justify-center text-slate-400/60 mb-2 shadow-2xs">
+              <Icon icon="carbon:document-blank" className="w-5 h-5 opacity-60" />
+            </div>
+            <div className="w-14 h-1.5 rounded-full bg-slate-200/80" />
+          </div>
+        )}
 
         {isSelected && (
           <div className="absolute inset-0 bg-indigo-600/5 pointer-events-none z-1" />
@@ -123,6 +276,8 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
               className={`w-5 h-5 rounded flex items-center justify-center transition-all ${
                 isSelected
                   ? "bg-indigo-600 text-white shadow-xs ring-1 ring-white/50"
+                  : hasAnySelection
+                  ? "bg-white/90 hover:bg-indigo-50 text-transparent hover:text-indigo-400 border border-slate-300 shadow-2xs opacity-95"
                   : "bg-slate-900/60 hover:bg-slate-900/90 text-transparent hover:text-white/80 opacity-0 group-hover:opacity-100"
               }`}
             >
@@ -301,6 +456,7 @@ export const ProjectPageCard = React.memo(
       prev.canStartTranslation === next.canStartTranslation &&
       prev.startBlockedReason === next.startBlockedReason &&
       prev.isSelected === next.isSelected &&
+      prev.hasAnySelection === next.hasAnySelection &&
       prev.file.originalThumbnailUrl === next.file.originalThumbnailUrl &&
       prev.file.resultThumbnailUrl === next.file.resultThumbnailUrl &&
       prev.file.originalThumbnail === next.file.originalThumbnail &&

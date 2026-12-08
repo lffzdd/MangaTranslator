@@ -550,6 +550,27 @@ async fn test_api_credential(provider: String, secret: String) -> Result<Credent
     }
 }
 
+fn is_gemini_translation_model(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !lower.starts_with("gemini") {
+        return false;
+    }
+    const EXCLUDED_TOKENS: &[&str] = &[
+        "-tts",
+        "-image",
+        "-audio",
+        "-transcribe",
+        "robotics",
+        "computer-use",
+        "embedding",
+        "aqa",
+        "nano-banana",
+        "-live",
+        "customtools",
+    ];
+    !EXCLUDED_TOKENS.iter().any(|token| lower.contains(token))
+}
+
 #[tauri::command]
 async fn fetch_provider_models(
     app: tauri::AppHandle,
@@ -608,7 +629,7 @@ async fn fetch_provider_models(
 
                     if can_generate && !name.is_empty() {
                         let clean_name = name.strip_prefix("models/").unwrap_or(name);
-                        if clean_name.starts_with("gemini") {
+                        if is_gemini_translation_model(clean_name) {
                             models.push(clean_name.to_string());
                         }
                     }

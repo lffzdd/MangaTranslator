@@ -8,6 +8,17 @@ from .config_gpt import ConfigGPT, TextValue, TranslationList
 from .common import CommonTranslator, VALID_LANGUAGES
 from typing import List, Dict
 
+# Matches standard `<|1|>` prompt index markers as well as occasional malformed
+# LLM variants like `<|7|+>`, `<|3%|>`, `<|9才>`, `<| 12 |>`, or `<|5>` without
+# matching across angle brackets or line breaks. Normal manga dialogue never
+# uses the `<|<digits>...>` sentinel prefix.
+PROMPT_INDEX_TAG_RE = re.compile(r'<\|[^<>\r\n]{0,3}\d+[^<>\r\n]{0,4}>')
+
+
+def strip_prompt_index_tags(text: str) -> str:
+    """Remove any leading or leaked prompt index tags from a translated line."""
+    return PROMPT_INDEX_TAG_RE.sub('', text).strip()
+
 
 
 class CommonGPTTranslator(ConfigGPT, CommonTranslator):
@@ -251,18 +262,18 @@ class CommonGPTTranslator(ConfigGPT, CommonTranslator):
     
 
     def _parse_response(self, response: str, queries: List):
-        # Split response into translations  
-        new_translations = re.split(r'<\|\d+\|>', response)  
+        # Split response into translations (tolerating malformed `<|7|+>` / `<|3%|>` tags)
+        new_translations = PROMPT_INDEX_TAG_RE.split(response)
         
         # 立即清理每个翻译文本的前后空格
         # Immediately clean leading and trailing whitespace from each translation text
         new_translations = [t.strip() for t in new_translations]
         
-        if not new_translations[0].strip():  
-            new_translations = new_translations[1:]  
+        if new_translations and not new_translations[0].strip():
+            new_translations = new_translations[1:]
 
-        if len(queries) == 1 and len(new_translations) == 1 and not re.match(r'^\s*<\|\d+\|>', response):  
-            raise Warning('Single query response does not contain prefix.')  
+        if len(queries) == 1 and len(new_translations) == 1 and not PROMPT_INDEX_TAG_RE.match(response.lstrip()):
+            raise Warning('Single query response does not contain prefix.')
         
         return new_translations
 

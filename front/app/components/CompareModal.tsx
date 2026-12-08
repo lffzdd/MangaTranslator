@@ -4,6 +4,7 @@ import { downloadBlob } from "@/utils/exportUtils";
 import { CompareStage } from "./CompareStage";
 import { durationMsToSeconds, formatDurationMs } from "@/utils/duration";
 import { classifyTranslationError } from "@/utils/errorMessages";
+import { useImageZoomPan } from "@/hooks/useImageZoomPan";
 
 interface CompareModalProps {
   originalFile: File | Blob | null;
@@ -61,6 +62,7 @@ export const CompareModal: React.FC<CompareModalProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>(resultBlob ? "split" : "original");
   const [isSpacePressed, setIsSpacePressed] = useState(false);
+  const zoomPan = useImageZoomPan(fileName);
   const classifiedError = React.useMemo(
     () => (pageStatus === "error" ? classifyTranslationError(pageError) : null),
     [pageStatus, pageError]
@@ -152,6 +154,15 @@ export const CompareModal: React.FC<CompareModalProps> = ({
         setViewMode("translated");
       } else if (e.key === "3" && hasResult) {
         setViewMode("original");
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        zoomPan.zoomIn();
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        zoomPan.zoomOut();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        zoomPan.resetZoom();
       }
     };
 
@@ -168,7 +179,7 @@ export const CompareModal: React.FC<CompareModalProps> = ({
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [onClose, onPrev, onNext, hasPrev, hasNext, hasResult]);
+  }, [onClose, onPrev, onNext, hasPrev, hasNext, hasResult, zoomPan.zoomIn, zoomPan.zoomOut, zoomPan.resetZoom]);
 
   // Holding Space in single view flips to opposite mode (only when a translated result exists)
   const effectiveMode =
@@ -296,7 +307,40 @@ export const CompareModal: React.FC<CompareModalProps> = ({
         )}
 
         {/* Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Zoom Controls */}
+          <div className="flex items-center bg-slate-800/90 p-0.5 rounded-lg border border-slate-700 text-xs">
+            <button
+              type="button"
+              onClick={zoomPan.zoomOut}
+              disabled={!zoomPan.canZoomOut}
+              title="缩小 (-)"
+              aria-label="缩小"
+              className="p-1 text-slate-300 hover:text-white hover:bg-slate-700 rounded disabled:opacity-35 disabled:cursor-not-allowed transition"
+            >
+              <Icon icon="carbon:zoom-out" className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={zoomPan.resetZoom}
+              disabled={!zoomPan.canZoomOut}
+              title={zoomPan.canZoomOut ? "点击重置为 100% (0)" : "当前为 100% 原始适应比例"}
+              className="px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-200 hover:text-white disabled:cursor-default min-w-[44px] text-center"
+            >
+              {zoomPan.zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={zoomPan.zoomIn}
+              disabled={!zoomPan.canZoomIn}
+              title="放大 (+)"
+              aria-label="放大"
+              className="p-1 text-slate-300 hover:text-white hover:bg-slate-700 rounded disabled:opacity-35 disabled:cursor-not-allowed transition"
+            >
+              <Icon icon="carbon:zoom-in" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           {onReTranslate && (
             <button
               type="button"
@@ -391,16 +435,18 @@ export const CompareModal: React.FC<CompareModalProps> = ({
           onFallbackLoadOriginal={onFallbackLoadOriginal}
           isTranslating={isTranslating}
           isLoadingResult={isLoadingResult}
+          zoomPan={zoomPan}
         />
       </div>
 
       {/* Footer shortcut tips */}
-      <div className="h-9 px-6 bg-slate-900/90 border-t border-slate-800 flex items-center justify-center text-slate-400 text-[11px] gap-6 shrink-0">
+      <div className="h-9 px-6 bg-slate-900/90 border-t border-slate-800 flex items-center justify-center text-slate-400 text-[11px] gap-5 shrink-0 flex-wrap">
         <span>按键翻页: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">←</kbd> <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">→</kbd></span>
+        <span>缩放看字: 滚轮 / 双击 / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">+</kbd><kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">-</kbd> · <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">0</kbd> 复位</span>
         {resultBlob && (
           <>
-            <span>单图模式下按住 <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Space</kbd> 极速对比原图</span>
-            <span>切换视图: <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">1</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">2</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">3</kbd></span>
+            <span>按住 <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Space</kbd> 闪切原图</span>
+            <span>视图: <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">1</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">2</kbd> / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">3</kbd></span>
           </>
         )}
         <span>退出: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Esc</kbd></span>

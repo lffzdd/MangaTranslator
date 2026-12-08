@@ -130,7 +130,6 @@ const AppContent: React.FC<AppContentProps> = ({
     batchTiming,
     isProcessing,
     isProcessingAllFinished,
-    finishedCountInWorkspace,
     loadPages,
     start,
     pause,
@@ -221,12 +220,6 @@ const AppContent: React.FC<AppContentProps> = ({
   const archiveCount =
     projects.filter((p) => (p.finishedCount || 0) > 0).length +
     (finishedImages.length > 0 ? 1 : 0);
-
-  const canHeaderExport =
-    activeTab === "workspace" &&
-    Boolean(activeProject) &&
-    ((viewMode === "project_studio" && finishedCountInWorkspace > 0) ||
-      (viewMode === "project_home" && (activeProject?.finishedCount || 0) > 0));
 
   const runningVolumeIdForProject =
     isProcessing && activeProject && activeProjectIdInTask === activeProject.id
@@ -345,21 +338,6 @@ const AppContent: React.FC<AppContentProps> = ({
         archiveCount={archiveCount}
         isInspectorOpen={isInspectorOpen}
         setIsInspectorOpen={setIsInspectorOpen}
-        canExport={canHeaderExport}
-        onExportCbz={
-          canHeaderExport && activeProject
-            ? () =>
-                void handleExportProject(
-                  activeProject,
-                  viewMode === "project_studio" ? activeVolumeId || undefined : undefined
-                )
-            : undefined
-        }
-        onExportZip={
-          canHeaderExport
-            ? () => setActiveTab("archive")
-            : undefined
-        }
         backend={backend}
         showInspectorToggle={
           activeTab === "workspace" &&
@@ -459,6 +437,7 @@ const AppContent: React.FC<AppContentProps> = ({
                   onOpenInspector={() => setIsInspectorOpen(true)}
                   onRemediationAction={handleRemediationAction}
                   onBackToProject={() => void loadProjectHome(activeProject.id)}
+                  onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
                   onAddVolumeInputs={handleAddVolumeInputs}
                   onRenameProject={(title) => void handleRenameProject(activeProject.id, title)}
                   onChangeOutputFormat={handleChangeOutputFormat}
@@ -494,7 +473,11 @@ const AppContent: React.FC<AppContentProps> = ({
             backend={backend}
             projects={projects}
             activeProjectId={activeProject?.id || null}
-            onApplySettingsToProject={(_projectId) => {
+            onApplySettingsToProject={(projectId) => {
+              if (projectId && projectId !== activeProject?.id) {
+                void loadProjectHome(projectId);
+              }
+              setImportNotice("已将单页实验室的翻译与修复参数同步到工作区配置。");
               setActiveTab("workspace");
             }}
           />

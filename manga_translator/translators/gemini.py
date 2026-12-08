@@ -1,12 +1,118 @@
+import random
 import re
+import time
 from google import genai
 from google.genai import types
 
 import asyncio
-from typing import List
-from .common import MissingAPIKeyException, InvalidServerResponse, InvalidServerResponse
+from typing import List, Optional, Tuple
+from .common import MissingAPIKeyException, InvalidServerResponse
 from .keys import GEMINI_API_KEY, GEMINI_MODEL
-from .common_gpt import CommonGPTTranslator, _CommonGPTTranslator_JSON
+from .common_gpt import (
+    CommonGPTTranslator,
+    PROMPT_INDEX_TAG_RE,
+    _CommonGPTTranslator_JSON,
+    strip_prompt_index_tags,
+)
+
+
+_RETRY_DELAY_RE = re.compile(
+    r"(?:please\s+retry\s+in\s+|['\"]retryDelay['\"]\s*:\s*['\"])(\d+(?:\.\d+)?)s",
+    re.IGNORECASE,
+)
+
+
+def _parse_retry_delay_seconds(msg: str) -> Optional[float]:
+    match = _RETRY_DELAY_RE.search(msg or "")
+    if not match:
+        return None
+    try:
+        seconds = float(match.group(1))
+    except ValueError:
+        return None
+    return max(2.0, min(65.0, seconds))
+
+
+def _classify_gemini_api_error(exc: Exception) -> Tuple[str, Optional[float]]:
+    """Classify a Gemini API error into (action, advised_delay_seconds).
+
+    Actions:
+      - 'fatal_client': permanent 4xx (400/401/403/404) — fail immediately.
+      - 'fatal_quota': daily quota exhausted or zero-limit tier — fail immediately.
+      - 'rate_limit': temporary per-minute (RPM/TPM) 429 — back off & retry.
+      - 'transient': 5xx / unavailable / server glitch — back off & retry.
+    """
+    msg = str(exc or "")
+    lower = msg.lower()
+    code = getattr(exc, "code", None)
+    if not isinstance(code, int):
+        code_match = re.match(r"\s*(\d{3})\b", msg)
+        code = int(code_match.group(1)) if code_match else None
+
+    # 1. Permanent client / auth / retired-model errors must never retry.
+    if code in (400, 401, 403, 404) or any(
+        token in lower
+        for token in (
+            "404 not_found",
+            "401 unauthenticated",
+            "403 permission_denied",
+            "400 invalid_argument",
+            "is no longer available",
+            "api_key_invalid",
+        )
+    ):
+        return ("fatal_client", None)
+
+    retry_delay = _parse_retry_delay_seconds(msg)
+    is_per_minute = any(
+        token in lower
+        for token in (
+            "perminute",
+            "per minute",
+            "requests per minute",
+            "tokens per minute",
+        )
+    )
+    is_daily_or_zero = (
+        "generaterequestsperday" in lower
+        or "perday" in lower
+        or "requests per day" in lower
+        or re.search(r"\blimit:\s*0\b", lower) is not None
+    )
+
+    if is_daily_or_zero and not is_per_minute:
+        return ("fatal_quota", None)
+
+    if code == 429 or "resource_exhausted" in lower or "429" in lower:
+        # Only treat generic "quota exceeded" as fatal when it is NOT a
+        # per-minute RPM limit and carries no retryDelay hint.
+        if "quota exceeded" in lower and not is_per_minute and retry_delay is None:
+            return ("fatal_quota", None)
+        return ("rate_limit", retry_delay)
+
+    if "quota exceeded" in lower and not is_per_minute and retry_delay is None:
+        return ("fatal_quota", None)
+
+    return ("transient", retry_delay)
+
+
+def _extract_response_text(response) -> Optional[str]:
+    """Extract concatenated non-thought text parts without triggering google-genai's
+    noisy `thought_signature` warning emitted by `response.text` on Gemini 3.x."""
+    candidates = getattr(response, "candidates", None)
+    if candidates:
+        content = getattr(candidates[0], "content", None)
+        parts = getattr(content, "parts", None) if content is not None else None
+        if parts:
+            text_chunks = [
+                part.text
+                for part in parts
+                if getattr(part, "text", None) is not None and not getattr(part, "thought", False)
+            ]
+            if text_chunks:
+                return "".join(text_chunks)
+            return None
+    return getattr(response, "text", None)
 
 
 # Text Formatting:
@@ -22,7 +128,7 @@ class GeminiTranslator(CommonGPTTranslator):
     _TIMEOUT = 40  # 在重试之前等待服务器响应的时间（秒）
     _RETRY_ATTEMPTS = 3  # 在放弃之前重试错误请求的次数
     _TIMEOUT_RETRY_ATTEMPTS = 3  # 在放弃之前重试超时请求的次数
-    _RATELIMIT_RETRY_ATTEMPTS = 3  # 在放弃之前重试速率限制请求的次数
+    _RATELIMIT_RETRY_ATTEMPTS = 5  # 遇到每分钟 RPM 429 限流时的最大等待重试次数
 
     # 最大令牌数量，用于控制处理的文本长度
     # Maximum token count for controlling the length of text processed
@@ -102,6 +208,7 @@ class GeminiTranslator(CommonGPTTranslator):
         self.cachedVals = {None}
         self.client = None
         self._current_api_key = None
+        self._cooldown_until = 0.0
 
         self.safety_settings = [
             {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
@@ -295,7 +402,21 @@ class GeminiTranslator(CommonGPTTranslator):
         # If cache expire_time is less than 5 minutes (300 seconds) in the future: return True
         return delta < self._CACHE_TTL_BUFFER
 
-    async def _translate(self, from_lang: str, to_lang: str, queries: List[str]) -> List[str]:  
+    async def _wait_for_cooldown(self) -> None:
+        """Pause if another concurrent worker recently received a 429 retryDelay."""
+        while True:
+            remaining = self._cooldown_until - time.monotonic()
+            if remaining <= 0:
+                return
+            # Stagger wake-up across concurrent workers to prevent a thundering herd.
+            await asyncio.sleep(remaining + random.uniform(0.15, 1.5))
+
+    def _extend_cooldown(self, delay_seconds: float) -> None:
+        target = time.monotonic() + max(0.0, delay_seconds)
+        if target > self._cooldown_until:
+            self._cooldown_until = target
+
+    async def _translate(self, from_lang: str, to_lang: str, queries: List[str]) -> List[str]:
         self._ensure_client()
         self.to_lang=to_lang # Export `to_lang`
         translations = [''] * len(queries)  
@@ -321,73 +442,105 @@ class GeminiTranslator(CommonGPTTranslator):
 
             prompt, query_size = chunks[0]
 
+            parse_attempt = 0
             server_error_attempt = 0
-            for attempt in range(RETRY_ATTEMPTS):  
-                try:  
-                    # Get the response (synchronously)
-                    response = await self._request_translation(to_lang, prompt)  
+            rate_limit_attempt = 0
+            while True:
+                try:
+                    await self._wait_for_cooldown()
+                    response = await self._request_translation(to_lang, prompt)
                     try:
                         new_translations = self._parse_response(response, prompt_queries)
                     except Warning as w:
+                        parse_attempt += 1
                         self.logger.warning(w)
-                        self.logger.warning(f"Retrying...(Attempt {attempt + 1})")
+                        if parse_attempt >= RETRY_ATTEMPTS:
+                            break
+                        self.logger.warning(f"Retrying...(Attempt {parse_attempt})")
                         continue
                     except Exception as e:
+                        parse_attempt += 1
                         self.logger.error(e)
-                        self.logger.error(f"Retrying...(Attempt {attempt + 1})")
+                        if parse_attempt >= RETRY_ATTEMPTS:
+                            break
+                        self.logger.error(f"Retrying...(Attempt {parse_attempt})")
                         continue
 
-                    if len(new_translations) < query_size:  
-                        # Try splitting by newlines instead  
-                        new_translations = re.split(r'\n', response)  
+                    if len(new_translations) < query_size:
+                        # Try splitting by newlines instead
+                        new_translations = [line for line in re.split(r'\r?\n', response) if line.strip()]
 
-                    if len(new_translations) < query_size:  
-                        remaining_attempts = RETRY_ATTEMPTS - attempt - 1  
-                        self.logger.warning(f'Incomplete response, remaining {remaining_attempts} time(s) before splitting the translation.')  
-                        continue  
-                    
-                    # Trim excess translations and pad if necessary  
-                    new_translations = new_translations[:query_size] + [''] * (query_size - len(new_translations))  
-                    # Clean translations by keeping only the content before the first newline  
-                    new_translations = [t.split('\n')[0].strip() for t in new_translations]  
-                    # Remove any potential prefix markers  
-                    new_translations = [re.sub(r'^\s*<\|\d+\|>\s*', '', t) for t in new_translations]  
-                    # Check if any translations are empty  
-                    if any(not t.strip() for t in new_translations):  
-                        self.logger.warning(f'Empty translations detected. Resplitting the batch.') 
-                        break  # Exit retry loop and trigger split logic below 
+                    if len(new_translations) < query_size:
+                        parse_attempt += 1
+                        if parse_attempt >= RETRY_ATTEMPTS:
+                            break
+                        remaining_attempts = RETRY_ATTEMPTS - parse_attempt
+                        self.logger.warning(f'Incomplete response, remaining {remaining_attempts} time(s) before splitting the translation.')
+                        continue
 
-                    # Store the translations in the correct indices  
-                    for idx, translation in zip(prompt_query_indices, new_translations):  
-                        translations[idx] = translation  
+                    # Trim excess translations and pad if necessary
+                    new_translations = new_translations[:query_size] + [''] * (query_size - len(new_translations))
+                    # Clean translations by keeping only the content before the first newline
+                    new_translations = [t.split('\n')[0].strip() for t in new_translations]
+                    # Strip any standard or malformed `<|N|>` / `<|7|+>` / `<|3%|>` prompt markers
+                    new_translations = [strip_prompt_index_tags(t) for t in new_translations]
+                    # Check if any translations are empty
+                    if any(not t.strip() for t in new_translations):
+                        self.logger.warning('Empty translations detected. Resplitting the batch.')
+                        break  # Exit retry loop and trigger split logic below
 
-                    # Log progress  
-                    self.logger.info(f'Batch translated: {len([t for t in translations if t])}/{len(queries)} completed.')  
-                    self.logger.debug(f'Completed translations: {[t if t else queries[i] for i, t in enumerate(translations)]}')        
-                    return True  # Successfully translated this batch  
-                    
+                    # Store the translations in the correct indices
+                    for idx, translation in zip(prompt_query_indices, new_translations):
+                        translations[idx] = translation
+
+                    # Log progress
+                    self.logger.info(f'Batch translated: {len([t for t in translations if t])}/{len(queries)} completed.')
+                    self.logger.debug(f'Completed translations: {[t if t else queries[i] for i, t in enumerate(translations)]}')
+                    return True  # Successfully translated this batch
+
                 except genai.errors.APIError as e:
-                    server_error_attempt += 1
+                    action, advised_delay = _classify_gemini_api_error(e)
                     msg = str(e)
-                    # If daily quota limit exceeded, fast-fail without wasting minutes of retries
-                    if 'GenerateRequestsPerDay' in msg or 'quota exceeded' in msg.lower():
-                        self.logger.error(f'Gemini daily quota exceeded for model {self.model}: {msg}')
+                    if action == "fatal_client":
+                        self.logger.error(f'Gemini non-retryable client error on model {self.model}: {msg}')
                         raise
-                    delay = min(60, 2 ** server_error_attempt)
-                    if 'RESOURCE_EXHAUSTED' in msg or '429' in msg:
-                        delay = max(delay, 20)
-                    elif 'UNAVAILABLE' in msg or '503' in msg:
-                        delay = max(delay, 15)
+                    if action == "fatal_quota":
+                        self.logger.error(f'Gemini daily/account quota exhausted for model {self.model}: {msg}')
+                        raise
+                    if action == "rate_limit":
+                        rate_limit_attempt += 1
+                        if rate_limit_attempt > self._RATELIMIT_RETRY_ATTEMPTS:
+                            self.logger.error(
+                                f'Gemini rate limit persisted after {self._RATELIMIT_RETRY_ATTEMPTS} retries on model {self.model}: {msg}'
+                            )
+                            raise
+                        delay = advised_delay if advised_delay is not None else min(60.0, max(20.0, float(2 ** rate_limit_attempt * 5)))
+                        # Coordinate cooldown across all concurrent workers so they don't keep hammering 429.
+                        self._extend_cooldown(delay)
+                        self.logger.warning(
+                            f'Gemini RPM rate limit hit (attempt {rate_limit_attempt}/{self._RATELIMIT_RETRY_ATTEMPTS}); '
+                            f'cooling down {delay:.1f}s before retrying'
+                        )
+                        await self._wait_for_cooldown()
+                        continue
+
+                    server_error_attempt += 1
+                    delay = advised_delay if advised_delay is not None else min(60.0, float(2 ** server_error_attempt))
+                    if 'UNAVAILABLE' in msg or '503' in msg:
+                        delay = max(delay, 15.0)
                     if server_error_attempt >= self._RETRY_ATTEMPTS:
                         self.logger.error(
                             f'Gemini encountered a server error on model {self.model}: {msg}')
                         raise
-                    self.logger.warning(f'Restarting request due to a server error. Attempt: {server_error_attempt}, sleep {delay}s')
+                    self.logger.warning(f'Restarting request due to a server error. Attempt: {server_error_attempt}, sleep {delay:.1f}s')
                     await asyncio.sleep(delay)
-                except Exception as e:  
-                    self.logger.error(f'Error during translation attempt: {e}')  
-                    if attempt == RETRY_ATTEMPTS - 1:  
-                        raise  
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    parse_attempt += 1
+                    self.logger.error(f'Error during translation attempt: {e}')
+                    if parse_attempt >= RETRY_ATTEMPTS:
+                        raise
                     await asyncio.sleep(1)  
 
             # If retries exhausted and still not successful, proceed to split if allowed  
@@ -488,7 +641,7 @@ class GeminiTranslator(CommonGPTTranslator):
                 self.token_count += (response.usage_metadata.prompt_token_count or 0)
                 self.token_count_last = (response.usage_metadata.total_token_count or 0)
 
-            response_text = getattr(response, 'text', None)
+            response_text = _extract_response_text(response)
             if response_text is None:
                 finish_reason = None
                 candidates = getattr(response, 'candidates', None) or []
@@ -602,7 +755,7 @@ class _GeminiTranslator_json (_CommonGPTTranslator_JSON):
                 self.translator.token_count += (response.usage_metadata.prompt_token_count or 0)
                 self.translator.token_count_last = (response.usage_metadata.total_token_count or 0)
 
-            response_text = getattr(response, 'text', None)
+            response_text = _extract_response_text(response)
             if response_text is None:
                 finish_reason = None
                 candidates = getattr(response, 'candidates', None) or []

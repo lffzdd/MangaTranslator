@@ -821,7 +821,9 @@ export function useProjectManager(
 
       // 2. Client-side fallback for offline/browser mode
 
-      const pages = await loadProjectPagesDB(projectToExport.id, volumeId);
+      const pages = await loadProjectPagesDB(projectToExport.id, volumeId, {
+        includeThumbnails: false,
+      });
       const projectVols = volumeId ? [] : await loadVolumesByProjectDB(projectToExport.id);
       const volumeOrderMap = new Map(projectVols.map((v, idx) => [v.id, v.order ?? idx]));
 
@@ -925,7 +927,9 @@ export function useProjectManager(
 
         const existingVols = await loadVolumesByProjectDB(activeProjectId);
 
-        const existingPages = await loadProjectPagesDB(activeProjectId);
+        const existingPages = await loadProjectPagesDB(activeProjectId, undefined, {
+          includeThumbnails: false,
+        });
 
         let orderIndex = existingVols.length;
 
