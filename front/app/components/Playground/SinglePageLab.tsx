@@ -64,7 +64,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
     trialTranslator,
     trialCredentialHandle,
     trialModel,
-    { requireModel: false }
+    { requireModel: false, locationLabel: "左侧参数" }
   );
 
   // Source image selection
@@ -348,8 +348,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   return (
     <div className="flex-1 flex overflow-hidden bg-slate-50 select-none">
       {/* Left Control & Tuning Panel */}
-      <div className="w-80 border-r border-slate-200 bg-white flex flex-col shrink-0 overflow-y-auto">
-        <div className="p-4 border-b border-slate-200/80 bg-slate-50/60">
+      <div className="w-80 border-r border-slate-200 bg-white flex flex-col shrink-0 overflow-hidden">
+        <div className="p-4 border-b border-slate-200/80 bg-slate-50/60 shrink-0">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Icon icon="carbon:color-palette" className="w-4 h-4 text-indigo-600" />
             单页质感精调试验
@@ -357,6 +357,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           <p className="text-xs text-slate-600 mt-0.5">微调参数并试跑，即时比对前后画面与耗时</p>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Source Image Selector */}
         <div className="p-3.5 border-b border-slate-200/80 space-y-2.5">
           <div className="text-xs font-semibold text-slate-700">1. 测试图片源</div>
@@ -437,7 +438,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         {/* Rapid Tuning Knobs */}
-        <div className="p-3.5 border-b border-slate-200/80 space-y-2.5 flex-1">
+        <div className="p-3.5 space-y-2.5">
           <div className="text-xs font-semibold text-slate-700 flex items-center justify-between">
             <span>2. 本次试跑参数微调</span>
             <span className="text-[11px] text-slate-600 font-normal">即时生效</span>
@@ -557,9 +558,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             </select>
           </div>
         </div>
+        </div>
 
-        {/* Bottom Run Action Button (sticky so always reachable without deep scrolling) */}
-        <div className="sticky bottom-0 p-3.5 bg-slate-50/95 backdrop-blur-xs border-t border-slate-200/80 space-y-2">
+        {/* Bottom Run Action Button (pinned outside scroll container so it never covers controls) */}
+        <div className="shrink-0 p-3.5 bg-slate-50 border-t border-slate-200/80 space-y-2">
           <button
             type="button"
             onClick={handleRunTrial}
@@ -594,72 +596,76 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       </div>
 
       {/* Center Stage & Comparison Canvas */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Top Control Bar for Comparison */}
-        <div className="h-12 border-b border-slate-200 bg-white px-5 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3 text-xs">
-            <span className="font-semibold text-slate-800">比对模式：</span>
-            <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80">
+        <div className="min-h-12 border-b border-slate-200 bg-white px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
+          <div className="flex items-center gap-2 text-xs shrink-0 whitespace-nowrap">
+            <span className="font-semibold text-slate-800 whitespace-nowrap">比对模式：</span>
+            <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0">
               <button
                 type="button"
                 onClick={() => setCompareMode("slider")}
-                className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
                   compareMode === "slider" ? "bg-white shadow-xs text-indigo-700" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                <Icon icon="carbon:split-screen" className="w-3.5 h-3.5" />
-                前后拉链滑块
+                <Icon icon="carbon:split-screen" className="w-3.5 h-3.5 shrink-0" />
+                拉链对比
               </button>
               <button
                 type="button"
                 onClick={() => setCompareMode("split")}
-                className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
                   compareMode === "split" ? "bg-white shadow-xs text-indigo-700" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                <Icon icon="carbon:column" className="w-3.5 h-3.5" />
-                左右并排双联
+                <Icon icon="carbon:column" className="w-3.5 h-3.5 shrink-0" />
+                左右并排
               </button>
             </div>
           </div>
 
           {/* Compare Targets Dropdown */}
           {snapshots.length > 0 && (
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-600">当前视图：</span>
-              <select
-                value={activeSnapshotId || ""}
-                onChange={(e) => setActiveSnapshotId(e.target.value)}
-                className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
-              >
-                {snapshots.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label} ({s.totalDurationMs}ms)
-                  </option>
-                ))}
-              </select>
-
-              <span className="text-slate-600">对比基准：</span>
-              <select
-                value={compareSnapshotId || "original"}
-                onChange={(e) => setCompareSnapshotId(e.target.value === "original" ? null : e.target.value)}
-                className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
-              >
-                <option value="original">原始原图 (Original)</option>
-                {snapshots
-                  .filter((s) => s.id !== activeSnapshotId)
-                  .map((s) => (
+            <div className="flex items-center gap-2 text-xs min-w-0 flex-wrap">
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="text-slate-600">视图：</span>
+                <select
+                  value={activeSnapshotId || ""}
+                  onChange={(e) => setActiveSnapshotId(e.target.value)}
+                  className="max-w-[155px] truncate text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
+                >
+                  {snapshots.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.label} ({s.totalDurationMs}ms)
                     </option>
                   ))}
-              </select>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="text-slate-600">基准：</span>
+                <select
+                  value={compareSnapshotId || "original"}
+                  onChange={(e) => setCompareSnapshotId(e.target.value === "original" ? null : e.target.value)}
+                  className="max-w-[155px] truncate text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
+                >
+                  <option value="original">原始原图 (Original)</option>
+                  {snapshots
+                    .filter((s) => s.id !== activeSnapshotId)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label} ({s.totalDurationMs}ms)
+                      </option>
+                    ))}
+                </select>
+              </div>
             </div>
           )}
         </div>
 
         {/* Main Canvas Viewport */}
-        <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-slate-100/70 relative">
+        <div className="flex-1 min-h-0 overflow-hidden p-4 flex items-center justify-center bg-slate-100/70 relative">
           {!sourcePreviewUrl ? (
             <div className="text-center text-slate-400 space-y-2">
               <Icon icon="carbon:image" className="w-12 h-12 mx-auto text-slate-300" />
@@ -667,20 +673,20 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             </div>
           ) : !activeSnapshot ? (
             /* Only original loaded, waiting for first trial */
-            <div className="max-h-full flex flex-col items-center justify-center gap-3">
-              <div className="relative shadow-lg rounded-lg overflow-hidden border border-slate-300 bg-white max-h-[70vh]">
+            <div className="max-h-full max-w-full flex flex-col items-center justify-center gap-2.5">
+              <div className="relative shadow-lg rounded-lg overflow-hidden border border-slate-300 bg-white">
                 <img
                   src={sourcePreviewUrl}
                   alt="Original"
-                  className="max-h-[70vh] object-contain block select-none"
+                  className="max-h-[calc(100vh-245px)] max-w-full object-contain block select-none"
                 />
               </div>
-              <p className="text-xs text-slate-600">原图已加载，点击左侧「⚡ 立即试跑本页」开始评测</p>
+              <p className="text-xs text-slate-600 shrink-0">原图已加载，点击左侧「立即试跑本页」开始评测</p>
             </div>
           ) : compareMode === "slider" ? (
             /* Slider / Curtain Mode */
             <div
-              className="relative shadow-2xl rounded-lg overflow-hidden border border-slate-300 bg-white select-none max-h-[75vh]"
+              className="relative shadow-2xl rounded-lg overflow-hidden border border-slate-300 bg-white select-none"
               onMouseMove={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
@@ -691,7 +697,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               <img
                 src={activeSnapshot.resultUrl}
                 alt="Tuned Result"
-                className="max-h-[75vh] object-contain block pointer-events-none"
+                className="max-h-[calc(100vh-295px)] max-w-full object-contain block pointer-events-none"
               />
 
               {/* Foreground Layer: Compare Target (Original or Other Snapshot) */}
@@ -702,7 +708,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 <img
                   src={compareSnapshot ? compareSnapshot.resultUrl : sourcePreviewUrl}
                   alt="Compare Target"
-                  className="max-h-[75vh] object-contain block pointer-events-none max-w-none"
+                  className="h-full w-auto max-w-none block pointer-events-none"
                 />
               </div>
 
@@ -726,29 +732,29 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             </div>
           ) : (
             /* Side-by-Side Dual View */
-            <div className="flex gap-4 max-h-[75vh] items-center justify-center">
-              <div className="flex flex-col items-center gap-1.5">
-                <span className="text-xs font-semibold text-slate-600">
+            <div className="flex gap-4 max-h-full max-w-full items-center justify-center">
+              <div className="flex flex-col items-center gap-1.5 min-w-0">
+                <span className="text-xs font-semibold text-slate-600 shrink-0">
                   {compareSnapshot ? compareSnapshot.label : "原始原图"}
                 </span>
-                <div className="relative shadow-md rounded-lg overflow-hidden border border-slate-300 bg-white max-h-[70vh]">
+                <div className="relative shadow-md rounded-lg overflow-hidden border border-slate-300 bg-white">
                   <img
                     src={compareSnapshot ? compareSnapshot.resultUrl : sourcePreviewUrl}
                     alt="Compare Base"
-                    className="max-h-[70vh] object-contain block"
+                    className="max-h-[calc(100vh-320px)] max-w-full object-contain block"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-col items-center gap-1.5">
-                <span className="text-xs font-semibold text-indigo-700">
+              <div className="flex flex-col items-center gap-1.5 min-w-0">
+                <span className="text-xs font-semibold text-indigo-700 shrink-0">
                   {activeSnapshot.label} ({activeSnapshot.totalDurationMs}ms)
                 </span>
-                <div className="relative shadow-md rounded-lg overflow-hidden border border-indigo-300 bg-white max-h-[70vh]">
+                <div className="relative shadow-md rounded-lg overflow-hidden border border-indigo-300 bg-white">
                   <img
                     src={activeSnapshot.resultUrl}
                     alt="Active Snapshot"
-                    className="max-h-[70vh] object-contain block"
+                    className="max-h-[calc(100vh-320px)] max-w-full object-contain block"
                   />
                 </div>
               </div>
@@ -758,16 +764,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
         {/* Bottom Phase Breakdown Strip */}
         {activeSnapshot && (
-          <div className="h-20 border-t border-slate-200 bg-white px-6 py-2 flex flex-col justify-center shrink-0">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1.5">
-              <span className="flex items-center gap-1.5">
+          <div className="min-h-[84px] border-t border-slate-200 bg-white px-5 py-2.5 flex flex-col justify-center shrink-0">
+            <div className="flex items-center justify-between gap-3 text-xs font-medium text-slate-700 mb-1.5">
+              <span className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
                 <span className="w-2 h-2 rounded-full bg-indigo-600" />
                 <strong>{activeSnapshot.label}</strong> 耗时拆解:
                 <span className="font-mono text-indigo-700 font-bold ml-1">
                   {activeSnapshot.totalDurationMs} ms ({(activeSnapshot.totalDurationMs / 1000).toFixed(2)}s)
                 </span>
               </span>
-              <span className="text-[11px] text-slate-600">{activeSnapshot.configSummary}</span>
+              <span className="text-[11px] text-slate-600 truncate" title={activeSnapshot.configSummary}>
+                {activeSnapshot.configSummary}
+              </span>
             </div>
             <PhaseTimingBar
               phaseBreakdown={activeSnapshot.phaseBreakdown}

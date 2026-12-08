@@ -378,7 +378,9 @@ export function useTranslationTask({
 
       try {
         const project = await loadProjectByIdDB(projectId);
-        const dbPages = await loadProjectPagesDB(projectId, volumeId || undefined);
+        const dbPages = await loadProjectPagesDB(projectId, volumeId || undefined, {
+          includeThumbnails: false,
+        });
 
         if (requestId !== pageLoadRequestRef.current) return;
 

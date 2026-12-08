@@ -231,6 +231,78 @@ class CoreL1ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(runner._engine)
             self.assertTrue(runner._engine.started)
 
+    def test_prompt_index_tags_strip_malformed_variants_without_corrupting_dialogue(self) -> None:
+        from manga_translator.translators.common_gpt import strip_prompt_index_tags
+        from manga_translator.translators.gemini import GeminiTranslator
+
+        translator = object.__new__(GeminiTranslator)
+        raw = "<|1|>无论对手是谁\n<|7|+>作为女仆来说，这些话有些越权了\n<|3%|>人家能来到这里真是太好了\n<|9才>哥哥虽然总说我只是个小孩子\n<|5|>伤害 < 100 > 防御"
+        parsed = translator._parse_response(raw, ["a", "b", "c", "d", "e"])
+        cleaned = [strip_prompt_index_tags(item) for item in parsed]
+        self.assertEqual(
+            cleaned,
+            [
+                "无论对手是谁",
+                "作为女仆来说，这些话有些越权了",
+                "人家能来到这里真是太好了",
+                "哥哥虽然总说我只是个小孩子",
+                "伤害 < 100 > 防御",
+            ],
+        )
+
+    def test_gemini_error_classification_separates_rpm_429_from_daily_and_404(self) -> None:
+        from manga_translator.translators.gemini import _classify_gemini_api_error
+
+        # 1. Retired model 404 must fast-fail (never retry 3 times).
+        err_404 = RuntimeError("404 NOT_FOUND. This model models/gemini-2.5-flash-lite is no longer available.")
+        self.assertEqual(_classify_gemini_api_error(err_404), ("fatal_client", None))
+
+        # 2. Free Tier Per-Minute 429 carries "Quota exceeded" AND "requests per minute" + retryDelay:
+        #    must be classified as retryable rate_limit with parsed delay!
+        err_rpm = RuntimeError(
+            "429 RESOURCE_EXHAUSTED. * Quota exceeded for metric: "
+            "generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, "
+            "description: Generate content requests per minute limit exceeded on Free Tier.\n"
+            "Please retry in 35.27s."
+        )
+        action, delay = _classify_gemini_api_error(err_rpm)
+        self.assertEqual(action, "rate_limit")
+        self.assertAlmostEqual(delay, 35.27, places=2)
+
+        # 3. Daily quota or limit: 0 must fail fast as fatal_quota.
+        err_daily = RuntimeError("429 RESOURCE_EXHAUSTED. GenerateRequestsPerDayPerProjectPerModel-FreeTier exceeded.")
+        self.assertEqual(_classify_gemini_api_error(err_daily), ("fatal_quota", None))
+
+        err_zero = RuntimeError("429 RESOURCE_EXHAUSTED. Quota exceeded for metric, limit: 0")
+        self.assertEqual(_classify_gemini_api_error(err_zero), ("fatal_quota", None))
+
+        # 4. 503 UNAVAILABLE is transient.
+        err_503 = RuntimeError("503 UNAVAILABLE. Service temporarily unavailable.")
+        self.assertEqual(_classify_gemini_api_error(err_503), ("transient", None))
+
+    def test_gemini_extract_response_text_skips_thought_parts_and_avoids_text_property(self) -> None:
+        from manga_translator.translators.gemini import _extract_response_text
+
+        class StrictResponse:
+            def __init__(self):
+                self.candidates = [
+                    SimpleNamespace(
+                        content=SimpleNamespace(
+                            parts=[
+                                SimpleNamespace(text="internal reasoning", thought=True),
+                                SimpleNamespace(text=None, thought_signature=b"sig"),
+                                SimpleNamespace(text="<|1|>你好世界", thought=False),
+                            ]
+                        )
+                    )
+                ]
+
+            @property
+            def text(self):
+                raise AssertionError("Should extract directly from parts without touching .text")
+
+        self.assertEqual(_extract_response_text(StrictResponse()), "<|1|>你好世界")
+
 
 if __name__ == "__main__":
     unittest.main()

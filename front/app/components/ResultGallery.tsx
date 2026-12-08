@@ -53,6 +53,14 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
   } | null>(null);
 
   useEffect(() => {
+    if (!exportNotice || exportNotice.kind !== "ok") return;
+    const timer = window.setTimeout(() => {
+      setExportNotice(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [exportNotice]);
+
+  useEffect(() => {
     let isMounted = true;
     void buildArchivedBooks(projects, finishedImages).then((res) => {
       if (isMounted) {
@@ -167,7 +175,7 @@ export const ResultGallery: React.FC<ResultGalleryProps> = ({
       {exportNotice && (
         <div
           role="alert"
-          className={`fixed top-16 left-1/2 -translate-x-1/2 z-[70] max-w-[min(92vw,680px)] rounded-xl px-4 py-2.5 border shadow-xl text-xs flex items-center justify-between gap-3 ${
+          className={`fixed bottom-6 right-6 z-[70] max-w-[min(90vw,460px)] rounded-xl px-4 py-2.5 border shadow-xl text-xs flex items-center justify-between gap-3 ${
             exportNotice.kind === "error"
               ? "bg-rose-50 border-rose-300 text-rose-900"
               : "bg-emerald-50 border-emerald-300 text-emerald-900"

@@ -4,6 +4,7 @@ import type { ArchivedPage } from "./types";
 import { getBlobUrl } from "@/utils/blobUrlCache";
 import { downloadBlob } from "@/utils/exportUtils";
 import { loadProjectPageOriginalBlobDB, loadProjectPageResultBlobDB } from "@/utils/indexedDb";
+import { useImageZoomPan } from "@/hooks/useImageZoomPan";
 
 interface GalleryReaderModalProps {
   bookTitle: string;
@@ -24,6 +25,7 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
   const [hydratedOriginal, setHydratedOriginal] = useState<Blob | null>(null);
 
   const currentPage = pages[currentIndex];
+  const zoomPan = useImageZoomPan(currentPage?.id ?? currentIndex);
   const hasOriginal = Boolean(hydratedOriginal && hydratedOriginal.size > 0);
 
   const translatedUrl = hydratedResult ? getBlobUrl(hydratedResult) : (currentPage?.resultThumbnail ? getBlobUrl(currentPage.resultThumbnail) : null);
@@ -75,6 +77,15 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
       } else if (e.code === "Space" && !e.repeat && hasOriginal) {
         e.preventDefault();
         setShowOriginal(true);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        zoomPan.zoomIn();
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        zoomPan.zoomOut();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        zoomPan.resetZoom();
       }
     };
 
@@ -91,7 +102,7 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [handlePrev, handleNext, onClose, hasOriginal]);
+  }, [handlePrev, handleNext, onClose, hasOriginal, zoomPan.zoomIn, zoomPan.zoomOut, zoomPan.resetZoom]);
 
   if (!currentPage) return null;
 
@@ -139,7 +150,40 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
         </div>
 
         {/* Right Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Zoom Controls */}
+          <div className="flex items-center bg-slate-800/90 p-0.5 rounded-lg border border-slate-700 text-xs">
+            <button
+              type="button"
+              onClick={zoomPan.zoomOut}
+              disabled={!zoomPan.canZoomOut}
+              title="缩小 (-)"
+              aria-label="缩小"
+              className="p-1 text-slate-300 hover:text-white hover:bg-slate-700 rounded disabled:opacity-35 disabled:cursor-not-allowed transition"
+            >
+              <Icon icon="carbon:zoom-out" className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={zoomPan.resetZoom}
+              disabled={!zoomPan.canZoomOut}
+              title={zoomPan.canZoomOut ? "点击重置为 100% (0)" : "当前为 100% 原始适应比例"}
+              className="px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-200 hover:text-white disabled:cursor-default min-w-[44px] text-center"
+            >
+              {zoomPan.zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={zoomPan.zoomIn}
+              disabled={!zoomPan.canZoomIn}
+              title="放大 (+)"
+              aria-label="放大"
+              className="p-1 text-slate-300 hover:text-white hover:bg-slate-700 rounded disabled:opacity-35 disabled:cursor-not-allowed transition"
+            >
+              <Icon icon="carbon:zoom-in" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           <button
             type="button"
             disabled={!hydratedResult}
@@ -161,10 +205,20 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
       </div>
 
       {/* Main Reader Stage */}
-      <div className="flex-1 relative flex items-center justify-center p-4 overflow-hidden">
+      <div
+        onWheel={zoomPan.handleWheel}
+        onDoubleClick={zoomPan.handleDoubleClick}
+        onPointerDown={zoomPan.handlePointerDown}
+        onPointerMove={zoomPan.handlePointerMove}
+        onPointerUp={zoomPan.handlePointerUp}
+        onPointerCancel={zoomPan.handlePointerUp}
+        className={`flex-1 relative flex items-center justify-center p-4 overflow-hidden ${zoomPan.stageCursorClass}`}
+      >
         {/* Navigation Arrows */}
         <button
           type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
           onClick={handlePrev}
           className="absolute left-4 top-1/2 -translate-y-1/2 z-20 p-3.5 rounded-full bg-slate-900/60 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700/60 backdrop-blur transition shadow-xl"
           title="上一页 (←)"
@@ -174,6 +228,8 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
 
         <button
           type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
           onClick={handleNext}
           className="absolute right-4 top-1/2 -translate-y-1/2 z-20 p-3.5 rounded-full bg-slate-900/60 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700/60 backdrop-blur transition shadow-xl"
           title="下一页 (→)"
@@ -186,7 +242,9 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
           <img
             src={currentUrl}
             alt={currentPage.name}
-            className="max-h-full max-w-full object-contain rounded shadow-2xl transition-all duration-75"
+            draggable={false}
+            style={zoomPan.imageStyle}
+            className="max-h-full max-w-full object-contain rounded shadow-2xl select-none"
           />
         ) : (
           <div className="flex flex-col items-center gap-2.5 text-slate-400 text-xs">
@@ -210,8 +268,9 @@ export const GalleryReaderModal: React.FC<GalleryReaderModalProps> = ({
       </div>
 
       {/* Footer shortcut tips */}
-      <div className="h-9 px-6 bg-slate-900/90 border-t border-slate-800 flex items-center justify-center text-slate-400 text-[11px] gap-6 shrink-0">
+      <div className="h-9 px-6 bg-slate-900/90 border-t border-slate-800 flex items-center justify-center text-slate-400 text-[11px] gap-5 shrink-0 flex-wrap">
         <span>按键翻页: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">←</kbd> <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">→</kbd></span>
+        <span>缩放看字: 滚轮 / 双击 / <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">+</kbd><kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">-</kbd> · <kbd className="font-mono bg-slate-800 text-slate-300 px-1 py-0.5 rounded border border-slate-700">0</kbd> 复位</span>
         {hasOriginal && <span>按住 <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Space</kbd> 闪切生肉原图</span>}
         <span>退出: <kbd className="font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Esc</kbd></span>
       </div>

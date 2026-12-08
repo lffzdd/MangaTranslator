@@ -66,7 +66,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
     trialTranslator,
     trialCredentialHandle,
     trialModel,
-    { requireModel: false }
+    { requireModel: false, locationLabel: "左侧参数" }
   );
 
   // Test Sample Selection (prefer first project with pages)
@@ -444,8 +444,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
   return (
     <div className="flex-1 flex overflow-hidden bg-slate-50 select-none">
       {/* Left Tuning & Setup Sidebar */}
-      <div className="w-80 border-r border-slate-200 bg-white flex flex-col shrink-0 overflow-y-auto">
-        <div className="p-4 border-b border-slate-200/80 bg-slate-50/60">
+      <div className="w-80 border-r border-slate-200 bg-white flex flex-col shrink-0 overflow-hidden">
+        <div className="p-4 border-b border-slate-200/80 bg-slate-50/60 shrink-0">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Icon icon="carbon:meter-alt" className="w-4 h-4 text-indigo-600" />
             批量并发与吞吐基准跑分
@@ -453,6 +453,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
           <p className="text-xs text-slate-600 mt-0.5">测试多页（10~100+页）压力吞吐，摸清硬件极限</p>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto">
         {/* 1. Project & Scale Preset */}
         <div className="p-4 border-b border-slate-200/80 space-y-3">
           <div className="text-xs font-semibold text-slate-700">1. 评测样本集规模</div>
@@ -539,7 +540,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
         </div>
 
         {/* 2. Hardware & Concurrency Settings */}
-        <div className="p-4 border-b border-slate-200/80 space-y-4 flex-1">
+        <div className="p-4 space-y-4">
           <div className="text-xs font-semibold text-slate-700">2. 并发与显存配置</div>
 
           {/* Concurrency Selector */}
@@ -547,9 +548,18 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
             <div className="flex justify-between text-[11px] text-slate-600 font-medium mb-1.5">
               <span>流水线并发度 (Concurrency)：</span>
               <span className="font-mono font-bold text-indigo-600">
-                {maxConcurrency} 个并发
-                {maxConcurrency === RECOMMENDED_CONCURRENCY && <span className="ml-1 text-[10px] text-amber-600 font-sans font-medium">(推荐)</span>}
-                {maxConcurrency === MAX_CONCURRENCY && <span className="ml-1 text-[10px] text-purple-600 font-sans font-medium">(极速)</span>}
+                {vramProfile === "low" ? (
+                  <>
+                    1 个并发
+                    <span className="ml-1 text-[10px] text-amber-700 font-sans font-medium">(低显存锁定)</span>
+                  </>
+                ) : (
+                  <>
+                    {maxConcurrency} 个并发
+                    {maxConcurrency === RECOMMENDED_CONCURRENCY && <span className="ml-1 text-[10px] text-amber-600 font-sans font-medium">(推荐)</span>}
+                    {maxConcurrency === MAX_CONCURRENCY && <span className="ml-1 text-[10px] text-purple-600 font-sans font-medium">(极速)</span>}
+                  </>
+                )}
               </span>
             </div>
             <input
@@ -557,10 +567,10 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
               min={MIN_PIPELINE_VALUE}
               max={MAX_CONCURRENCY}
               step={1}
-              disabled={isRunning}
-              value={maxConcurrency}
+              disabled={isRunning || vramProfile === "low"}
+              value={vramProfile === "low" ? 1 : maxConcurrency}
               onChange={(e) => setMaxConcurrency(parseInt(e.target.value, 10))}
-              className="w-full accent-indigo-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
+              className="w-full accent-indigo-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             />
             <div className="flex justify-between text-[10px] text-slate-400 mt-0.5 font-mono">
               <span>{MIN_PIPELINE_VALUE} (串行)</span>
@@ -672,9 +682,10 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
             </div>
           )}
         </div>
+        </div>
 
-        {/* Start / Stop Benchmark Action */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200/80 space-y-2">
+        {/* Start / Stop Benchmark Action (pinned outside scroll container) */}
+        <div className="shrink-0 p-3.5 bg-slate-50 border-t border-slate-200/80 space-y-2">
           {isRunning ? (
             <button
               type="button"

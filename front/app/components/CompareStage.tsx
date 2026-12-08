@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Icon } from "@iconify/react";
 import { getBlobUrl, retryBlobUrl } from "@/utils/blobUrlCache";
+import type { ZoomPanState } from "@/hooks/useImageZoomPan";
 
 interface CompareStageProps {
   effectiveMode: "split" | "translated" | "original";
@@ -9,6 +10,7 @@ interface CompareStageProps {
   onFallbackLoadOriginal?: () => Promise<Blob | null>;
   isTranslating?: boolean;
   isLoadingResult?: boolean;
+  zoomPan?: ZoomPanState;
 }
 
 export const CompareStage: React.FC<CompareStageProps> = ({
@@ -18,6 +20,7 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   onFallbackLoadOriginal,
   isTranslating = false,
   isLoadingResult = false,
+  zoomPan,
 }) => {
   const [activeOriginal, setActiveOriginal] = useState<Blob | File | null>(originalFile);
   const [originalUrl, setOriginalUrl] = useState<string | null>(() => getBlobUrl(originalFile));
@@ -107,20 +110,38 @@ export const CompareStage: React.FC<CompareStageProps> = ({
     setResultErr(true);
   };
 
+  const interactiveHandlers = zoomPan
+    ? {
+        onWheel: zoomPan.handleWheel,
+        onDoubleClick: zoomPan.handleDoubleClick,
+        onPointerDown: zoomPan.handlePointerDown,
+        onPointerMove: zoomPan.handlePointerMove,
+        onPointerUp: zoomPan.handlePointerUp,
+        onPointerCancel: zoomPan.handlePointerUp,
+      }
+    : {};
+  const zoomCursor = zoomPan?.stageCursorClass || "";
+  const zoomStyle = zoomPan?.imageStyle;
+
   if (effectiveMode === "split") {
     return (
       <div className="h-full w-full flex items-center justify-center gap-4 max-w-6xl">
         {/* Left: Original Raw */}
-        <div className="h-full flex-1 flex flex-col items-center justify-center bg-slate-900/50 rounded-xl border border-slate-800/80 p-3 relative overflow-hidden">
-          <span className="absolute top-3 left-3 bg-slate-800/80 text-slate-300 text-[10px] font-mono px-2 py-0.5 rounded border border-slate-700/50 z-10">
+        <div
+          {...interactiveHandlers}
+          className={`h-full flex-1 flex flex-col items-center justify-center bg-slate-900/50 rounded-xl border border-slate-800/80 p-3 relative overflow-hidden ${zoomCursor}`}
+        >
+          <span className="absolute top-3 left-3 bg-slate-800/80 text-slate-300 text-[10px] font-mono px-2 py-0.5 rounded border border-slate-700/50 z-10 pointer-events-none">
             RAW 原始原图
           </span>
           {originalUrl && !originalErr ? (
             <img
               src={originalUrl}
               alt="RAW 原始原图"
+              draggable={false}
+              style={zoomStyle}
               onError={() => void handleRetryOriginal()}
-              className="w-full h-full object-contain rounded shadow-lg"
+              className="w-full h-full object-contain rounded shadow-lg select-none"
             />
           ) : (
             <div className="flex flex-col items-center text-slate-400 text-xs gap-2">
@@ -138,16 +159,21 @@ export const CompareStage: React.FC<CompareStageProps> = ({
         </div>
 
         {/* Right: Translated */}
-        <div className="h-full flex-1 flex flex-col items-center justify-center bg-slate-900/50 rounded-xl border border-slate-800/80 p-3 relative overflow-hidden">
-          <span className="absolute top-3 left-3 bg-indigo-950/80 text-indigo-300 text-[10px] font-mono px-2 py-0.5 rounded border border-indigo-700/50 z-10">
+        <div
+          {...interactiveHandlers}
+          className={`h-full flex-1 flex flex-col items-center justify-center bg-slate-900/50 rounded-xl border border-slate-800/80 p-3 relative overflow-hidden ${zoomCursor}`}
+        >
+          <span className="absolute top-3 left-3 bg-indigo-950/80 text-indigo-300 text-[10px] font-mono px-2 py-0.5 rounded border border-indigo-700/50 z-10 pointer-events-none">
             TRANSLATED 汉化成品
           </span>
           {resultUrl && !resultErr ? (
             <img
               src={resultUrl}
               alt="TRANSLATED 汉化成品"
+              draggable={false}
+              style={zoomStyle}
               onError={handleRetryResult}
-              className="w-full h-full object-contain rounded shadow-lg"
+              className="w-full h-full object-contain rounded shadow-lg select-none"
             />
           ) : isTranslating ? (
             <div className="flex flex-col items-center text-indigo-400 text-xs gap-3 p-4 text-center">
@@ -174,8 +200,11 @@ export const CompareStage: React.FC<CompareStageProps> = ({
   const singleErr = isTranslated ? (resultUrl ? resultErr : originalErr) : originalErr;
 
   return (
-    <div className="h-full w-full flex items-center justify-center relative">
-      <span className="absolute top-3 left-6 bg-slate-900/80 text-slate-300 text-xs font-mono px-3 py-1 rounded-full border border-slate-700 z-10">
+    <div
+      {...interactiveHandlers}
+      className={`h-full w-full flex items-center justify-center relative overflow-hidden ${zoomCursor}`}
+    >
+      <span className="absolute top-3 left-6 bg-slate-900/80 text-slate-300 text-xs font-mono px-3 py-1 rounded-full border border-slate-700 z-10 pointer-events-none">
         {effectiveMode === "translated"
           ? "汉化成品（按住空格闪切原图）"
           : resultUrl
@@ -186,8 +215,10 @@ export const CompareStage: React.FC<CompareStageProps> = ({
         <img
           src={singleUrl}
           alt={effectiveMode}
+          draggable={false}
+          style={zoomStyle}
           onError={effectiveMode === "translated" ? handleRetryResult : () => void handleRetryOriginal()}
-          className="w-full h-full object-contain rounded-lg shadow-2xl"
+          className="w-full h-full object-contain rounded-lg shadow-2xl select-none"
         />
       ) : isTranslated && isTranslating ? (
         <div className="flex flex-col items-center text-indigo-400 text-xs gap-3 p-6 text-center">

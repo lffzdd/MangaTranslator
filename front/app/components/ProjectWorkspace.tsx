@@ -79,6 +79,7 @@ export interface ProjectWorkspaceProps {
   onRemediationAction?: (action: Exclude<ErrorRecoveryAction, null>) => void;
 
   onBackToProject: () => void;
+  onSelectVolume?: (volumeId: string) => void;
   onAddVolumeInputs: (files: File[]) => Promise<void>;
   onRenameProject: (newTitle: string) => void;
   onChangeOutputFormat: (format: OutputFormat) => void;
@@ -117,6 +118,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   onOpenInspector,
   onRemediationAction,
   onBackToProject,
+  onSelectVolume,
   onAddVolumeInputs,
   onRenameProject,
   onChangeOutputFormat,
@@ -301,10 +303,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     item.status?.status === "running_pre_translation_hooks" || item.status?.status === "model_download"
   );
 
-  const activeVolume = useMemo(() => {
-    if (!activeVolumeId) return null;
-    return volumes.find((v) => v.id === activeVolumeId) || null;
+  const activeVolumeIndex = useMemo(() => {
+    if (!activeVolumeId) return -1;
+    return volumes.findIndex((v) => v.id === activeVolumeId);
   }, [volumes, activeVolumeId]);
+
+  const activeVolume = activeVolumeIndex >= 0 ? volumes[activeVolumeIndex] : null;
+  const prevVolume = activeVolumeIndex > 0 ? volumes[activeVolumeIndex - 1] : null;
+  const nextVolume =
+    activeVolumeIndex >= 0 && activeVolumeIndex < volumes.length - 1
+      ? volumes[activeVolumeIndex + 1]
+      : null;
 
   const handleSaveTitle = () => {
     const trimmed = projectTitleInput.trim();
@@ -343,6 +352,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    setFilter("all");
+    setIsErrorDetailsOpen(false);
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
+    setScrollTop(0);
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [project.id, activeVolumeId]);
+
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);
   };
@@ -360,7 +380,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     const gap = 14;
     const availableWidth = Math.max(300, containerWidth - 32);
     const colWidth = (availableWidth - (columnCount - 1) * gap) / columnCount;
-    return colWidth * (4 / 3) + gap;
+    // Matches .comic-card-ratio (aspect-ratio: 1 / 1.414) in app.css
+    return colWidth * 1.414 + gap;
   }, [containerWidth, columnCount]);
 
   const { visibleFiles, startIndex, topPadding, bottomPadding } = useMemo(() => {
@@ -429,24 +450,82 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <h2
                 onClick={() => {
                   setProjectTitleInput(project.title);
                   setIsRenaming(true);
                 }}
-                className="text-base font-bold text-slate-900 truncate cursor-pointer hover:text-indigo-600 transition flex items-center gap-1.5"
-                title="点击重命名作品"
+                className="text-base font-bold text-slate-900 min-w-0 max-w-[24vw] cursor-pointer hover:text-indigo-600 transition flex items-center gap-1.5"
+                title={`点击重命名作品：${project.title}`}
               >
-                <span>{project.title}</span>
-                <Icon icon="carbon:edit" className="w-3.5 h-3.5 text-slate-400 opacity-60" />
+                <span className="truncate">{project.title}</span>
+                <Icon icon="carbon:edit" className="w-3.5 h-3.5 text-slate-400 opacity-60 shrink-0" />
               </h2>
               {activeVolume && (
                 <>
                   <Icon icon="carbon:chevron-right" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  <span className="max-w-[28vw] truncate text-sm font-semibold text-slate-600" title={activeVolume.name}>
-                    {activeVolume.name}
-                  </span>
+                  {volumes.length > 1 && onSelectVolume ? (
+                    <div className="flex items-center gap-1 min-w-0">
+                      <button
+                        type="button"
+                        disabled={!prevVolume || isProcessing}
+                        onClick={() => prevVolume && onSelectVolume(prevVolume.id)}
+                        title={
+                          isProcessing
+                            ? "翻译进行中，暂不可切卷"
+                            : prevVolume
+                            ? `切换到上一卷：卷 ${activeVolumeIndex} · ${prevVolume.name}`
+                            : "已是第一卷"
+                        }
+                        aria-label="上一卷"
+                        className="p-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-white text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
+                      >
+                        <Icon icon="carbon:chevron-left" className="w-3.5 h-3.5" />
+                      </button>
+                      <select
+                        value={activeVolume.id}
+                        disabled={isProcessing}
+                        onChange={(e) => onSelectVolume(e.target.value)}
+                        aria-label="切换分卷"
+                        title={
+                          isProcessing
+                            ? "翻译进行中，请先暂停或等待完成后再切换分卷"
+                            : `当前第 ${activeVolumeIndex + 1} 卷：${activeVolume.name}（点击快速切卷）`
+                        }
+                        className="max-w-[220px] xl:max-w-[300px] truncate rounded-lg border border-slate-200 bg-slate-50 hover:bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 focus:outline-none focus:border-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {volumes.map((vol, idx) => (
+                          <option key={vol.id} value={vol.id}>
+                            {`卷 ${idx + 1} (${vol.finishedCount}/${vol.pageCount}) · ${vol.name}`}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!nextVolume || isProcessing}
+                        onClick={() => nextVolume && onSelectVolume(nextVolume.id)}
+                        title={
+                          isProcessing
+                            ? "翻译进行中，暂不可切卷"
+                            : nextVolume
+                            ? `切换到下一卷：卷 ${activeVolumeIndex + 2} · ${nextVolume.name}`
+                            : "已是最后一卷"
+                        }
+                        aria-label="下一卷"
+                        className="p-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-white text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition shrink-0"
+                      >
+                        <Icon icon="carbon:chevron-right" className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span
+                      className="max-w-[28vw] truncate text-sm font-semibold text-slate-600"
+                      title={activeVolume.name}
+                    >
+                      {`卷 ${activeVolumeIndex + 1} · ${activeVolume.name}`}
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -579,7 +658,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           )}
 
           {files.length > 0 && (
-            <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-200">
+            <div
+              className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-200"
+              title="悬停卡片左上角勾选，或按住 Shift 点击卡片可连续区间多选"
+            >
               <span className="text-[11px] font-medium text-slate-500">
                 {selectedIds.size > 0 ? `已选 ${selectedIds.size}` : "多选"}
               </span>
@@ -597,7 +679,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               >
                 反选
               </button>
-              {selectedIds.size > 0 && (
+              {selectedIds.size > 0 ? (
                 <button
                   type="button"
                   onClick={handleClearSelection}
@@ -605,6 +687,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 >
                   清除
                 </button>
+              ) : (
+                <span className="hidden md:inline text-[10px] text-slate-400 ml-0.5">
+                  (Shift 连选)
+                </span>
               )}
             </div>
           )}
@@ -1040,7 +1126,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         {isLoadingPages && files.length === 0 ? (
           <div className="h-full min-h-[320px] flex flex-col items-center justify-center gap-2.5 text-slate-500 text-xs">
             <Icon icon="carbon:circle-dash" className="w-7 h-7 animate-spin text-indigo-500" />
-            <span>正在加载分卷画页与缩略图…</span>
+            <span>正在加载分卷画页…</span>
           </div>
         ) : files.length === 0 ? (
           <div
@@ -1091,6 +1177,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   canStartTranslation={canStartTranslation}
                   startBlockedReason={startBlockedReason}
                   isSelected={selectedIds.has(file.id)}
+                  hasAnySelection={selectedIds.size > 0}
                   onToggleSelect={handleToggleSelect}
                   onOpenCompare={handleOpenCompare}
                   onRemoveFile={handleRemoveFile}
