@@ -32,6 +32,9 @@ describe("exportProjectDirectly", () => {
     const result = await exportProjectDirectly(backend, "p", undefined, "cbz", "book");
 
     expect(result.status).toBe("ok");
+    expect(result.savedToDisk).toBe(false);
+    expect(result.targetPath).toBeUndefined();
+    expect(result.filename).toBe("book.cbz");
     expect(fetchMock).toHaveBeenCalled();
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.targetPath).toBeNull();

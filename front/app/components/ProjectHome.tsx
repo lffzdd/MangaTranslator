@@ -147,18 +147,6 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
                 event.target.value = "";
               }}
             />
-            <span className="mr-1 hidden text-xs font-semibold text-slate-500 sm:inline">项目操作</span>
-            <button
-              type="button"
-              onClick={() => {
-                setProjectTitle(project.title);
-                setIsRenamingProject(true);
-              }}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-            >
-              <Icon icon="carbon:edit" className="h-3.5 w-3.5" />
-              重命名项目
-            </button>
             <button
               type="button"
               onClick={() => {
@@ -301,9 +289,9 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
                           <button type="button" onClick={() => void submitVolumeName()} className="rounded p-1 text-indigo-600 hover:bg-indigo-50" aria-label="保存分卷名称"><Icon icon="carbon:checkmark" className="h-3.5 w-3.5" /></button>
                         </div>
                       ) : (
-                        <div className="flex items-center gap-2">
-                          <h3 className="min-w-0 flex-1 truncate text-sm font-bold text-slate-800">{volume.name}</h3>
-                          <span className="shrink-0 text-[10px] font-medium uppercase text-slate-400">{volume.sourceKind}</span>
+                        <div className="flex items-start gap-2">
+                          <h3 className="min-w-0 flex-1 line-clamp-2 text-sm font-bold leading-snug text-slate-800" title={volume.name}>{volume.name}</h3>
+                          <span className="shrink-0 text-[10px] font-medium uppercase text-slate-400 pt-0.5">{volume.sourceKind}</span>
                         </div>
                       )}
                       <div className="mt-2 flex items-center justify-between text-xs text-slate-500"><span>{volume.finishedCount} / {volume.pageCount} 已完成</span><span className="font-semibold text-slate-700">{progress}%</span></div>

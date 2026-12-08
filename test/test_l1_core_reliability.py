@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import tempfile
 import unittest
 from io import BytesIO
@@ -156,6 +157,47 @@ class CoreL1ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         translator._request_translation = lambda _to, _prompt: asyncio.sleep(0, result="no-prefix-at-all")
         with self.assertRaises(InvalidServerResponse):
             await translator._translate("auto", "CHS", ["hello"])
+
+    async def test_gemini_translator_raises_structured_error_when_response_text_is_none(self) -> None:
+        from types import SimpleNamespace
+        from manga_translator.translators.gemini import GeminiTranslator
+
+        translator = object.__new__(GeminiTranslator)
+        translator.logger = logging.getLogger("test.gemini")
+        translator.model = "gemini-2.5-flash"
+        translator.token_count = 0
+        translator.token_count_last = 0
+        translator.safety_settings = []
+        translator.config = None
+        translator._config_key = "gemini"
+        translator._custom_temperature = 0.3
+        translator._custom_system_prompt = None
+        translator.formatLog = lambda _vals: "prompt"
+        translator._ensure_context_cache = lambda _lang: asyncio.sleep(0, result=False)
+        translator.get_chat_sample = lambda _lang: None
+
+        class FakeModels:
+            async def generate_content(self, **_kwargs):
+                return SimpleNamespace(
+                    usage_metadata=SimpleNamespace(prompt_token_count=10, total_token_count=10),
+                    text=None,
+                    candidates=[SimpleNamespace(finish_reason="SAFETY")],
+                )
+
+        translator.client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
+        with self.assertRaises(InvalidServerResponse) as ctx:
+            await translator._request_translation("CHS", "<|1|>hello")
+        self.assertIn("safety filter", str(ctx.exception).lower())
+
+    def test_complete_mask_returns_none_when_textlines_empty(self) -> None:
+        from manga_translator.mask_refinement.text_mask_utils import complete_mask
+
+        img = np.zeros((128, 128, 3), dtype=np.uint8)
+        raw_mask = np.zeros((128, 128), dtype=np.uint8)
+        # Non-empty raw mask with 0 surviving textlines used to crash with
+        # ValueError: attempt to get argmax of an empty sequence.
+        raw_mask[20:60, 20:60] = 255
+        self.assertIsNone(complete_mask(img, raw_mask, []))
 
     async def test_openai_translator_raises_when_batch_fails(self) -> None:
         from manga_translator.translators.chatgpt import OpenAITranslator

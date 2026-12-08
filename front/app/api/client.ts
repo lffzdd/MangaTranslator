@@ -280,11 +280,27 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
-export async function listProjectPages(backend: ReadyBackend, projectId: string, volumeId?: string): Promise<ComicProjectPage[]> {
+export async function listProjectPages(
+  backend: ReadyBackend,
+  projectId: string,
+  volumeId?: string,
+  options?: { includeThumbnails?: boolean },
+): Promise<ComicProjectPage[]> {
+  const includeThumbnails = options?.includeThumbnails ?? true;
   const url = new URL(`${backend.baseUrl}/v1/projects/${encodeURIComponent(projectId)}/pages`);
   if (volumeId) url.searchParams.set("volumeId", volumeId);
+  if (!includeThumbnails) url.searchParams.set("warmThumbnails", "false");
   const response = await checked(await fetch(url, { headers: headers(backend) }));
   const pages = ((await response.json()) as { pages: StoredPage[] }).pages;
+  if (!includeThumbnails) {
+    return pages.map((page) => ({
+      ...page,
+      originalThumbnail: null,
+      resultThumbnail: null,
+      originalThumbnailUrl: null,
+      resultThumbnailUrl: null,
+    }));
+  }
   return mapWithConcurrency(pages, THUMBNAIL_FETCH_CONCURRENCY, async (page) => {
     const [originalThumbnail, resultThumbnail] = await Promise.all([
       fetchPageThumbnail(backend, page.id, "original").catch(() => null),

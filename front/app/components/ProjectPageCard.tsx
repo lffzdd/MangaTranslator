@@ -174,19 +174,19 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
           )}
         </div>
 
-        {/* Error Box — sits above hover/action controls with built-in retry & remove */}
+        {/* Error Box — sits above hover/action controls with compact non-truncating retry & remove */}
         {isErr && (
           <div
             role="alert"
-            className="absolute inset-x-0 bottom-0 z-20 border-t border-red-200 bg-red-50/95 px-2.5 py-2 text-xs leading-relaxed text-red-900 backdrop-blur-xs"
+            className="absolute inset-x-0 bottom-0 z-20 border-t border-red-200 bg-red-50/95 px-2 py-1.5 text-xs leading-snug text-red-900 backdrop-blur-xs"
           >
-            <div className="flex items-center justify-between gap-1.5">
-              <div className="flex items-center gap-1 font-bold text-red-900 min-w-0">
-                <Icon icon="carbon:warning-filled" className="h-3.5 w-3.5 shrink-0 text-red-600" />
-                <span className="truncate">翻译失败</span>
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1 font-bold text-red-900 whitespace-nowrap">
+                <Icon icon="carbon:warning-filled" className="h-3 w-3 shrink-0 text-red-600" />
+                <span className="text-[11px]">翻译失败</span>
               </div>
               {!isProcessing && (
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                   {onTestSinglePage && (
                     <button
                       type="button"
@@ -196,9 +196,9 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
                         e.stopPropagation();
                         onTestSinglePage(file);
                       }}
-                      className="inline-flex items-center gap-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                      className="inline-flex items-center gap-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition whitespace-nowrap"
                     >
-                      <Icon icon="carbon:renew" className="w-3 h-3" />
+                      <Icon icon="carbon:renew" className="w-2.5 h-2.5" />
                       重试
                     </button>
                   )}
@@ -213,13 +213,13 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
                     }}
                     className="p-0.5 rounded text-red-700 hover:bg-red-200/70 transition"
                   >
-                    <Icon icon="carbon:trash-can" className="w-3.5 h-3.5" />
+                    <Icon icon="carbon:trash-can" className="w-3 h-3" />
                   </button>
                 </div>
               )}
             </div>
             <p
-              className="mt-1 line-clamp-3 break-words font-mono text-[11px] leading-snug text-red-800 font-medium"
+              className="mt-1 line-clamp-2 break-words font-mono text-[10px] leading-snug text-red-800 font-medium"
               title={status?.error || "未收到错误详情"}
             >
               {status?.error || "未收到错误详情，请点击重试。"}

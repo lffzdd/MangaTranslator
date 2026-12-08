@@ -178,6 +178,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     return { finished, error, processing, pending, total: files.length };
   }, [files, fileStatuses]);
 
+  const originalIndexById = useMemo(
+    () => new Map(files.map((file, idx) => [file.id, idx])),
+    [files]
+  );
+
   // Filtered files according to filter tab
   const filteredFiles = useMemo(() => {
     if (filter === "all") return files;
@@ -1032,7 +1037,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </div>
         )}
 
-        {files.length === 0 ? (
+        {isLoadingPages && files.length === 0 ? (
+          <div className="h-full min-h-[320px] flex flex-col items-center justify-center gap-2.5 text-slate-500 text-xs">
+            <Icon icon="carbon:circle-dash" className="w-7 h-7 animate-spin text-indigo-500" />
+            <span>正在加载分卷画页与缩略图…</span>
+          </div>
+        ) : files.length === 0 ? (
           <div
             onClick={() => addFileInputRef.current?.click()}
             className="h-full min-h-[360px] flex flex-col items-center justify-center p-8 border-2 border-dashed border-slate-300 hover:border-indigo-400 bg-white/70 rounded-2xl cursor-pointer transition text-center"
@@ -1068,7 +1078,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 gap-3.5"
           >
             {visibleFiles.map((file, visibleIdx) => {
-              const idx = startIndex + visibleIdx;
+              const idx = originalIndexById.get(file.id) ?? (startIndex + visibleIdx);
               const status = fileStatuses.get(file.id);
 
               return (

@@ -5,6 +5,7 @@ import { trapFocus } from "@/utils/focusTrap";
 
 export interface ProjectDashboardProps {
   projects: ComicProject[];
+  isLoading?: boolean;
   onOpenProject: (projectId: string) => void;
   onCreateProject: (title: string, format: OutputFormat) => Promise<string | void>;
   onDeleteProject: (projectId: string) => void;
@@ -24,6 +25,7 @@ const KIND_BADGES: Record<SourceKind, { label: string; color: string }> = {
 
 export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   projects,
+  isLoading = false,
   onOpenProject,
   onCreateProject,
   onDeleteProject,
@@ -223,7 +225,12 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
 
       {/* Main Content Area */}
       <main className="max-w-7xl mx-auto w-full p-6 flex-1 flex flex-col">
-        {projects.length === 0 ? (
+        {isLoading && projects.length === 0 ? (
+          <div className="flex-1 min-h-[360px] flex flex-col items-center justify-center gap-2.5 text-slate-500 text-xs">
+            <Icon icon="carbon:circle-dash" className="w-7 h-7 animate-spin text-indigo-500" />
+            <span>正在加载漫画项目库…</span>
+          </div>
+        ) : projects.length === 0 ? (
           /* Empty State */
           <div
             onClick={() => fileInputRef.current?.click()}
@@ -383,10 +390,13 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                       {/* Meta subtitle */}
                       <div className="mt-1 flex items-center justify-between text-xs font-medium text-slate-600">
                         <span>
-                          {project.volumeCount || 1} 卷 · {project.pageCount} 页
+                          {project.volumeCount ?? 0} 卷 · {project.pageCount} 页
                         </span>
-                        <span className="uppercase text-xs font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/60">
-                          {project.outputFormat}
+                        <span
+                          className="uppercase text-[11px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/60 whitespace-nowrap"
+                          title={`默认导出格式：${project.outputFormat.toUpperCase()}`}
+                        >
+                          导出 {project.outputFormat}
                         </span>
                       </div>
 

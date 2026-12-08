@@ -481,16 +481,26 @@ class GeminiTranslator(CommonGPTTranslator):
                                             )
 
         try:
-            if not hasattr(response, 'usage_metadata'):
+            if not hasattr(response, 'usage_metadata') or response.usage_metadata is None:
                 self.logger.warning("Response does not contain usage information")
                 self.token_count_last = 0
             else:
-                self.token_count += response.usage_metadata.prompt_token_count
-                self.token_count_last = response.usage_metadata.total_token_count
-            
-            self.logger.debug(f'-- GPT Response --\n' + response.text)
+                self.token_count += (response.usage_metadata.prompt_token_count or 0)
+                self.token_count_last = (response.usage_metadata.total_token_count or 0)
 
-            return response.text
+            response_text = getattr(response, 'text', None)
+            if response_text is None:
+                finish_reason = None
+                candidates = getattr(response, 'candidates', None) or []
+                if candidates:
+                    finish_reason = getattr(candidates[0], 'finish_reason', None)
+                raise InvalidServerResponse(
+                    f"Gemini returned empty translation (blocked by safety filter: {finish_reason or 'empty response'})"
+                )
+
+            self.logger.debug(f'-- GPT Response --\n{response_text}')
+
+            return response_text
         except Exception as ex:
             self.logger.error(f"Error in _request_translation: {str(ex)}")
             raise ex
@@ -585,19 +595,28 @@ class _GeminiTranslator_json (_CommonGPTTranslator_JSON):
                                                                         )
 
         try:
-            if not hasattr(response, 'usage_metadata'):
+            if not hasattr(response, 'usage_metadata') or response.usage_metadata is None:
                 self.logger.warning("Response does not contain usage information")
                 self.translator.token_count_last = 0
             else:
-                self.translator.token_count += response.usage_metadata.prompt_token_count
-                self.translator.token_count_last = response.usage_metadata.total_token_count
+                self.translator.token_count += (response.usage_metadata.prompt_token_count or 0)
+                self.translator.token_count_last = (response.usage_metadata.total_token_count or 0)
 
-            self.logger.debug(  '-- GPT Response --\n' + 
-                                self.ppJSON(response.text) + 
-                                '\n------------\n'
-                            )
+            response_text = getattr(response, 'text', None)
+            if response_text is None:
+                finish_reason = None
+                candidates = getattr(response, 'candidates', None) or []
+                if candidates:
+                    finish_reason = getattr(candidates[0], 'finish_reason', None)
+                raise InvalidServerResponse(
+                    f"Gemini returned empty translation (blocked by safety filter: {finish_reason or 'empty response'})"
+                )
 
-            return response.text
+            self.logger.debug(
+                f'-- GPT Response --\n{self.ppJSON(response_text)}\n------------\n'
+            )
+
+            return response_text
         except Exception as ex:
             self.logger.error(f"Error in _request_translation: {str(ex)}")
             raise ex

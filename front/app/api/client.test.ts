@@ -65,6 +65,27 @@ describe("versioned engine client", () => {
     expect(urls.some((url) => /\/pages\/pg\/(original|result)$/.test(url))).toBe(false);
   });
 
+  it("skips thumbnail fetches and passes warmThumbnails=false when includeThumbnails is false", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          pages: [
+            { id: "pg1", name: "1.png", resultPath: "r1.png" },
+            { id: "pg2", name: "2.png", resultPath: null },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pages = await listProjectPages(backend, "p", undefined, { includeThumbnails: false });
+
+    expect(pages).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("warmThumbnails=false");
+  });
+
   it("reconnects with Last-Event-ID and suppresses duplicate events", async () => {
     const first = { seq: 1, jobId: "j", pageId: "pg", phase: "detection", progress: 0.2, error: null };
     const done = { seq: 2, jobId: "j", pageId: null, phase: "completed", progress: 1, error: null };

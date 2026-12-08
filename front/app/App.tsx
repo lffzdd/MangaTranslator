@@ -165,6 +165,7 @@ const AppContent: React.FC<AppContentProps> = ({
 
   const {
     projects,
+    isLoadingProjects,
     activeProject,
     volumes,
     activeVolumeId,
@@ -391,6 +392,7 @@ const AppContent: React.FC<AppContentProps> = ({
             /* 1. Projects Dashboard (Home / Bookshelf) */
             <ProjectDashboard
               projects={projects}
+              isLoading={isLoadingProjects}
               onOpenProject={(id) => void loadProjectHome(id)}
               onCreateProject={handleCreateProject}
               onDeleteProject={handleDeleteProject}

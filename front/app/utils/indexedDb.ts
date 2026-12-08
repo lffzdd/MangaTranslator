@@ -6,6 +6,8 @@ import {
 
   fetchPageBlob,
 
+  fetchPageThumbnail,
+
   getProject as getEngineProject,
 
   listProjectPages as listEnginePages,
@@ -58,7 +60,32 @@ export function isEngineRepositoryConfigured(): boolean {
 
 
 
-export type RepositoryReadOptions = { source?: "auto" | "indexeddb" };
+export type RepositoryReadOptions = {
+  source?: "auto" | "indexeddb";
+  includeThumbnails?: boolean;
+};
+
+export async function loadProjectPageResultThumbnailDB(pageId: string): Promise<Blob | null> {
+  if (engineBackend) {
+    try {
+      return await fetchPageThumbnail(engineBackend, pageId, "result");
+    } catch {
+      return null;
+    }
+  }
+  return loadProjectPageResultBlobDB(pageId);
+}
+
+export async function loadProjectPageOriginalThumbnailDB(pageId: string): Promise<Blob | null> {
+  if (engineBackend) {
+    try {
+      return await fetchPageThumbnail(engineBackend, pageId, "original");
+    } catch {
+      return null;
+    }
+  }
+  return loadProjectPageOriginalBlobDB(pageId);
+}
 
 
 
@@ -813,7 +840,11 @@ export async function loadProjectPagesDB(
 
 ): Promise<ComicProjectPage[]> {
 
-  if (shouldUseEngine(options)) return listEnginePages(engineBackend!, projectId, volumeId);
+  if (shouldUseEngine(options)) {
+    return listEnginePages(engineBackend!, projectId, volumeId, {
+      includeThumbnails: options?.includeThumbnails,
+    });
+  }
 
   try {
 

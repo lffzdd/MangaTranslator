@@ -4,12 +4,13 @@ import { PhaseTimingBar } from "./PhaseTimingBar";
 import { LabCredentialPicker } from "./LabCredentialPicker";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
-import type { ComicProject, QueuedFile, CredentialBinding, TranslatorKey } from "@/types";
+import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, TranslatorKey } from "@/types";
 import { createTranslationJob, streamJobEvents, fetchPageBlob, uploadPage, removePage, type ReadyBackend } from "@/api/client";
 import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
 import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
-import { loadProjectPagesDB } from "@/utils/indexedDb";
+import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
+import { friendlyTranslationError } from "@/utils/errorMessages";
 
 interface Snapshot {
   id: string;
@@ -71,17 +72,25 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   const [sourceFileName, setSourceFileName] = useState<string>("sample.png");
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string | null>(null);
 
-  // Project page picker
-  const [selectedProjectId, setSelectedProjectId] = useState<string>(activeProjectId || projects[0]?.id || "");
+  // Project & volume page picker (prefer first project that actually has pages)
+  const defaultProjectId =
+    activeProjectId ||
+    projects.find((p) => (p.pageCount || 0) > 0)?.id ||
+    projects[0]?.id ||
+    "";
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(defaultProjectId);
+  const [projectVolumes, setProjectVolumes] = useState<ProjectVolume[]>([]);
+  const [selectedVolumeId, setSelectedVolumeId] = useState<string>("");
   const [projectPages, setProjectPages] = useState<QueuedFile[]>([]);
+  const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
   const [selectedPageId, setSelectedPageId] = useState<string>("");
 
   // Auto-sync selected project when projects load or activeProjectId changes
   useEffect(() => {
-    if (!selectedProjectId && (activeProjectId || projects[0]?.id)) {
-      setSelectedProjectId(activeProjectId || projects[0]?.id || "");
+    if (!selectedProjectId && defaultProjectId) {
+      setSelectedProjectId(defaultProjectId);
     }
-  }, [activeProjectId, projects, selectedProjectId]);
+  }, [defaultProjectId, selectedProjectId]);
 
   // Running state
   const [isRunning, setIsRunning] = useState(false);
@@ -123,25 +132,58 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
     };
   }, [sourceFile]);
 
-  // Load pages when selectedProjectId changes
+  // Load volumes whenever selectedProjectId changes
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setProjectVolumes([]);
+      setSelectedVolumeId("");
+      setProjectPages([]);
+      return;
+    }
+    let cancelled = false;
+    setProjectPages([]);
+    setSelectedPageId("");
+    void loadVolumesByProjectDB(selectedProjectId).then((vols) => {
+      if (cancelled) return;
+      const ordered = [...vols].sort((a, b) => a.order - b.order);
+      setProjectVolumes(ordered);
+      setSelectedVolumeId(ordered[0]?.id || "");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId]);
+
+  // Load metadata-only pages for selected volume (instant even on 1,700+ page projects)
   useEffect(() => {
     if (!selectedProjectId) return;
-    loadProjectPagesDB(selectedProjectId).then((pages) => {
-      const qFiles: QueuedFile[] = pages.map((p) => ({
-        id: p.id,
-        file: new File([], p.name, { type: "image/png" }),
-        sourcePath: p.sourcePath,
-        groupId: p.volumeId,
-        pageIndex: p.pageIndex,
-        originalThumbnail: p.originalThumbnail,
-        originalThumbnailUrl: p.originalThumbnailUrl,
-      }));
-      setProjectPages(qFiles);
-      if (qFiles.length > 0 && !sourceFile) {
-        void hydrateSourceFromPage(qFiles[0].id, qFiles[0].file.name);
-      }
-    });
-  }, [selectedProjectId]);
+    if (projectVolumes.length > 0 && !selectedVolumeId) return;
+    let cancelled = false;
+    setIsLoadingPages(true);
+    void loadProjectPagesDB(selectedProjectId, selectedVolumeId || undefined, {
+      includeThumbnails: false,
+    })
+      .then((pages) => {
+        if (cancelled) return;
+        const qFiles: QueuedFile[] = pages.map((p) => ({
+          id: p.id,
+          file: new File([], p.name, { type: "image/png" }),
+          sourcePath: p.sourcePath,
+          groupId: p.volumeId,
+          pageIndex: p.pageIndex,
+        }));
+        setProjectPages(qFiles);
+        if (qFiles.length > 0) {
+          void hydrateSourceFromPage(qFiles[0].id, qFiles[0].file.name);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPages(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId, selectedVolumeId, projectVolumes.length]);
 
   const hydrateSourceFromPage = async (pageId: string, fallbackName: string) => {
     setSelectedPageId(pageId);
@@ -222,9 +264,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         credentialHandle: trialCredentialHandle ?? undefined,
       });
 
-      // 3. Stream events to capture duration and phase breakdowns
+      // 3. Stream events to capture duration, phase breakdowns, and failures
       let durationMs = 0;
       let phaseBreakdown: Record<string, number> = {};
+      let jobFailed = false;
+      let failureMessage: string | null = null;
 
       const controller = new AbortController();
       await streamJobEvents(
@@ -241,12 +285,21 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             if (event.durationMs) durationMs = event.durationMs;
             if (event.phaseBreakdown) phaseBreakdown = event.phaseBreakdown;
           }
-          if (event.error) {
-            setRunError(event.error);
+          if (event.phase === "failed" || event.phase === "canceled" || event.phase === "interrupted") {
+            jobFailed = true;
+            if (event.error) {
+              failureMessage = event.error;
+            }
+          } else if (event.error) {
+            failureMessage = event.error;
           }
         },
         controller.signal
       );
+
+      if (jobFailed || failureMessage) {
+        throw new Error(friendlyTranslationError(failureMessage || "试跑任务未成功完成"));
+      }
 
       if (!durationMs) durationMs = Date.now() - startTime;
 
@@ -305,7 +358,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         {/* Source Image Selector */}
-        <div className="p-4 border-b border-slate-200/80 space-y-3">
+        <div className="p-3.5 border-b border-slate-200/80 space-y-2.5">
           <div className="text-xs font-semibold text-slate-700">1. 测试图片源</div>
 
           {projects.length > 0 && (
@@ -314,20 +367,39 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               <select
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
+                aria-label="选择项目"
                 className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
               >
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.title}
+                    {p.title} ({p.pageCount || 0} 页)
                   </option>
                 ))}
               </select>
 
-              {projectPages.length > 0 && (
+              {projectVolumes.length > 1 && (
+                <select
+                  value={selectedVolumeId}
+                  onChange={(e) => setSelectedVolumeId(e.target.value)}
+                  aria-label="选择分卷"
+                  className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                >
+                  {projectVolumes.map((vol, idx) => (
+                    <option key={vol.id} value={vol.id}>
+                      卷 {idx + 1}: {vol.name} ({vol.pageCount} 页)
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {isLoadingPages ? (
+                <div className="text-[11px] text-slate-500 px-1 py-1">正在加载页面列表…</div>
+              ) : projectPages.length > 0 ? (
                 <select
                   value={selectedPageId}
                   onChange={(e) => handlePickProjectPage(e.target.value)}
-                  className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500 mt-1"
+                  aria-label="选择测试画页"
+                  className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
                 >
                   {projectPages.map((p, idx) => (
                     <option key={p.id} value={p.id}>
@@ -335,6 +407,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                     </option>
                   ))}
                 </select>
+              ) : (
+                <div className="text-[11px] text-slate-400 px-1 py-0.5">当前项目/分卷暂无图片页</div>
               )}
             </div>
           )}
@@ -363,7 +437,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         {/* Rapid Tuning Knobs */}
-        <div className="p-4 border-b border-slate-200/80 space-y-3.5 flex-1">
+        <div className="p-3.5 border-b border-slate-200/80 space-y-2.5 flex-1">
           <div className="text-xs font-semibold text-slate-700 flex items-center justify-between">
             <span>2. 本次试跑参数微调</span>
             <span className="text-[11px] text-slate-600 font-normal">即时生效</span>
@@ -456,8 +530,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             </div>
             <input
               type="range"
-              min="-2"
-              max="6"
+              min="0"
+              max="60"
               step="1"
               value={maskDilationOffset}
               onChange={(e) => setMaskDilationOffset(parseInt(e.target.value, 10))}
@@ -484,13 +558,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           </div>
         </div>
 
-        {/* Bottom Run Action Button */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200/80 space-y-2">
+        {/* Bottom Run Action Button (sticky so always reachable without deep scrolling) */}
+        <div className="sticky bottom-0 p-3.5 bg-slate-50/95 backdrop-blur-xs border-t border-slate-200/80 space-y-2">
           <button
             type="button"
             onClick={handleRunTrial}
             disabled={!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart}
-            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
           >
             {isRunning ? (
               <>
@@ -500,7 +574,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             ) : (
               <>
                 <Icon icon="carbon:flash-filled" className="w-4 h-4 text-amber-300" />
-                ⚡ 立即试跑本页 (Run Trial)
+                立即试跑本页 (Run Trial)
               </>
             )}
           </button>

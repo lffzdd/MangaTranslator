@@ -35,6 +35,14 @@ class AppLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             message = self.format(record)
+            # Suppress benign Windows Proactor socket-close noise when the UI
+            # aborts an in-flight HTTP request during fast tab navigation.
+            if (
+                record.name == "asyncio"
+                and "_ProactorBasePipeTransport._call_connection_lost" in message
+                and ("WinError 10054" in message or "ConnectionResetError" in message)
+            ):
+                return
             with _LOG_LOCK:
                 self._counter += 1
                 LOG_BUFFER.append({
@@ -348,9 +356,10 @@ def create_app(
             raise _not_found("volume", volume_id) from error
 
     @app.get("/v1/projects/{project_id}/pages")
-    async def list_pages(project_id: str, volumeId: str | None = None):
+    async def list_pages(project_id: str, volumeId: str | None = None, warmThumbnails: bool = True):
         pages = storage.list_pages(project_id, volumeId)
-        storage.warm_thumbnails_for_pages([page["id"] for page in pages], "original")
+        if warmThumbnails:
+            storage.warm_thumbnails_for_pages([page["id"] for page in pages], "original")
         return {"pages": pages}
 
     @app.post("/v1/lab/clone-pages", status_code=201)

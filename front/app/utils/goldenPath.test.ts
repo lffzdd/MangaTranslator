@@ -4,11 +4,13 @@ import { strToU8, unzipSync, zipSync } from "fflate";
 const dbMocks = vi.hoisted(() => ({
   loadVolumesByProjectDB: vi.fn(),
   loadProjectPagesDB: vi.fn(),
+  loadProjectPageResultThumbnailDB: vi.fn(),
 }));
 
 vi.mock("@/utils/indexedDb", () => ({
   loadVolumesByProjectDB: dbMocks.loadVolumesByProjectDB,
   loadProjectPagesDB: dbMocks.loadProjectPagesDB,
+  loadProjectPageResultThumbnailDB: dbMocks.loadProjectPageResultThumbnailDB,
 }));
 
 import { buildArchive, importComicInputs } from "./comicArchive";
@@ -147,11 +149,15 @@ describe("Frontend Golden Path regression harness", () => {
 
     dbMocks.loadVolumesByProjectDB.mockResolvedValue(volumes);
     dbMocks.loadProjectPagesDB.mockResolvedValue(pages);
+    dbMocks.loadProjectPageResultThumbnailDB.mockResolvedValue(new Blob(["cover"], { type: "image/jpeg" }));
 
     const books = await buildArchivedBooks([emptyProj, activeProj], []);
 
     // Empty project with finishedCount === 0 must be excluded (matching Header archiveCount)
     expect(books).toHaveLength(1);
+    expect(dbMocks.loadProjectPagesDB).toHaveBeenCalledWith("p-done", undefined, { includeThumbnails: false });
+    expect(dbMocks.loadProjectPageResultThumbnailDB).toHaveBeenCalledTimes(1);
+    expect(dbMocks.loadProjectPageResultThumbnailDB).toHaveBeenCalledWith("pg-v1-1");
     expect(books[0].id).toBe("p-done");
     expect(books[0].finishedPages).toBe(2);
     expect(books[0].volumes.map((v) => v.id)).toEqual(["v1", "v2"]);

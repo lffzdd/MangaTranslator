@@ -174,7 +174,10 @@ class DeepseekTranslator(CommonGPTTranslator):
                             timeout_attempt += 1
                             self.logger.warning(f'Restarting request due to timeout. Attempt: {timeout_attempt}')
 
-                    self.logger.debug(f'-- GPT Response{split_prefix} --\n' + response)  
+                    if response is None or not str(response).strip():
+                        raise InvalidServerResponse('Deepseek API returned empty translation content (possibly filtered)')
+                    response = str(response)
+                    self.logger.debug(f'-- GPT Response{split_prefix} --\n{response}')  
 
                     # Split response into translations  
                     new_translations = re.split(r'<\|\d+\|>', response)  
@@ -302,7 +305,7 @@ class DeepseekTranslator(CommonGPTTranslator):
             response = await self.client.beta.chat.completions.parse(**kwargs)
             
             # 添加错误处理和日志
-            if not hasattr(response, 'usage') or not hasattr(response.usage, 'total_tokens'):
+            if not hasattr(response, 'usage') or response.usage is None or getattr(response.usage, 'total_tokens', None) is None:
                 self.logger.warning("Response does not contain usage information")
                 self.token_count_last = 0
             else:
@@ -312,7 +315,7 @@ class DeepseekTranslator(CommonGPTTranslator):
             # 获取响应文本
             # Get the response text
             for choice in response.choices:
-                if 'text' in choice:
+                if 'text' in choice and choice.text is not None:
                     return choice.text
 
             # 如果响应中包含推理内容，记录下来

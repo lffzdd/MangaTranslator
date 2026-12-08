@@ -32,6 +32,8 @@ import {
 
   loadProjectPagesDB,
 
+  loadProjectPageOriginalThumbnailDB,
+
   loadProjectPageResultBlobDB,
 
   syncProjectStatsDB,
@@ -72,6 +74,12 @@ async function resolveDurableCoverUrl(page: ComicProjectPage): Promise<string> {
       type: page.originalBlob.type || "image/png",
     });
     return generateCoverThumbnail(coverFile);
+  }
+  if (page.id) {
+    const fetchedThumb = await loadProjectPageOriginalThumbnailDB(page.id).catch(() => null);
+    if (fetchedThumb && fetchedThumb.size > 0) {
+      return blobToDataUrl(fetchedThumb);
+    }
   }
   return "";
 }
@@ -205,6 +213,7 @@ export function useProjectManager(
 ) {
 
   const [projects, setProjects] = useState<ComicProject[]>([]);
+  const [isLoadingProjects, setIsLoadingProjects] = useState<boolean>(true);
 
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
@@ -252,7 +261,7 @@ export function useProjectManager(
 
       }
 
-      const pages = await loadProjectPagesDB(project.id);
+      const pages = await loadProjectPagesDB(project.id, undefined, { includeThumbnails: false });
 
       const firstPage = pages[0];
 
@@ -282,6 +291,7 @@ export function useProjectManager(
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
     setProjects(synced);
+    setIsLoadingProjects(false);
 
     return synced;
 
@@ -381,7 +391,7 @@ export function useProjectManager(
 
     );
 
-    const pages = needsCover ? await loadProjectPagesDB(projectId) : [];
+    const pages = needsCover ? await loadProjectPagesDB(projectId, undefined, { includeThumbnails: false }) : [];
 
     const firstPageByVolume = new Map<string, ComicProjectPage>();
 
@@ -789,7 +799,7 @@ export function useProjectManager(
 
         if (res.status === "ok") {
 
-          if (res.targetPath) {
+          if (res.savedToDisk && res.targetPath) {
 
             setImportNotice(`导出成功！已保存至：${res.targetPath}`);
 
@@ -797,7 +807,7 @@ export function useProjectManager(
 
           } else {
 
-            setImportNotice("导出成功！已开始下载。");
+            setImportNotice(`导出成功！已开始下载${res.filename ? `（${res.filename}）` : ""}。`);
 
           }
 
@@ -1262,6 +1272,7 @@ export function useProjectManager(
   return {
 
     projects,
+    isLoadingProjects,
 
     setProjects,
 
