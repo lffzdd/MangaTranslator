@@ -333,27 +333,3 @@ export async function patchPage(
     method: "PATCH", headers: headers(backend), body: form,
   }));
 }
-
-export async function migrationStatus(backend: ReadyBackend): Promise<boolean> {
-  const response = await checked(await fetch(`${backend.baseUrl}/v1/migrations/indexeddb-v4`, { headers: headers(backend) }));
-  return Boolean(((await response.json()) as { completed?: boolean }).completed);
-}
-
-export async function uploadMigrationBatch(
-  backend: ReadyBackend,
-  manifest: Record<string, unknown>,
-  originals: Blob[],
-  results: Blob[],
-): Promise<void> {
-  const form = new FormData();
-  form.append("manifest", JSON.stringify(manifest));
-  originals.forEach((blob, index) => form.append("originals", blob, `original-${index}`));
-  results.forEach((blob, index) => form.append("results", blob, `result-${index}.png`));
-  await checked(await fetch(`${backend.baseUrl}/v1/migrations/indexeddb-v4/batches`, { method: "POST", headers: headers(backend), body: form }));
-}
-
-export async function completeMigration(backend: ReadyBackend, payload: Record<string, unknown>): Promise<void> {
-  await checked(await fetch(`${backend.baseUrl}/v1/migrations/indexeddb-v4/complete`, {
-    method: "POST", headers: headers(backend, true), body: JSON.stringify(payload),
-  }));
-}

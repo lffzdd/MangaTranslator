@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 
 import type {
 
@@ -13,6 +13,8 @@ import type {
 } from "@/types";
 
 import {
+
+  isEngineRepositoryConfigured,
 
   loadAllProjectsDB,
 
@@ -243,7 +245,15 @@ export function useProjectManager(
 
 
 
+  // Several refreshes can overlap (initial load, engine becoming ready, edits).
+  // Only the latest may publish, otherwise a slow read of the legacy IndexedDB
+  // store can land after the engine's list and show projects the engine does
+  // not have, which then cannot be opened.
+  const refreshGenerationRef = useRef(0);
+
   const refreshProjects = useCallback(async () => {
+
+    const generation = ++refreshGenerationRef.current;
 
     const all = await loadAllProjectsDB();
 
@@ -290,6 +300,8 @@ export function useProjectManager(
 
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
+    if (generation !== refreshGenerationRef.current) return synced;
+
     setProjects(synced);
     setIsLoadingProjects(false);
 
@@ -303,7 +315,11 @@ export function useProjectManager(
 
   useEffect(() => {
 
-    void refreshProjects();
+    // In the desktop app the engine is the only project store; reading the
+    // legacy IndexedDB store before it is ready would only show stale projects.
+    const isDesktopShell = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+    if (!isDesktopShell || isEngineRepositoryConfigured()) void refreshProjects();
 
     const refresh = () => void refreshProjects();
 
