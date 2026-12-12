@@ -24,7 +24,6 @@ import {
   loadProjectPageOriginalBlobDB,
   loadProjectPageResultBlobDB,
 } from "@/utils/indexedDb";
-import { migrateIndexedDbV4 } from "@/api/migrateIndexedDb";
 import { type FinishedImage, type QueuedFile, type ComicProject, type LogEntry, processingStatuses } from "@/types";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
 
@@ -42,15 +41,11 @@ function isSameBackendState(a: BackendState, b: BackendState): boolean {
 interface AppContentProps {
   backend: BackendState;
   setBackend: React.Dispatch<React.SetStateAction<BackendState>>;
-  migrationError: string | null;
-  onDismissMigrationError: () => void;
 }
 
 const AppContent: React.FC<AppContentProps> = ({
   backend,
   setBackend,
-  migrationError,
-  onDismissMigrationError,
 }) => {
   // Navigation & View Mode
   const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "archive">("workspace");
@@ -347,22 +342,6 @@ const AppContent: React.FC<AppContentProps> = ({
         onOpenLogDrawer={() => setIsLogDrawerOpen((prev) => !prev)}
       />
 
-      {migrationError && (
-        <div
-          role="alert"
-          className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-3 shrink-0"
-        >
-          <span>旧项目数据迁移失败（原数据已安全保留在浏览器库中）：{migrationError}</span>
-          <button
-            type="button"
-            onClick={onDismissMigrationError}
-            className="px-2 py-0.5 rounded border border-amber-300 hover:bg-amber-100 font-semibold shrink-0"
-          >
-            知道了
-          </button>
-        </div>
-      )}
-
       {/* Main Studio Body */}
       <div className="flex-1 flex overflow-hidden">
         {activeTab === "workspace" ? (
@@ -570,7 +549,6 @@ export const App: React.FC = () => {
     status: "checking",
     message: "正在连接本地引擎…",
   });
-  const [migrationError, setMigrationError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -592,24 +570,9 @@ export const App: React.FC = () => {
     backend.status === "ready" ? `${backend.baseUrl}|${backend.nonce ?? ""}` : null;
 
   useEffect(() => {
-    if (backend.status !== "ready") return;
-    let cancelled = false;
-    setMigrationError(null);
-    void migrateIndexedDbV4(backend)
-      .then(() => {
-        if (!cancelled) {
-          configureEngineRepository(backend);
-        }
-      })
-      .catch((error) => {
-        console.error("旧项目迁移到本地引擎失败，IndexedDB 原数据已保留：", error);
-        if (!cancelled) {
-          setMigrationError(error instanceof Error ? error.message : String(error));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+    // The engine's SQLite store is the only project repository; legacy
+    // IndexedDB data is not migrated. Re-import comics to use them.
+    if (backend.status === "ready") configureEngineRepository(backend);
   }, [backendSessionKey]);
 
   return (
@@ -617,8 +580,6 @@ export const App: React.FC = () => {
       <AppContent
         backend={backend}
         setBackend={setBackend}
-        migrationError={migrationError}
-        onDismissMigrationError={() => setMigrationError(null)}
       />
     </SettingsProvider>
   );
