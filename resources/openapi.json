@@ -463,6 +463,23 @@
         "title": "ProjectPayload",
         "type": "object"
       },
+      "RetryJobPayload": {
+        "properties": {
+          "credentialHandle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentialhandle"
+          }
+        },
+        "title": "RetryJobPayload",
+        "type": "object"
+      },
       "RevealFilePayload": {
         "properties": {
           "path": {
@@ -736,6 +753,22 @@
         "summary": "Revoke Credential"
       }
     },
+    "/v1/internal/shutdown": {
+      "post": {
+        "operationId": "internal_shutdown_v1_internal_shutdown_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Internal Shutdown"
+      }
+    },
     "/v1/jobs": {
       "post": {
         "operationId": "create_job_v1_jobs_post",
@@ -1002,6 +1035,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RetryJobPayload"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -1748,6 +1798,53 @@
         "summary": "Export Project"
       }
     },
+    "/v1/projects/{project_id}/jobs": {
+      "get": {
+        "operationId": "list_project_jobs_v1_projects__project_id__jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "active",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Active",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Project Jobs"
+      }
+    },
     "/v1/projects/{project_id}/pages": {
       "get": {
         "operationId": "list_pages_v1_projects__project_id__pages_get",
@@ -1775,6 +1872,16 @@
                 }
               ],
               "title": "Volumeid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "warmThumbnails",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Warmthumbnails",
+              "type": "boolean"
             }
           }
         ],
