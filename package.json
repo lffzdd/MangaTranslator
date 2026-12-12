@@ -1,6 +1,6 @@
 {
   "name": "manga-translator",
-  "version": "0.3.0-dev",
+  "version": "0.3.0-alpha.1",
   "private": true,
   "scripts": {
     "dev": "npm --prefix front run dev",
