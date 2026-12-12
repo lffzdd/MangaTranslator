@@ -1189,7 +1189,8 @@ pub fn run() {
         .setup(|app| {
             if std::env::var("TAURI_SKIP_BACKEND").as_deref() != Ok("1") {
                 let process = start_backend(app.handle()).map_err(std::io::Error::other)?;
-                let mut guard = app.state::<BackendProcess>().slot.lock().unwrap();
+                let backend = app.state::<BackendProcess>();
+                let mut guard = backend.slot.lock().unwrap();
                 guard.managed = true;
                 guard.process = Some(process);
             }
