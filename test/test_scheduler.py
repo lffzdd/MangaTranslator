@@ -242,11 +242,13 @@ class StageSchedulerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_queued_item_is_skipped_by_batch_collection(self) -> None:
         gate = asyncio.Event()
+        first_started = asyncio.Event()
         seen: list[list[int]] = []
 
         async def handler(items: list[int]) -> list[int]:
             seen.append(list(items))
             if items[0] == 1:
+                first_started.set()
                 await gate.wait()
             return list(items)
 
@@ -254,7 +256,9 @@ class StageSchedulerTests(unittest.IsolatedAsyncioTestCase):
         await scheduler.start()
         try:
             first = asyncio.create_task(scheduler.submit(1, "k"))
-            await asyncio.sleep(0.01)
+            # Wait until item 1's batch is dispatched so 2 and 3 are queued
+            # behind it instead of joining it inside the batch-wait window.
+            await asyncio.wait_for(first_started.wait(), 1)
             second = asyncio.create_task(scheduler.submit(2, "k"))
             third = asyncio.create_task(scheduler.submit(3, "k"))
             await asyncio.sleep(0.01)
