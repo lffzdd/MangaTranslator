@@ -119,3 +119,29 @@ export async function refreshProviderModels(
 
   throw new Error("桌面钥匙串不可用，无法在不暴露明文的情况下读取模型列表");
 }
+
+/**
+ * The model actually used for `provider`: the user's remembered choice while it
+ * is still offered by that provider (or nothing is cached to judge by),
+ * otherwise the provider's first cached model. Deriving it from the provider
+ * in one place means a model can never outlive a provider switch.
+ */
+export function resolveProviderModel(provider: string, remembered: string | undefined): string {
+  const choice = remembered?.trim() ?? "";
+  const { models } = getAvailableModels(provider);
+  if (choice && (models.length === 0 || models.includes(choice))) return choice;
+  return models[0] || "";
+}
+
+/**
+ * Why `model` cannot be sent to `provider`, or null when it can. Only judged
+ * against the provider's own cached list: with nothing cached the engine's
+ * answer is the only authority.
+ */
+export function modelMismatchReason(provider: string, model: string): string | null {
+  const name = model.trim();
+  if (!name) return null;
+  const { models } = getAvailableModels(provider);
+  if (models.length === 0 || models.includes(name)) return null;
+  return `模型「${name}」不在当前翻译服务的可用模型列表中，请重新选择模型`;
+}

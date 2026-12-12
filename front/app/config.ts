@@ -168,7 +168,6 @@ export function getTranslatorLabel(key: TranslatorKey): string {
 
 export const DEFAULT_RECOMMENDED_SETTINGS: Partial<TranslationSettings> = {
   pipelineMode: "translate",
-  translator: "deepseek",
   targetLanguage: "CHS",
   textDetector: "default",
   detectionResolution: "1536",
