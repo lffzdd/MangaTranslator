@@ -90,6 +90,14 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* The shell turns off text selection; fields must keep it. */
+input,
+textarea,
+[contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 :focus-visible {
   outline: 2px solid var(--c-main);
   outline-offset: 2px;

@@ -20,11 +20,14 @@ import { normalizePageStatus } from "@/utils/pageStatus";
 import { PageCard } from "./PageCard";
 import { ProgressMap, type MapRow } from "./ProgressMap";
 import { VolumeRail } from "./VolumeRail";
+import { ProofView } from "../proof/ProofView";
+import type { ReadyBackend } from "@/api/client";
 import { pageKind, type PageKind } from "./pageKind";
 
 type Filter = "all" | "run" | "fail" | "done" | "queue";
 
 export interface WorkspaceProps {
+  backend: ReadyBackend | null;
   project: ComicProject;
   volumes: ProjectVolume[];
   activeVolumeId: string | null;
@@ -57,7 +60,7 @@ export interface WorkspaceProps {
   onCancel: () => void;
   onRetryFailed: () => void;
   onRecoverInterrupted: () => void;
-  onOpenPage: (file: QueuedFile) => void;
+  onRetranslatePage: (file: QueuedFile) => void;
   onRemovePage: (fileId: string) => void;
 }
 
@@ -76,6 +79,7 @@ const CARD_CHROME = 62; // padding, status line and page number under the 3:4 th
 
 export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const {
+    backend,
     project,
     volumes,
     activeVolumeId,
@@ -106,6 +110,13 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // Page shown in the proofreading view; null shows the progress grid.
+  const [proofIndex, setProofIndex] = useState<number | null>(null);
+  const [thumbVersions, setThumbVersions] = useState<Map<string, number>>(new Map());
+  const bumpThumb = useCallback(
+    (pageId: string) => setThumbVersions((previous) => new Map(previous).set(pageId, (previous.get(pageId) ?? 0) + 1)),
+    [],
+  );
   const appendInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -118,6 +129,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     setSelectedIds(new Set());
     lastSelectedRef.current = null;
     setErrorDetailsOpen(false);
+    setProofIndex(null);
     gridRef.current?.scrollTo({ top: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, activeVolumeId]);
@@ -221,7 +233,8 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+    // The grid element is replaced when the proofreading view closes.
+  }, [proofIndex === null]);
   const columns = Math.max(2, Math.floor((gridBox.width + GRID_GAP) / (MIN_CARD + GRID_GAP)));
   const cardWidth = (gridBox.width - (columns - 1) * GRID_GAP) / columns;
   const rowHeight = (cardWidth - 16) * (4 / 3) + CARD_CHROME + GRID_GAP;
@@ -294,6 +307,14 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     },
     [visible],
   );
+  const openProof = useCallback(
+    (file: QueuedFile) => {
+      const index = files.findIndex((item) => item.id === file.id);
+      if (index >= 0) setProofIndex(index);
+    },
+    [files],
+  );
+
   const clearSelection = () => {
     setSelectedIds(new Set());
     lastSelectedRef.current = null;
@@ -451,7 +472,20 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           {canStartTranslation ? settingsSummary : `需要设置：${blockedLabel(startBlockedReason)}`}
         </button>
         {runButton}
-        <Button variant="ghost" disabled title="校对界面在下一阶段接入">
+        <Button
+          variant={proofIndex !== null ? "primary" : "ghost"}
+          aria-pressed={proofIndex !== null}
+          disabled={proofIndex === null && counts.done === 0}
+          title={counts.done === 0 ? "还没有翻译完成的页" : "逐页查看译文，点气泡直接改"}
+          onClick={() => {
+            if (proofIndex !== null) {
+              setProofIndex(null);
+              return;
+            }
+            const first = kinds.findIndex((kind) => kind === "done");
+            setProofIndex(first >= 0 ? first : 0);
+          }}
+        >
           校对
         </Button>
         <div className="relative">
@@ -483,6 +517,28 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         </div>
       </div>
 
+      {proofIndex !== null ? (
+        <ProofView
+          backend={backend}
+          files={files}
+          fileStatuses={fileStatuses}
+          index={Math.min(proofIndex, Math.max(0, files.length - 1))}
+          volumeName={activeVolume && volumes.length > 1 ? volumeLabel(activeVolume.name, activeIndex) : null}
+          jobActive={jobActive}
+          paused={paused}
+          canRetranslate={canStartTranslation}
+          retranslateBlockedReason={startBlockedReason}
+          thumbVersions={thumbVersions}
+          onIndexChange={setProofIndex}
+          onBack={() => {
+            const file = files[proofIndex];
+            setProofIndex(null);
+            if (file) window.setTimeout(() => scrollToPage(file.id), 50);
+          }}
+          onRetranslate={props.onRetranslatePage}
+          onPageRendered={bumpThumb}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1">
         {volumes.length > 1 && (
           <VolumeRail
@@ -722,7 +778,8 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                     idle={!isRunningHere}
                     selected={selectedIds.has(file.id)}
                     highlighted={highlightId === file.id}
-                    onOpen={props.onOpenPage}
+                    thumbVersion={thumbVersions.get(file.id) ?? 0}
+                    onOpen={openProof}
                     onToggleSelect={toggleSelect}
                   />
                 ))}
@@ -731,6 +788,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           </div>
         </div>
       </div>
+)}
       {confirmRemove && (
         <RemoveDialog
           count={selectedIds.size}

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { OptionsPanel, type InspectorIntent } from "@/components/OptionsPanel";
-import { CompareModal } from "@/components/CompareModal";
 import { ImportHUD } from "@/components/ImportHUD";
 import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
@@ -20,10 +19,8 @@ import { useProjectScopedSettings } from "@/hooks/useProjectScopedSettings";
 import { connectBackend, openStandaloneLogsWindow, fetchLogs, type BackendState } from "@/utils/backend";
 import {
   configureEngineRepository,
-  loadProjectPageOriginalBlobDB,
-  loadProjectPageResultBlobDB,
 } from "@/utils/indexedDb";
-import { type QueuedFile, type ComicProject, processingStatuses } from "@/types";
+import type { ComicProject } from "@/types";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
 
 function isSameBackendState(a: BackendState, b: BackendState): boolean {
@@ -120,16 +117,6 @@ const AppContent: React.FC<AppContentProps> = ({
     credentialFor,
     currentSettings,
   } = useSettings();
-
-  // Compare Lightbox Modal State
-  const [compareState, setCompareState] = useState<{
-    id?: string;
-    file: File | Blob | null;
-    resultBlob: Blob | null;
-    isLoadingResult: boolean;
-    fileName: string;
-    index: number;
-  } | null>(null);
 
   // Translation Task Hook
   const {
@@ -229,104 +216,6 @@ const AppContent: React.FC<AppContentProps> = ({
       ? activeVolumeIdInTask
       : null;
 
-  // Compare Lightbox Handlers
-  const openCompareForFile = useCallback(
-    (queuedFile: QueuedFile, index: number, suppliedResult: Blob | null = null) => {
-      const status = fileStatuses.get(queuedFile.id);
-      const resultBlob = suppliedResult || status?.result || null;
-      const needsStoredResult = !resultBlob && status?.status === "finished";
-      setCompareState({
-        id: queuedFile.id,
-        file: queuedFile.file,
-        resultBlob,
-        isLoadingResult: needsStoredResult,
-        fileName: queuedFile.file.name,
-        index,
-      });
-
-      if (!needsStoredResult) return;
-
-      // Results are kept by the local engine, not eagerly duplicated in the
-      // browser. Retrieve one only when its comparison view is opened.
-      void loadProjectPageResultBlobDB(queuedFile.id)
-        .then((storedResult) => {
-          setCompareState((current) =>
-            current?.id === queuedFile.id
-              ? { ...current, resultBlob: storedResult, isLoadingResult: false }
-              : current
-          );
-        })
-        .catch(() => {
-          setCompareState((current) =>
-            current?.id === queuedFile.id ? { ...current, isLoadingResult: false } : current
-          );
-        });
-    },
-    [fileStatuses]
-  );
-
-  const handleOpenCompare = useCallback(
-    (queuedFile: QueuedFile, resultBlob: Blob | null) => {
-      const idx = files.findIndex((file) => file.id === queuedFile.id);
-      openCompareForFile(queuedFile, idx >= 0 ? idx : 0, resultBlob);
-    },
-    [files, openCompareForFile]
-  );
-
-  const handleComparePrev = () => {
-    if (!compareState || compareState.index <= 0) return;
-    const nextIdx = compareState.index - 1;
-    const nextFile = files[nextIdx];
-    openCompareForFile(nextFile, nextIdx);
-  };
-
-  const handleCompareNext = () => {
-    if (!compareState || compareState.index >= files.length - 1) return;
-    const nextIdx = compareState.index + 1;
-    const nextFile = files[nextIdx];
-    openCompareForFile(nextFile, nextIdx);
-  };
-
-  const compareId = compareState?.id;
-  const compareLiveStatus = compareId ? fileStatuses.get(compareId) : undefined;
-  const handleFallbackLoadOriginal = useCallback(
-    () => (compareId ? loadProjectPageOriginalBlobDB(compareId) : Promise.resolve(null)),
-    [compareId]
-  );
-
-  // Refresh the compare modal's result image when a page finishes translating
-  // or re-translating in engine mode (where SSE does not inline full PNG bytes).
-  const compareLiveStatusKey = compareLiveStatus
-    ? `${compareLiveStatus.status ?? ""}|${compareLiveStatus.durationMs ?? ""}`
-    : "";
-  useEffect(() => {
-    if (!compareId || !compareLiveStatus || compareLiveStatus.status !== "finished" || compareLiveStatus.result) {
-      return;
-    }
-    let cancelled = false;
-    setCompareState((current) =>
-      current?.id === compareId ? { ...current, isLoadingResult: true } : current
-    );
-    void loadProjectPageResultBlobDB(compareId)
-      .then((storedResult) => {
-        if (cancelled) return;
-        setCompareState((current) =>
-          current?.id === compareId
-            ? { ...current, resultBlob: storedResult, isLoadingResult: false }
-            : current
-        );
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setCompareState((current) =>
-          current?.id === compareId ? { ...current, isLoadingResult: false } : current
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [compareId, compareLiveStatusKey, compareLiveStatus?.result]);
-
   // A work opens straight into a volume: the one being translated, else the
   // first unfinished one, else the first.
   useEffect(() => {
@@ -423,6 +312,7 @@ const AppContent: React.FC<AppContentProps> = ({
             <PlaygroundView backend={backend} projects={projects} activeProjectId={activeProject?.id || null} />
           ) : workOpen ? (
             <Workspace
+              backend={backend.status === "ready" ? backend : null}
               project={activeProject!}
               volumes={volumes}
               activeVolumeId={activeVolumeId}
@@ -454,7 +344,7 @@ const AppContent: React.FC<AppContentProps> = ({
               onCancel={cancel}
               onRetryFailed={retryFailed}
               onRecoverInterrupted={recoverInterrupted}
-              onOpenPage={(file) => handleOpenCompare(file, null)}
+              onRetranslatePage={(file) => void testSinglePage(file)}
               onRemovePage={(id) => void removeFile(id)}
             />
           ) : (
@@ -475,45 +365,6 @@ const AppContent: React.FC<AppContentProps> = ({
 
         {activeTab !== "lab" && inspectorPanel}
       </div>
-
-      {compareState && (() => {
-        const liveFileStatus = compareState.id ? fileStatuses.get(compareState.id) : undefined;
-        const liveResult = liveFileStatus?.result || compareState.resultBlob || null;
-        const isCurrentTranslating = Boolean(
-          liveFileStatus?.status &&
-            (processingStatuses as readonly string[]).includes(liveFileStatus.status)
-        );
-
-        return (
-          <CompareModal
-            originalFile={compareState.file}
-            resultBlob={liveResult}
-            isLoadingResult={compareState.isLoadingResult}
-            fileName={compareState.fileName}
-            isTranslating={isCurrentTranslating}
-            pageStatus={liveFileStatus?.status}
-            pageError={liveFileStatus?.error}
-            durationMs={liveFileStatus?.durationMs}
-            phaseBreakdown={liveFileStatus?.phaseBreakdown}
-            onClose={() => setCompareState(null)}
-            onPrev={handleComparePrev}
-            onNext={handleCompareNext}
-            hasPrev={compareState.index > 0}
-            hasNext={compareState.index < files.length - 1}
-            onFallbackLoadOriginal={compareState.id ? handleFallbackLoadOriginal : undefined}
-            onReTranslate={
-              compareState.id && !isProcessing && translationReadiness.canStart
-                ? () => {
-                    const target = files.find((f) => f.id === compareState.id);
-                    if (target) {
-                      void testSinglePage(target);
-                    }
-                  }
-                : undefined
-            }
-          />
-        );
-      })()}
 
       {pendingDelete && (
         <ConfirmDialog

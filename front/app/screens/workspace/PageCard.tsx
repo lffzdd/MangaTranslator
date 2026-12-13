@@ -13,6 +13,7 @@ export interface PageCardProps {
   idle: boolean;
   selected: boolean;
   highlighted: boolean;
+  thumbVersion: number;
   onOpen: (file: QueuedFile) => void;
   onToggleSelect: (fileId: string, event: React.MouseEvent) => void;
 }
@@ -34,10 +35,11 @@ export const PageCard = React.memo(function PageCard({
   idle,
   selected,
   highlighted,
+  thumbVersion,
   onOpen,
   onToggleSelect,
 }: PageCardProps) {
-  const { ref, url } = usePageThumb(file, status);
+  const { ref, url } = usePageThumb(file, status, thumbVersion);
   const text = label(kind, idle, status);
 
   return (

@@ -31,16 +31,21 @@ function remember(key: string, blob: Blob): void {
  * otherwise the original. Thumbnails are fetched only when the card comes
  * near the viewport, and kept in a small LRU so scrolling back is free.
  */
-export function usePageThumb(file: QueuedFile, status: FileStatus | undefined) {
+export function usePageThumb(file: QueuedFile, status: FileStatus | undefined, version = 0) {
   const finished = status?.status === "finished";
   const kind = finished ? "result" : "original";
-  const key = `${file.id}:${kind}`;
+  const key = `${file.id}:${kind}:${version}`;
   const ref = useRef<HTMLDivElement>(null);
 
-  const directBlob: Blob | null = finished
+  // After an in-place re-render the blobs the page was loaded with are stale:
+  // a bumped version makes the card fetch the engine's fresh thumbnail.
+  const stale = version > 0 && finished;
+  const directBlob: Blob | null = stale
+    ? null
+    : finished
     ? file.resultThumbnail || (status?.result instanceof Blob && status.result.size > 0 ? status.result : null)
     : file.originalThumbnail || (file.file instanceof Blob && file.file.size > 0 ? file.file : null);
-  const directUrl = finished ? file.resultThumbnailUrl || null : file.originalThumbnailUrl || null;
+  const directUrl = stale ? null : finished ? file.resultThumbnailUrl || null : file.originalThumbnailUrl || null;
 
   const [blob, setBlob] = useState<Blob | null>(() => directBlob || cached(key));
 
