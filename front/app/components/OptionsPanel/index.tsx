@@ -16,6 +16,8 @@ import { EnhanceSection } from "./EnhanceSection";
 import { VisionSection } from "./VisionSection";
 import { PerformanceSection } from "./PerformanceSection";
 
+const SECTIONS_STORAGE_KEY = "manga_studio_inspector_sections";
+
 export interface InspectorIntent {
   nonce: number;
   sections?: Array<"translation" | "typography" | "enhance" | "vision" | "performance">;
@@ -25,11 +27,13 @@ export interface InspectorIntent {
 export interface OptionsPanelProps {
   backend?: BackendState | null;
   inspectorIntent?: InspectorIntent | null;
+  onClose?: () => void;
 }
 
 export const OptionsPanel: React.FC<OptionsPanelProps> = ({
   backend = null,
   inspectorIntent = null,
+  onClose,
 }) => {
   const {
     pipelineMode,
@@ -60,24 +64,43 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({
   const [isRulesManagerOpen, setIsRulesManagerOpen] = useState(false);
   const [isPipelineGuideOpen, setIsPipelineGuideOpen] = useState(false);
 
-  // Contextual Progressive Disclosure: translate -> only translation open
-  const [openSection, setOpenSection] = useState<{ [key: string]: boolean }>({
-    translation: pipelineMode === "translate",
+  // Contextual progressive disclosure per pipeline mode. Which sections the
+  // user opened is remembered, so closing and reopening the panel (or
+  // switching volumes) does not fold everything back.
+  const defaultSections = (mode: string) => ({
+    translation: mode === "translate",
     typography: false,
-    enhance: pipelineMode === "upscale" || pipelineMode === "colorize",
-    vision: pipelineMode === "raw",
+    enhance: mode === "upscale" || mode === "colorize",
+    vision: mode === "raw",
     performance: false,
   });
+  const [openSection, setOpenSection] = useState<{ [key: string]: boolean }>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SECTIONS_STORAGE_KEY) || "null");
+      if (saved && saved.mode === pipelineMode && saved.sections) return saved.sections;
+    } catch {
+      // fall through to defaults
+    }
+    return defaultSections(pipelineMode);
+  });
+  const sectionsModeRef = useRef(pipelineMode);
 
   useEffect(() => {
-    setOpenSection({
-      translation: pipelineMode === "translate",
-      typography: false,
-      enhance: pipelineMode === "upscale" || pipelineMode === "colorize",
-      vision: pipelineMode === "raw",
-      performance: false,
-    });
+    if (sectionsModeRef.current === pipelineMode) return;
+    sectionsModeRef.current = pipelineMode;
+    setOpenSection(defaultSections(pipelineMode));
   }, [pipelineMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SECTIONS_STORAGE_KEY,
+        JSON.stringify({ mode: sectionsModeRef.current, sections: openSection })
+      );
+    } catch {
+      // ignore
+    }
+  }, [openSection]);
 
   useEffect(() => {
     if (!inspectorIntent) return;
@@ -193,6 +216,7 @@ export const OptionsPanel: React.FC<OptionsPanelProps> = ({
       <OptionsPanelHeader
         onOpenPipelineGuide={() => setIsPipelineGuideOpen(true)}
         onResetDefaults={() => applyPreset(DEFAULT_RECOMMENDED_SETTINGS)}
+        onClose={onClose}
       />
 
       <div className="p-3 bg-slate-50/50 border-b border-slate-200/80 space-y-2.5 shrink-0">

@@ -28,6 +28,7 @@ import {
 } from "@/api/client";
 import { getBlobUrl } from "@/utils/blobUrlCache";
 import { friendlyTranslationError } from "@/utils/errorMessages";
+import { normalizePageStatus } from "@/utils/pageStatus";
 
 export interface BatchTimingInfo {
   elapsedMs: number;
@@ -312,19 +313,7 @@ export function useTranslationTask({
           pauseRequestedRef.current = false;
           return;
         }
-        const phaseMap: Record<string, Exclude<StatusKey, null>> = {
-          preprocessing: "running_pre_translation_hooks",
-          detection: "detection",
-          ocr: "ocr",
-          text_merge: "textline_merge",
-          translation: "translating",
-          mask: "mask-generation",
-          inpainting: "inpainting",
-          rendering: "rendering",
-          running: "running_pre_translation_hooks",
-          paused: "pending",
-        };
-        const status = phaseMap[event.phase];
+        const status = event.pageId ? normalizePageStatus(event.phase) : null;
         if (status && event.pageId) {
           queueStatusUpdate(event.pageId, { status, progress: event.progress === null ? null : String(event.progress) });
         }
@@ -415,7 +404,7 @@ export function useTranslationTask({
 
         for (const p of dbPages) {
           loadedStatuses.set(p.id, {
-            status: p.status,
+            status: normalizePageStatus(p.status),
             progress: p.progress || null,
             queuePos: p.queuePos || null,
             result: p.resultBlob || null,
@@ -591,19 +580,7 @@ export function useTranslationTask({
           pauseRequestedRef.current = false;
           return;
         }
-        const phaseMap: Record<string, Exclude<StatusKey, null>> = {
-          preprocessing: "running_pre_translation_hooks",
-          detection: "detection",
-          ocr: "ocr",
-          text_merge: "textline_merge",
-          translation: "translating",
-          mask: "mask-generation",
-          inpainting: "inpainting",
-          rendering: "rendering",
-          running: "running_pre_translation_hooks",
-          paused: "pending",
-        };
-        const status = phaseMap[event.phase];
+        const status = event.pageId ? normalizePageStatus(event.phase) : null;
         if (status && event.pageId) {
           queueStatusUpdate(event.pageId, { status, progress: event.progress === null ? null : String(event.progress) });
         }

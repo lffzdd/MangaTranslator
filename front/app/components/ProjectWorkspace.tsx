@@ -10,6 +10,9 @@ import type {
 } from "@/types";
 import { ProjectPageCard } from "./ProjectPageCard";
 import { fetchStatusText } from "@/utils/fetchStatusText";
+import { pageBucket } from "@/utils/pageStatus";
+import { volumeLabel } from "@/utils/volumeLabel";
+import { ExportMenu } from "./ExportMenu";
 import type { BatchTimingInfo } from "@/hooks/useTranslationTask";
 import {
   computeShiftRangeSelection,
@@ -91,11 +94,13 @@ export interface ProjectWorkspaceProps {
   handleRetryFailed: () => void;
   handleRecoverInterrupted?: () => void;
   handleOpenCompare: (file: QueuedFile, resultBlob: Blob | null) => void;
-  handleExportCurrent: () => void;
+  handleExportCurrent: (format: OutputFormat) => void;
   handleRemoveFile: (fileId: string) => void;
   handleTestSinglePage?: (file: QueuedFile) => void;
   importNotice?: string | null;
   onDismissImportNotice?: () => void;
+  /** The open project's settings in one line, with a way to edit them. */
+  settingsSummary?: React.ReactNode;
 }
 
 type FilterStatus = "all" | "processing" | "finished" | "pending" | "error";
@@ -134,6 +139,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   handleTestSinglePage,
   importNotice,
   onDismissImportNotice,
+  settingsSummary,
 }) => {
   const [filter, setFilter] = useState<FilterStatus>("all");
   const [isRenaming, setIsRenaming] = useState(false);
@@ -153,7 +159,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   }, [project.id, project.title]);
 
   const addFileInputRef = useRef<HTMLInputElement>(null);
-  const addFolderInputRef = useRef<HTMLInputElement>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -165,15 +170,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     let pending = 0;
 
     for (const file of files) {
-      const status = fileStatuses.get(file.id);
-      if (!status) {
-        pending++;
-        continue;
-      }
-      if (status.status === "finished") finished++;
-      else if (status.status === "error") error++;
-      else if (status.status === "pending") pending++;
-      else if (status.status !== null) processing++;
+      const bucket = pageBucket(fileStatuses.get(file.id)?.status);
+      if (bucket === "finished") finished++;
+      else if (bucket === "error") error++;
+      else if (bucket === "active") processing++;
       else pending++;
     }
 
@@ -189,17 +189,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const filteredFiles = useMemo(() => {
     if (filter === "all") return files;
     return files.filter((file) => {
-      const st = fileStatuses.get(file.id);
-      if (filter === "finished") return st?.status === "finished";
-      if (filter === "error") return st?.status === "error";
-      if (filter === "pending") return !st?.status || st.status === "pending";
-      if (filter === "processing")
-        return (
-          Boolean(st?.status) &&
-          st?.status !== "finished" &&
-          st?.status !== "error" &&
-          st?.status !== "pending"
-        );
+      const bucket = pageBucket(fileStatuses.get(file.id)?.status);
+      if (filter === "finished") return bucket === "finished";
+      if (filter === "error") return bucket === "error";
+      if (filter === "pending") return bucket === "waiting";
+      if (filter === "processing") return bucket === "active";
       return true;
     });
   }, [files, fileStatuses, filter]);
@@ -259,7 +253,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const failedItems = useMemo(() => {
     return files
       .map((f, idx) => ({ file: f, index: idx, status: fileStatuses.get(f.id) }))
-      .filter((item) => item.status?.status === "error");
+      .filter((item) => pageBucket(item.status?.status) === "error");
   }, [files, fileStatuses]);
 
   const batchErrorSummary = useMemo(
@@ -268,22 +262,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   );
 
   const activeProcessingItems = useMemo(() => {
-    const activeStatuses = new Set([
-      "upload",
-      "detection",
-      "running_pre_translation_hooks",
-      "model_download",
-      "ocr",
-      "textline_merge",
-      "mask-generation",
-      "inpainting",
-      "upscaling",
-      "translating",
-      "rendering",
-    ]);
     return files
       .map((file, index) => ({ file, index, status: fileStatuses.get(file.id) }))
-      .filter((item) => item.status?.status && activeStatuses.has(item.status.status))
+      .filter((item) => pageBucket(item.status?.status) === "active")
       // Parallel jobs finish out of input order. Show the page that actually
       // reported progress most recently, not the first unfinished page.
       .sort((left, right) => (right.status?.updatedAt ?? 0) - (left.status?.updatedAt ?? 0));
@@ -299,9 +280,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     return Math.min(100, Math.round((stats.finished / files.length) * 100));
   }, [files.length, isProcessing, stats.finished]);
 
-  const isPreparingModels = activeProcessingItems.some((item) =>
-    item.status?.status === "running_pre_translation_hooks" || item.status?.status === "model_download"
-  );
+  const isPreparingModels = activeProcessingItems.some((item) => item.status?.status === "model_download");
+  const isPaused = taskState === "paused";
 
   const activeVolumeIndex = useMemo(() => {
     if (!activeVolumeId) return -1;
@@ -475,7 +455,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                           isProcessing
                             ? "翻译进行中，暂不可切卷"
                             : prevVolume
-                            ? `切换到上一卷：卷 ${activeVolumeIndex} · ${prevVolume.name}`
+                            ? `切换到上一卷：${volumeLabel(prevVolume.name, activeVolumeIndex - 1)} · ${prevVolume.name}`
                             : "已是第一卷"
                         }
                         aria-label="上一卷"
@@ -491,15 +471,22 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         title={
                           isProcessing
                             ? "翻译进行中，请先暂停或等待完成后再切换分卷"
-                            : `当前第 ${activeVolumeIndex + 1} 卷：${activeVolume.name}（点击快速切卷）`
+                            : `当前${volumeLabel(activeVolume.name, activeVolumeIndex)}：${activeVolume.name}（点击快速切卷）`
                         }
                         className="max-w-[220px] xl:max-w-[300px] truncate rounded-lg border border-slate-200 bg-slate-50 hover:bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 focus:outline-none focus:border-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        {volumes.map((vol, idx) => (
-                          <option key={vol.id} value={vol.id}>
-                            {`卷 ${idx + 1} (${vol.finishedCount}/${vol.pageCount}) · ${vol.name}`}
-                          </option>
-                        ))}
+                        {volumes.map((vol, idx) => {
+                          // The open volume's counters come from its live pages;
+                          // the stored ones lag behind a running job.
+                          const isActive = vol.id === activeVolume.id;
+                          const done = isActive ? stats.finished : vol.finishedCount;
+                          const total = isActive ? stats.total : vol.pageCount;
+                          return (
+                            <option key={vol.id} value={vol.id}>
+                              {`${volumeLabel(vol.name, idx)} (${done}/${total}) · ${vol.name}`}
+                            </option>
+                          );
+                        })}
                       </select>
                       <button
                         type="button"
@@ -509,7 +496,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                           isProcessing
                             ? "翻译进行中，暂不可切卷"
                             : nextVolume
-                            ? `切换到下一卷：卷 ${activeVolumeIndex + 2} · ${nextVolume.name}`
+                            ? `切换到下一卷：${volumeLabel(nextVolume.name, activeVolumeIndex + 1)} · ${nextVolume.name}`
                             : "已是最后一卷"
                         }
                         aria-label="下一卷"
@@ -523,7 +510,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       className="max-w-[28vw] truncate text-sm font-semibold text-slate-600"
                       title={activeVolume.name}
                     >
-                      {`卷 ${activeVolumeIndex + 1} · ${activeVolume.name}`}
+                      {`${volumeLabel(activeVolume.name, activeVolumeIndex)} · ${activeVolume.name}`}
                     </span>
                   )}
                 </>
@@ -532,9 +519,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Right: Add volume / Chapter button + Format Picker */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Hidden inputs */}
+        {settingsSummary && <div className="min-w-0 max-w-[45%] flex justify-end">{settingsSummary}</div>}
+
+        {/* Hidden input for the empty-volume drop zone */}
+        <div className="hidden">
           <input
             ref={addFileInputRef}
             type="file"
@@ -548,51 +536,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               e.target.value = "";
             }}
           />
-          <input
-            ref={addFolderInputRef}
-            type="file"
-            multiple
-            {...({ webkitdirectory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) {
-                void onAddVolumeInputs(Array.from(e.target.files));
-              }
-              e.target.value = "";
-            }}
-          />
-
-          <select
-            value={project.outputFormat}
-            onChange={(e) => onChangeOutputFormat(e.target.value as OutputFormat)}
-            aria-label="打包格式"
-            className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 focus:outline-none focus:border-indigo-500"
-            title="导出打包输出格式"
-          >
-            <option value="cbz">输出 CBZ 漫画</option>
-            <option value="epub">输出 EPUB 电子书</option>
-            <option value="zip">输出 ZIP 压缩包</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={() => addFileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold rounded-lg border border-indigo-200/80 transition active:scale-95"
-            title="向当前漫画追加第 2 卷、第 3 卷或后续章节"
-          >
-            <Icon icon="carbon:add" className="w-3.5 h-3.5" />
-            <span>追加卷 / 章节包</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => addFolderInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-lg border border-slate-200 transition"
-            title="追加整卷图片目录"
-          >
-            <Icon icon="carbon:folder-add" className="w-3.5 h-3.5 text-slate-500" />
-            <span>追加目录</span>
-          </button>
         </div>
       </div>
 
@@ -616,14 +559,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setFilter("processing")}
+              title={isPaused ? "这些页在暂停时正处于某个处理步骤，继续后从原步骤接着处理" : undefined}
               className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
                 filter === "processing"
                   ? "bg-amber-100 text-amber-900 font-semibold"
                   : "text-amber-700 hover:bg-amber-50"
               }`}
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-              <span>进行中 ({stats.processing})</span>
+              <span className={`w-1.5 h-1.5 rounded-full bg-amber-500 ${isPaused ? "" : "animate-pulse"}`} />
+              <span>{isPaused ? "停在中途" : "进行中"} ({stats.processing})</span>
             </button>
           )}
 
@@ -712,17 +656,14 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           )}
 
           {stats.finished > 0 && (
-            <button
-              type="button"
-              onClick={handleExportCurrent}
-              className="flex items-center gap-1.5 px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg border border-indigo-200/80 transition"
-              title={`导出已翻译页面为 ${project.outputFormat.toUpperCase()}`}
-            >
-              <Icon icon="carbon:box" className="w-3.5 h-3.5 text-indigo-600" />
-              <span>
-                导出{activeVolume ? "当前卷" : "整部作品"} ({stats.finished}/{files.length})
-              </span>
-            </button>
+            <ExportMenu
+              scopeLabel={activeVolume ? "本卷" : "整部作品"}
+              finishedCount={stats.finished}
+              totalCount={files.length}
+              format={project.outputFormat}
+              onChangeFormat={onChangeOutputFormat}
+              onExport={handleExportCurrent}
+            />
           )}
 
           {/* Normal Ready / Start Button */}
@@ -768,7 +709,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             <>
               <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold rounded-lg shadow-2xs">
                 <Icon icon="carbon:pause-filled" className="w-3.5 h-3.5 text-amber-700" />
-                <span>任务已暂停 ({stats.finished}/{files.length})</span>
+                <span>
+                  任务已暂停 ({stats.finished}/{files.length})
+                  {stats.processing > 0 && (
+                    <span className="font-medium text-amber-800"> · {stats.processing} 页停在中途</span>
+                  )}
+                </span>
               </div>
               <button
                 type="button"
@@ -783,9 +729,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={handleCancel}
+                title="结束本次任务。已完成的页面会保留，停在中途的页面回到未翻译状态"
                 className="px-2.5 py-1.5 text-slate-600 hover:text-slate-800 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold transition"
               >
-                重置
+                结束任务
               </button>
             </>
           )}
@@ -1140,7 +1087,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               {activeVolume ? `分卷 "${activeVolume.name}" 暂无图片` : "当前作品暂无图片"}
             </h3>
             <p className="text-xs text-slate-600 mt-1 max-w-sm">
-              点击上方“追加卷 / 章节包”或直接拖放 EPUB、CBZ 或漫画文件夹到此处。
+              点击此处选择文件，或直接拖放 EPUB、CBZ 或漫画文件夹到此处，会作为新的分卷加入本作品。
             </p>
           </div>
         ) : filteredFiles.length === 0 ? (
@@ -1174,6 +1121,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   index={idx}
                   status={status}
                   isProcessing={isProcessing}
+                  isPaused={isPaused}
                   canStartTranslation={canStartTranslation}
                   startBlockedReason={startBlockedReason}
                   isSelected={selectedIds.has(file.id)}

@@ -17,9 +17,9 @@ export const fetchStatusText = (
     case "upload":
       return progress ? `上传中（${progress}）` : "上传中";
     case "pending":
-      return queuePos ? `排队中，当前位置：${queuePos}` : "处理中";
+      return queuePos ? `排队中，当前位置：${queuePos}` : "排队中";
     case "running_pre_translation_hooks":
-      return "准备本地模型";
+      return "准备中";
     case "model_download": {
       const [kind, component, filename, currentRaw, totalRaw] = (progress || "").split("|");
       if (kind !== "model_download") return "下载模型";

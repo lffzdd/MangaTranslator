@@ -3,10 +3,9 @@ import { Icon } from "@iconify/react";
 import type { BackendState } from "@/utils/backend";
 
 interface HeaderProps {
-  activeTab: "workspace" | "lab" | "archive";
-  setActiveTab: (tab: "workspace" | "lab" | "archive") => void;
+  activeTab: "workspace" | "lab";
+  setActiveTab: (tab: "workspace" | "lab") => void;
   workspaceCount: number;
-  archiveCount: number;
   isInspectorOpen: boolean;
   setIsInspectorOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   onExportCbz?: () => void;
@@ -21,7 +20,6 @@ export const Header: React.FC<HeaderProps> = ({
   activeTab,
   setActiveTab,
   workspaceCount,
-  archiveCount,
   isInspectorOpen,
   setIsInspectorOpen,
   onExportCbz,
@@ -59,8 +57,8 @@ export const Header: React.FC<HeaderProps> = ({
                 : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            <Icon icon="carbon:workspace" className="w-3.5 h-3.5" />
-            批量工作区
+            <Icon icon="carbon:catalog" className="w-3.5 h-3.5" />
+            书架
             {workspaceCount > 0 && (
               <span className="ml-0.5 px-1.5 py-0.2 text-[11px] rounded-full bg-slate-200 text-slate-700 font-mono font-medium">
                 {workspaceCount}
@@ -81,50 +79,32 @@ export const Header: React.FC<HeaderProps> = ({
             调参实验室
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("archive")}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition font-semibold ${
-              activeTab === "archive"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <Icon icon="carbon:inventory-management" className="w-3.5 h-3.5" />
-            成果归档库
-            {archiveCount > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.2 text-[11px] rounded-full bg-indigo-100 text-indigo-700 font-mono font-semibold">
-                {archiveCount}
-              </span>
-            )}
-          </button>
         </div>
       </div>
 
       {/* Right: Status Pill & Toolbar Actions */}
       <div className="flex items-center gap-3">
-        {/* Backend status indicator */}
+        {/* Backend status: the status bar always shows it; the header only
+            raises it while the engine is not usable. */}
+        {backend.status !== "ready" && (
         <div
           className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200/80 rounded-full text-xs text-slate-700 font-mono font-medium"
           title={backend.status === "error" ? backend.message : "本地翻译引擎状态"}
         >
           <span
             className={`w-2 h-2 rounded-full shadow-xs ${
-              backend.status === "ready"
-                ? "bg-emerald-500"
-                : backend.status === "checking"
+              backend.status === "checking"
                 ? "bg-amber-400 animate-pulse"
                 : "bg-red-500"
             }`}
           />
           <span>
-            {backend.status === "ready"
-              ? "本地引擎已就绪"
-              : backend.status === "checking"
+            {backend.status === "checking"
               ? "正在连接引擎"
               : "本地引擎未就绪"}
           </span>
         </div>
+        )}
 
         {/* Live Log Drawer Button */}
         {onOpenLogDrawer && (

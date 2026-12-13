@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { ComicProject, OutputFormat, ProjectVolume } from "@/types";
+import { volumeLabel } from "@/utils/volumeLabel";
+import { ExportMenu } from "./ExportMenu";
 
 export interface ProjectHomeProps {
   project: ComicProject;
@@ -17,7 +19,11 @@ export interface ProjectHomeProps {
   onSetVolumeSortMode: (mode: "auto" | "manual") => Promise<void>;
   onMoveVolume: (volumeId: string, direction: "up" | "down") => Promise<void>;
   onChangeOutputFormat: (format: OutputFormat) => void;
-  onExportProject: () => void;
+  onExportProject: (format: OutputFormat) => void;
+  /** Opens the proofreading reader over every translated page. */
+  onOpenReader?: () => void;
+  /** The open project's settings in one line, with a way to edit them. */
+  settingsSummary?: React.ReactNode;
   importNotice?: string | null;
   onDismissImportNotice?: () => void;
 }
@@ -38,6 +44,8 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
   onMoveVolume,
   onChangeOutputFormat,
   onExportProject,
+  onOpenReader,
+  settingsSummary,
   importNotice,
   onDismissImportNotice,
 }) => {
@@ -89,7 +97,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
               className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-200"
             >
               <Icon icon="carbon:arrow-left" className="h-4 w-4" />
-              项目大厅
+              书架
             </button>
             <div className="h-5 w-px bg-slate-200" />
             {isRenamingProject ? (
@@ -125,6 +133,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            {settingsSummary && <div className="max-w-[420px] min-w-0">{settingsSummary}</div>}
             <input
               ref={volumeInputRef}
               type="file"
@@ -232,21 +241,25 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
               <option value="auto">自动排序（按卷名）</option>
               <option value="manual">手动排序</option>
             </select>
-            <select
-              value={project.outputFormat}
-              onChange={(event) => onChangeOutputFormat(event.target.value as OutputFormat)}
-              aria-label="项目导出格式"
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="cbz">导出 CBZ</option>
-              <option value="epub">导出 EPUB</option>
-              <option value="zip">导出 ZIP</option>
-            </select>
-            {project.finishedCount > 0 && (
-              <button type="button" onClick={onExportProject} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100">
-                导出项目
+            {onOpenReader && project.finishedCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenReader}
+                title="逐页阅读已翻译的页面，用于校对"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                <Icon icon="carbon:book" className="h-3.5 w-3.5" />
+                阅读校对
               </button>
             )}
+            <ExportMenu
+              scopeLabel="整部作品"
+              finishedCount={project.finishedCount}
+              totalCount={project.pageCount}
+              format={project.outputFormat}
+              onChangeFormat={onChangeOutputFormat}
+              onExport={onExportProject}
+            />
           </div>
         </div>
 
@@ -262,7 +275,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid gap-5 grid-cols-[repeat(auto-fill,minmax(230px,1fr))]">
             {volumes.map((volume, index) => {
               const progress = volume.pageCount > 0 ? Math.round((volume.finishedCount / volume.pageCount) * 100) : 0;
               const editing = editingVolumeId === volume.id;
@@ -272,7 +285,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
                   <button type="button" onClick={() => onOpenVolume(volume.id)} className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500">
                     <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-slate-100">
                       {volume.coverThumbnailUrl ? <img src={volume.coverThumbnailUrl} alt="" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" /> : <Icon icon="carbon:book" className="h-14 w-14 text-slate-300" />}
-                      <span className="absolute left-3 top-3 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-bold text-white">卷 {index + 1}</span>
+                      <span className="absolute left-3 top-3 rounded-full bg-slate-950/70 px-2 py-0.5 text-[10px] font-bold text-white">{volumeLabel(volume.name, index)}</span>
                       {isRunning ? (
                         <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-indigo-600/95 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
                           <Icon icon="carbon:in-progress" className="h-3 w-3 animate-spin" />
@@ -299,7 +312,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
                     </div>
                   </button>
                   <div className="flex items-center justify-between border-t border-slate-100 px-3.5 py-2.5 text-xs">
-                    <button type="button" onClick={() => onOpenVolume(volume.id)} className="font-semibold text-indigo-600 hover:text-indigo-800">进入分卷 <Icon icon="carbon:arrow-right" className="inline h-3.5 w-3.5" /></button>
+                    <button type="button" onClick={() => onOpenVolume(volume.id)} className="whitespace-nowrap font-semibold text-indigo-600 hover:text-indigo-800">进入分卷 <Icon icon="carbon:arrow-right" className="inline h-3.5 w-3.5" /></button>
                     <div className="flex items-center gap-1.5">
                       {volumeSortMode === "manual" && (
                         <>

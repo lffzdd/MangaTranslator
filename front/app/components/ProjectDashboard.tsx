@@ -10,7 +10,8 @@ export interface ProjectDashboardProps {
   onCreateProject: (title: string, format: OutputFormat) => Promise<string | void>;
   onDeleteProject: (projectId: string) => void;
   onRenameProject: (projectId: string, newTitle: string) => void;
-  onExportProject: (project: ComicProject) => void;
+  /** Rendered under the shelf, e.g. results that belong to no project. */
+  footer?: React.ReactNode;
   onImportInputs: (files: File[], targetProjectId?: string) => Promise<void>;
   notice?: string | null;
   onDismissNotice?: () => void;
@@ -30,12 +31,13 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   onCreateProject,
   onDeleteProject,
   onRenameProject,
-  onExportProject,
+  footer,
   onImportInputs,
   notice,
   onDismissNotice,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "done" | "todo">("all");
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [newProjectTitle, setNewProjectTitle] = useState("");
   const [newProjectFormat, setNewProjectFormat] = useState<OutputFormat>("cbz");
@@ -67,13 +69,21 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   // Filtered projects
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        (p.description && p.description.toLowerCase().includes(q))
-    );
-  }, [projects, searchQuery]);
+    return projects.filter((p) => {
+      if (
+        q &&
+        !p.title.toLowerCase().includes(q) &&
+        !(p.description && p.description.toLowerCase().includes(q))
+      ) {
+        return false;
+      }
+      const isDone = p.pageCount > 0 && p.finishedCount >= p.pageCount;
+      if (statusFilter === "done") return isDone;
+      if (statusFilter === "active") return !isDone && p.finishedCount > 0;
+      if (statusFilter === "todo") return p.finishedCount === 0;
+      return true;
+    });
+  }, [projects, searchQuery, statusFilter]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,7 +120,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                 <Icon icon="carbon:catalog" className="w-5 h-5" />
               </div>
               <h1 className="text-lg font-bold text-slate-900 tracking-tight">
-                漫画项目大厅 (Projects Hub)
+                书架
               </h1>
             </div>
             <p className="text-xs text-slate-500 mt-1 flex items-center gap-2">
@@ -130,6 +140,25 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
 
           {/* Action Bar */}
           <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-semibold">
+              {([
+                ["all", "全部"],
+                ["active", "进行中"],
+                ["done", "已完成"],
+                ["todo", "待翻译"],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setStatusFilter(mode)}
+                  className={`px-2 py-1 rounded transition ${
+                    statusFilter === mode ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {/* Search */}
             <div className="relative w-48 sm:w-60">
               <Icon
@@ -270,7 +299,17 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
           <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
             <Icon icon="carbon:search-locate" className="w-10 h-10 text-slate-300 mb-2" />
             <p className="text-sm font-semibold text-slate-600">未找到匹配的项目作品</p>
-            <p className="text-xs text-slate-400 mt-1">请尝试更换搜索关键词</p>
+            <p className="text-xs text-slate-400 mt-1">请尝试更换搜索关键词或筛选条件</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setStatusFilter("all");
+              }}
+              className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              清除筛选
+            </button>
           </div>
         ) : (
           /* Projects Grid */
@@ -446,17 +485,6 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                         >
                           <Icon icon="carbon:edit" className="w-3.5 h-3.5" />
                         </button>
-                        {project.finishedCount > 0 && (
-                          <button
-                            type="button"
-                            title={`导出整部作品 (${project.outputFormat.toUpperCase()})`}
-                            aria-label={`导出整部作品 "${project.title}"`}
-                            onClick={() => onExportProject(project)}
-                            className="p-1 hover:bg-indigo-50 text-indigo-600 hover:text-indigo-800 rounded transition focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
-                          >
-                            <Icon icon="carbon:download" className="w-3.5 h-3.5" />
-                          </button>
-                        )}
                         <button
                           type="button"
                           title="删除项目"
@@ -478,6 +506,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
             })}
           </div>
         )}
+        {footer}
       </main>
 
       {/* New Project Modal */}

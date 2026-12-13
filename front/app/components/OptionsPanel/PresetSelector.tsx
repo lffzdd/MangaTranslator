@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { Icon } from "@iconify/react";
 import type { PresetProfile, TranslationSettings } from "@/types";
+import { loadUserPresets, saveUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
 
 interface PresetSelectorProps {
   currentSettings: TranslationSettings;
@@ -71,7 +72,6 @@ const BUILTIN_PRESETS: PresetProfile[] = [
   },
 ];
 
-const STORAGE_KEY = "manga_translator_user_presets";
 const CUSTOM_PRESET_VALUE = "__custom__";
 
 /**
@@ -103,26 +103,22 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
   currentSettings,
   onApplyPreset,
 }) => {
-  const [userPresets, setUserPresets] = useState<PresetProfile[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [userPresets, setUserPresetsState] = useState<PresetProfile[]>(loadUserPresets);
 
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
   const [isNamingOpen, setIsNamingOpen] = useState(false);
   const [customName, setCustomName] = useState("");
 
+  // Presets can also be saved from the tuning lab; stay in sync with storage.
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(userPresets));
-    } catch {
-      // ignore
-    }
-  }, [userPresets]);
+    const reload = () => setUserPresetsState(loadUserPresets());
+    window.addEventListener(USER_PRESETS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(USER_PRESETS_CHANGED_EVENT, reload);
+  }, []);
+
+  const setUserPresets = (update: (prev: PresetProfile[]) => PresetProfile[]) => {
+    saveUserPresets(update(loadUserPresets()));
+  };
 
   const activePresetId = useMemo(() => {
     const allPresets = [...userPresets, ...BUILTIN_PRESETS];

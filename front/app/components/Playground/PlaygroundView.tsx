@@ -9,14 +9,12 @@ interface PlaygroundViewProps {
   backend: BackendState;
   projects: ComicProject[];
   activeProjectId?: string | null;
-  onApplySettingsToProject?: (projectId: string) => void;
 }
 
 export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   backend,
   projects,
   activeProjectId,
-  onApplySettingsToProject,
 }) => {
   const [subTab, setSubTab] = useState<"single" | "batch">("single");
   const [systemInfo, setSystemInfo] = useState<{
@@ -96,14 +94,12 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
           backend={backend}
           projects={projects}
           activeProjectId={activeProjectId}
-          onApplySettingsToProject={onApplySettingsToProject}
         />
       ) : (
         <BatchBenchmarkLab
           backend={backend}
           projects={projects}
           activeProjectId={activeProjectId}
-          onApplySettingsToProject={onApplySettingsToProject}
         />
       )}
     </div>

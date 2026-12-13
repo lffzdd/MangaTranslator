@@ -11,6 +11,8 @@ import { getAvailableModels } from "@/utils/modelService";
 import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
 import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { friendlyTranslationError } from "@/utils/errorMessages";
+import { volumeLabel } from "@/utils/volumeLabel";
+import { addUserPreset } from "@/utils/userPresets";
 
 interface Snapshot {
   id: string;
@@ -27,25 +29,21 @@ interface SinglePageLabProps {
   backend: BackendState;
   projects: ComicProject[];
   activeProjectId?: string | null;
-  onApplySettingsToProject?: (projectId: string) => void;
 }
 
 export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   backend,
   projects,
   activeProjectId,
-  onApplySettingsToProject,
 }) => {
   const {
     translator,
     llmModel,
     pipelineMode,
-    inpainter,
-    setInpainter,
-    maskDilationOffset,
-    setMaskDilationOffset,
-    renderTextDirection,
-    setRenderTextDirection,
+    inpainter: workspaceInpainter,
+    maskDilationOffset: workspaceMaskDilation,
+    renderTextDirection: workspaceDirection,
+    currentSettings,
     buildTranslationConfig,
     activeKeyProfileId,
   } = useSettings();
@@ -56,6 +54,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   const [trialTranslator, setTrialTranslator] = useState<TranslatorKey>(translator);
   const [trialModel, setTrialModel] = useState<string>(llmModel);
   const [trialCredential, setTrialCredential] = useState<CredentialBinding | null>(null);
+  // Inpaint and layout knobs are trial-scoped too: experimenting here must not
+  // silently change a project's settings. Keep a result with 存为预设.
+  const [inpainter, setInpainter] = useState<string>(workspaceInpainter);
+  const [maskDilationOffset, setMaskDilationOffset] = useState<number>(workspaceMaskDilation);
+  const [renderTextDirection, setRenderTextDirection] = useState<string>(workspaceDirection);
+  const [presetName, setPresetName] = useState("");
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
 
   const trialModels = useMemo(() => getAvailableModels(trialTranslator).models, [trialTranslator]);
   const trialCredentialHandle = credentialFor(trialCredential, trialTranslator);
@@ -255,7 +260,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
       // 2. Build configuration snapshot (trial-scoped engine/model overrides)
       const fullConfig = JSON.parse(
-        buildTranslationConfig({ translator: trialTranslator, llmModel: trialModel })
+        buildTranslationConfig({
+          translator: trialTranslator,
+          llmModel: trialModel,
+          inpainter,
+          maskDilationOffset,
+          renderTextDirection,
+        })
       ) as Record<string, unknown>;
       const job = await createTranslationJob(readyBackend, {
         projectId: null,
@@ -387,7 +398,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 >
                   {projectVolumes.map((vol, idx) => (
                     <option key={vol.id} value={vol.id}>
-                      卷 {idx + 1}: {vol.name} ({vol.pageCount} 页)
+                      {volumeLabel(vol.name, idx)}: {vol.name} ({vol.pageCount} 页)
                     </option>
                   ))}
                 </select>
@@ -840,21 +851,52 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           )}
         </div>
 
-        {/* Apply configuration action */}
-        {activeSnapshot && selectedProjectId && onApplySettingsToProject && (
-          <div className="p-3 bg-slate-50 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={() => onApplySettingsToProject(selectedProjectId)}
-              className="w-full py-2 bg-slate-800 hover:bg-slate-900 active:scale-98 text-white rounded-lg text-xs font-semibold shadow-xs transition flex items-center justify-center gap-1.5"
-            >
-              <Icon icon="carbon:checkmark-outline" className="w-3.5 h-3.5" />
-              将当前参数应用到项目
-            </button>
-            <p className="text-[10px] text-slate-500 mt-1.5 leading-relaxed">
-              同步的是修图与排版参数；翻译引擎、模型与实验 Key 属于本次试跑，不会写入项目设置。
+        {/* Keep a trial's parameters as a preset for any project */}
+        {activeSnapshot && (
+          <form
+            className="p-3 bg-slate-50 border-t border-slate-200 space-y-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const name = presetName.trim();
+              if (!name) return;
+              addUserPreset(
+                name,
+                {
+                  ...currentSettings,
+                  translator: trialTranslator,
+                  llmModel: trialModel,
+                  inpainter,
+                  maskDilationOffset,
+                  renderTextDirection,
+                  activeKeyProfileId: undefined,
+                },
+                "来自调参实验室"
+              );
+              setPresetName("");
+              setPresetNotice(`已保存预设「${name}」，可在项目的参数面板中选用。`);
+            }}
+          >
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={presetName}
+                onChange={(e) => setPresetName(e.target.value)}
+                placeholder="预设名称，如：热血漫 · LaMa +20"
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+              />
+              <button
+                type="submit"
+                disabled={!presetName.trim()}
+                className="shrink-0 px-3 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-xs transition flex items-center gap-1"
+              >
+                <Icon icon="carbon:bookmark-add" className="w-3.5 h-3.5" />
+                存为预设
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500 leading-relaxed">
+              {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在项目参数面板顶部的预设列表里选用。"}
             </p>
-          </div>
+          </form>
         )}
       </div>
     </div>

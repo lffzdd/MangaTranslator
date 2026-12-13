@@ -125,7 +125,7 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-200/80 bg-slate-50 flex items-center justify-between shrink-0">
           <span className="text-[11px] text-slate-600 font-mono">
-            提示：测试出的最佳配置可随时一键同步至项目设置
+            提示：并发与显存模式是本机全局设置，应用后对所有项目生效
           </span>
           <button
             type="button"

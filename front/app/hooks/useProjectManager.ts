@@ -46,6 +46,7 @@ import { exportPages, exportProjectDirectly, revealFile } from "@/utils/exportUt
 import type { BackendState } from "@/utils/backend";
 
 import { importComicInputs, type ImportProgress } from "@/utils/comicArchive";
+import { removeProjectSettings } from "@/utils/projectSettings";
 
 
 
@@ -479,6 +480,29 @@ export function useProjectManager(
 
 
 
+  // Stored volume counters drift while a job runs. Re-read them and merge
+  // only the counts, keeping the order and covers already on screen.
+  const refreshVolumeStats = useCallback(async (projectId: string) => {
+    if (projectId !== activeProjectId) return;
+    const fresh = await loadVolumesByProjectDB(projectId);
+    const byId = new Map(fresh.map((volume) => [volume.id, volume]));
+    setVolumes((previous) => {
+      let changed = false;
+      const next = previous.map((volume) => {
+        const latest = byId.get(volume.id);
+        if (
+          !latest ||
+          (latest.finishedCount === volume.finishedCount && latest.pageCount === volume.pageCount)
+        ) {
+          return volume;
+        }
+        changed = true;
+        return { ...volume, finishedCount: latest.finishedCount, pageCount: latest.pageCount };
+      });
+      return changed ? next : previous;
+    });
+  }, [activeProjectId]);
+
   const handleSelectVolume = useCallback(
 
     async (volumeId: string) => {
@@ -560,6 +584,8 @@ export function useProjectManager(
     async (projectId: string) => {
 
       await deleteProjectDB(projectId);
+
+      removeProjectSettings(projectId);
 
       await refreshProjects();
 
@@ -1345,6 +1371,8 @@ export function useProjectManager(
     handleChangeOutputFormat,
 
     refreshProjects,
+
+    refreshVolumeStats,
 
   };
 

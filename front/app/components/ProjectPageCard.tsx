@@ -5,6 +5,7 @@ import PreviewImage from "./PreviewImage";
 import { fetchStatusText } from "@/utils/fetchStatusText";
 import { downloadBlob } from "@/utils/exportUtils";
 import { formatDurationMs } from "@/utils/duration";
+import { pageBucket } from "@/utils/pageStatus";
 import {
   loadProjectPageOriginalThumbnailDB,
   loadProjectPageResultBlobDB,
@@ -38,6 +39,8 @@ export interface ProjectPageCardProps {
   index: number;
   status: FileStatus | undefined;
   isProcessing: boolean;
+  /** The job is paused: pages still inside the pipeline are parked, not running. */
+  isPaused?: boolean;
   canStartTranslation?: boolean;
   startBlockedReason?: string | null;
   isSelected?: boolean;
@@ -53,6 +56,7 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
   index,
   status,
   isProcessing,
+  isPaused = false,
   canStartTranslation = true,
   startBlockedReason = null,
   isSelected = false,
@@ -63,12 +67,10 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
   onTestSinglePage,
 }) => {
   const isFinished = status?.status === "finished";
-  const isErr = status?.status === "error";
-  const isBusy =
-    Boolean(status?.status) &&
-    status?.status !== "finished" &&
-    status?.status !== "error" &&
-    status?.status !== "pending";
+  const bucket = pageBucket(status?.status);
+  const isErr = bucket === "error";
+  const isBusy = bucket === "active";
+  const isParked = isBusy && isPaused;
 
   const thumbContainerRef = React.useRef<HTMLDivElement>(null);
   const desiredThumbKind: "result" | "original" = isFinished ? "result" : "original";
@@ -197,11 +199,12 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
       setBusyElapsedSec(0);
       return;
     }
+    if (isPaused) return;
     const timer = setInterval(() => {
       setBusyElapsedSec((s) => s + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [isBusy]);
+  }, [isBusy, isPaused]);
 
   return (
     <div
@@ -217,6 +220,8 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
           ? "border-indigo-600 ring-2 ring-indigo-500 shadow-md bg-indigo-50/10"
           : isFinished
           ? "border-emerald-300 ring-1 ring-emerald-100"
+          : isParked
+          ? "border-amber-300 ring-1 ring-amber-100"
           : isBusy
           ? "border-indigo-400 ring-2 ring-indigo-100"
           : isErr
@@ -295,11 +300,10 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
             const text = formatDurationMs(status?.durationMs);
             return (
               <span
-                className="bg-emerald-600 text-white font-mono text-[9px] px-1.5 py-0.5 rounded-full shadow-xs flex items-center gap-0.5 backdrop-blur-xs font-semibold"
+                className="bg-emerald-600 text-white p-0.5 rounded-full shadow-xs flex items-center"
                 title={text ? `汉化耗时: ${text}` : "已完成汉化"}
               >
                 <Icon icon="carbon:checkmark" className="w-2.5 h-2.5 stroke-[2]" />
-                {text ? <span>{text}</span> : null}
               </span>
             );
           })()}
@@ -311,7 +315,24 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
               <Icon icon="carbon:warning" className="w-3 h-3" />
             </span>
           )}
-          {isBusy && (
+          {isParked && (
+            <span
+              className="bg-amber-500/95 text-white text-[9px] font-medium px-1.5 py-0.5 rounded-full shadow-xs flex items-center gap-1"
+              title="任务已暂停，此页停在这一步，继续后从这里接着处理"
+            >
+              <Icon icon="carbon:pause-filled" className="w-2.5 h-2.5" />
+              <span>
+                已暂停 ·{" "}
+                {fetchStatusText(
+                  status?.status ?? null,
+                  status?.progress ?? null,
+                  status?.queuePos ?? null,
+                  status?.error ?? null
+                )}
+              </span>
+            </span>
+          )}
+          {isBusy && !isParked && (
             <span className="bg-indigo-600/90 text-white text-[9px] font-medium px-1.5 py-0.5 rounded-full shadow-xs flex items-center gap-1">
               <Icon icon="carbon:circle-dash" className="w-2.5 h-2.5 animate-spin" />
               <span>
@@ -400,7 +421,7 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
                   <Icon icon="carbon:download" className="w-3.5 h-3.5" />
                 </button>
               )}
-              {onTestSinglePage && !isProcessing && (
+              {onTestSinglePage && !isProcessing && !isParked && (
                 <button
                   type="button"
                   disabled={!canStartTranslation}
@@ -423,7 +444,7 @@ const ProjectPageCardComponent: React.FC<ProjectPageCardProps> = ({
                   />
                 </button>
               )}
-              {!isProcessing && (
+              {!isProcessing && !isParked && (
                 <button
                   type="button"
                   title="移除此页"
@@ -453,6 +474,7 @@ export const ProjectPageCard = React.memo(
       prev.file.id === next.file.id &&
       prev.index === next.index &&
       prev.isProcessing === next.isProcessing &&
+      prev.isPaused === next.isPaused &&
       prev.canStartTranslation === next.canStartTranslation &&
       prev.startBlockedReason === next.startBlockedReason &&
       prev.isSelected === next.isSelected &&

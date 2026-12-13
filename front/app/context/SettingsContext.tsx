@@ -193,6 +193,9 @@ export interface SettingsContextType {
 export interface TranslationConfigOverrides {
   translator?: TranslatorKey;
   llmModel?: string;
+  inpainter?: string;
+  maskDilationOffset?: number;
+  renderTextDirection?: string;
 }
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
@@ -479,6 +482,9 @@ export const SettingsProvider: React.FC<{
   const buildTranslationConfig = useCallback((overrides: TranslationConfigOverrides = {}): string => {
     const effectiveTranslator = overrides.translator ?? translator;
     const effectiveModel = overrides.llmModel ?? llmModel;
+    const effectiveInpainter = overrides.inpainter ?? inpainter;
+    const effectiveMaskDilation = overrides.maskDilationOffset ?? maskDilationOffset;
+    const effectiveDirection = overrides.renderTextDirection ?? renderTextDirection;
     const limits = derivePipelineLimits({
       vramProfile,
       concurrency: maxConcurrency,
@@ -505,11 +511,11 @@ export const SettingsProvider: React.FC<{
           renderer: "none",
         },
         inpainter: {
-          inpainter: inpainter,
+          inpainter: effectiveInpainter,
           inpainting_size: Number(inpaintingSize),
           inpainting_precision: vramProfile === "low" ? "fp16" : inpaintingPrecision,
         },
-        mask_dilation_offset: maskDilationOffset,
+        mask_dilation_offset: effectiveMaskDilation,
         filter_text: filterText.trim() ? filterText : undefined,
         concurrency: limits.concurrency,
         batch_size: limits.batchSize,
@@ -572,7 +578,7 @@ export const SettingsProvider: React.FC<{
         ignore_bubble: ignoreBubble,
       },
       render: {
-        direction: renderTextDirection,
+        direction: effectiveDirection,
         alignment: alignment,
         font_path: fontPath || undefined,
         font_size_offset: fontSizeOffset,
@@ -593,11 +599,11 @@ export const SettingsProvider: React.FC<{
         post_dict: postDict.length > 0 ? postDict : undefined,
       },
       inpainter: {
-        inpainter: inpainter,
+        inpainter: effectiveInpainter,
         inpainting_size: Number(inpaintingSize),
         inpainting_precision: vramProfile === "low" ? "fp16" : inpaintingPrecision,
       },
-      mask_dilation_offset: maskDilationOffset,
+      mask_dilation_offset: effectiveMaskDilation,
       filter_text: filterText.trim() ? filterText : undefined,
     };
 

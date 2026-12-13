@@ -6,21 +6,27 @@ import type { BackendState } from "@/utils/backend";
 interface StatusBarProps {
   backend: BackendState;
   latestLog: LogEntry | null;
+  /** Most recent error the user has not dismissed or seen in the dock yet. */
+  latestError?: LogEntry | null;
   totalLogsCount: number;
   errorCount: number;
   isDockOpen: boolean;
   onToggleDock: () => void;
+  onDismissErrors?: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   backend,
   latestLog,
+  latestError = null,
   totalLogsCount,
   errorCount,
   isDockOpen,
   onToggleDock,
+  onDismissErrors,
 }) => {
-  const isError = latestLog?.level === "ERROR";
+  const shownLog = latestError || latestLog;
+  const isError = Boolean(latestError);
   const hasErrors = errorCount > 0;
 
   const getBackendStatus = () => {
@@ -53,19 +59,22 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
         {/* Ticker message */}
         <div className="flex items-center gap-1.5 min-w-0 truncate">
-          {latestLog ? (
+          {shownLog ? (
             <>
               {isError ? (
                 <Icon icon="carbon:warning-filled" className="w-3.5 h-3.5 text-rose-500 shrink-0" />
               ) : (
                 <Icon icon="carbon:terminal" className="w-3.5 h-3.5 text-indigo-500 shrink-0 opacity-80" />
               )}
-              <span className="text-slate-400 shrink-0 font-normal">[{latestLog.time}]</span>
+              <span className="text-slate-400 shrink-0 font-normal">[{shownLog.time}]</span>
               <span className={`font-semibold shrink-0 ${isError ? "text-rose-600" : "text-indigo-600"}`}>
-                [{latestLog.logger}]
+                [{shownLog.logger}]
               </span>
-              <span className={`truncate ${isError ? "text-rose-700 font-semibold" : "text-slate-600"}`}>
-                {latestLog.message}
+              <span
+                className={`truncate ${isError ? "text-rose-700 font-semibold" : "text-slate-600"}`}
+                title={isError ? `${shownLog.message}\n\n点击打开控制台查看上下文` : shownLog.message}
+              >
+                {shownLog.message}
               </span>
             </>
           ) : (
@@ -78,9 +87,27 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       <div className="flex items-center gap-2.5 shrink-0" onClick={(e) => e.stopPropagation()}>
         {/* Error counter pill */}
         {hasErrors && (
-          <span className="flex items-center gap-1 text-rose-600 font-bold bg-rose-50 px-1.5 py-0.2 rounded border border-rose-200 text-[10px]">
-            <Icon icon="carbon:warning-filled" className="w-3 h-3" />
-            {errorCount} 处报错
+          <span className="flex items-center gap-0.5 text-rose-600 font-bold bg-rose-50 pl-1.5 pr-0.5 py-0.2 rounded border border-rose-200 text-[10px]">
+            <button
+              type="button"
+              onClick={onToggleDock}
+              className="flex items-center gap-1 hover:underline"
+              title="打开控制台查看报错"
+            >
+              <Icon icon="carbon:warning-filled" className="w-3 h-3" />
+              {errorCount} 条新报错
+            </button>
+            {onDismissErrors && (
+              <button
+                type="button"
+                onClick={onDismissErrors}
+                className="p-0.5 rounded hover:bg-rose-100"
+                title="知道了，清除提醒（日志仍保留在控制台）"
+                aria-label="清除报错提醒"
+              >
+                <Icon icon="carbon:close" className="w-3 h-3" />
+              </button>
+            )}
           </span>
         )}
 

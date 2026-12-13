@@ -12,6 +12,7 @@ import { getAvailableModels } from "@/utils/modelService";
 import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
 import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MIN_PIPELINE_VALUE, RECOMMENDED_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
+import { volumeLabel } from "@/utils/volumeLabel";
 
 const PIPELINE_PHASE_LABELS: Record<string, string> = {
   running: "等待调度",
@@ -30,14 +31,12 @@ interface BatchBenchmarkLabProps {
   backend: BackendState;
   projects: ComicProject[];
   activeProjectId?: string | null;
-  onApplySettingsToProject?: (projectId: string) => void;
 }
 
 export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
   backend,
   projects,
   activeProjectId,
-  onApplySettingsToProject,
 }) => {
   const {
     maxConcurrency,
@@ -483,7 +482,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                 <option value="">全书合并 ({projects.find((p) => p.id === selectedProjectId)?.pageCount || 0} 页)</option>
                 {projectVolumes.map((vol, idx) => (
                   <option key={vol.id} value={vol.id}>
-                    卷 {idx + 1}: {vol.name} ({vol.pageCount} 页)
+                    {volumeLabel(vol.name, idx)}: {vol.name} ({vol.pageCount} 页)
                   </option>
                 ))}
               </select>
@@ -888,24 +887,15 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
           )}
         </div>
 
-        {/* Action Callout if Completed */}
-        {benchmarkCompleted && selectedProjectId && onApplySettingsToProject && (
-          <div className="p-4 bg-gradient-to-r from-indigo-50 to-slate-50 border border-indigo-200 rounded-2xl flex items-center justify-between">
-            <div>
-              <div className="text-xs font-bold text-indigo-900">
-                当前并发与显存配置已验证完毕
-              </div>
-              <div className="text-xs text-indigo-700 mt-0.5">
-                可以将此次验证的并发数 ({pipelineLimits.concurrency}) 与显存模式 ({vramProfile}) 直接同步至项目配置
-              </div>
+        {/* Concurrency and VRAM mode are machine-wide, not per project */}
+        {benchmarkCompleted && (
+          <div className="p-4 bg-gradient-to-r from-indigo-50 to-slate-50 border border-indigo-200 rounded-2xl">
+            <div className="text-xs font-bold text-indigo-900">
+              当前并发 ({pipelineLimits.concurrency}) 与显存模式 ({vramProfile}) 已验证完毕
             </div>
-            <button
-              type="button"
-              onClick={() => onApplySettingsToProject(selectedProjectId)}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-semibold rounded-xl shadow-xs transition"
-            >
-              应用为此项目配置
-            </button>
+            <div className="text-xs text-indigo-700 mt-0.5">
+              这两项是本机的全局硬件设置，已对所有项目生效，无需再同步。
+            </div>
           </div>
         )}
       </div>

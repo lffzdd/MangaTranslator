@@ -4,16 +4,20 @@ import { OptionsPanel, type InspectorIntent } from "@/components/OptionsPanel";
 import { ProjectDashboard } from "@/components/ProjectDashboard";
 import { ProjectHome } from "@/components/ProjectHome";
 import { ProjectWorkspace } from "@/components/ProjectWorkspace";
-import { ResultGallery } from "@/components/ResultGallery";
+import { LegacyResultsPanel } from "@/components/ResultGallery/LegacyResultsPanel";
+import { GalleryReaderModal } from "@/components/ResultGallery/GalleryReaderModal";
+import { buildArchivedBooks, type ArchivedPage } from "@/components/ResultGallery/types";
 import { CompareModal } from "@/components/CompareModal";
 import { ImportHUD } from "@/components/ImportHUD";
 import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StatusBar } from "@/components/StatusBar";
+import { ProjectSettingsSummary } from "@/components/ProjectSettingsSummary";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
 import { PlaygroundView } from "@/components/Playground/PlaygroundView";
 import { SettingsProvider, useSettings } from "@/context/SettingsContext";
 import { useProjectManager } from "@/hooks/useProjectManager";
 import { useTranslationTask } from "@/hooks/useTranslationTask";
+import { useProjectScopedSettings } from "@/hooks/useProjectScopedSettings";
 import { connectBackend, openStandaloneLogsWindow, fetchLogs, type BackendState } from "@/utils/backend";
 import {
   loadFinishedImages,
@@ -48,14 +52,39 @@ const AppContent: React.FC<AppContentProps> = ({
   setBackend,
 }) => {
   // Navigation & View Mode
-  const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "archive">("workspace");
-  const [isInspectorOpen, setIsInspectorOpen] = useState(true);
+  const [activeTab, setActiveTab] = useState<"workspace" | "lab">("workspace");
+  const [projectReader, setProjectReader] = useState<{ title: string; pages: ArchivedPage[] } | null>(null);
+  // Settings are chosen once per project, so the panel starts folded away and
+  // remembers whether the user keeps it open.
+  const [isInspectorOpen, setIsInspectorOpenState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("manga_studio_inspector_open") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setIsInspectorOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setIsInspectorOpenState((prev) => {
+      const value = typeof next === "function" ? next(prev) : next;
+      try {
+        localStorage.setItem("manga_studio_inspector_open", value ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return value;
+    });
+  }, []);
   const [inspectorIntent, setInspectorIntent] = useState<InspectorIntent | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
   const [latestLog, setLatestLog] = useState<LogEntry | null>(null);
+  const [latestUnseenError, setLatestUnseenError] = useState<LogEntry | null>(null);
   const [totalLogsCount, setTotalLogsCount] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
+  // Errors at or before this timestamp were dismissed and stop alarming the
+  // status bar. Opening the log dock also counts as having seen them.
+  const [errorsSeenAt, setErrorsSeenAt] = useState(0);
+  const latestTimestampRef = React.useRef(0);
 
   // Standalone Window View Detection
   const isStandalone = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("view") === "logs-standalone";
@@ -68,16 +97,31 @@ const AppContent: React.FC<AppContentProps> = ({
       const list = await fetchLogs(backend);
       if (!isMounted || list.length === 0) return;
       const nextCount = list.length;
-      const nextLatest = list[list.length - 1] || null;
-      const nextErrors = list.filter((l) => l.level === "ERROR").length;
+      const nonErrors = list.filter((l) => l.level !== "ERROR");
+      const nextLatest = nonErrors[nonErrors.length - 1] || null;
+      const unseenErrors = list.filter((l) => l.level === "ERROR" && l.timestamp > errorsSeenAt);
+      const nextError = unseenErrors[unseenErrors.length - 1] || null;
+      latestTimestampRef.current = list[list.length - 1]?.timestamp ?? 0;
       setTotalLogsCount((prev) => (prev === nextCount ? prev : nextCount));
       setLatestLog((prev) => (prev?.id === nextLatest?.id ? prev : nextLatest));
-      setErrorCount((prev) => (prev === nextErrors ? prev : nextErrors));
+      setLatestUnseenError((prev) => (prev?.id === nextError?.id ? prev : nextError));
+      setErrorCount((prev) => (prev === unseenErrors.length ? prev : unseenErrors.length));
     };
     void pollLogs();
     const t = setInterval(pollLogs, 2500);
     return () => { isMounted = false; clearInterval(t); };
-  }, [backend, isStandalone]);
+  }, [backend, isStandalone, errorsSeenAt]);
+
+  const dismissErrors = useCallback(() => {
+    setErrorsSeenAt(latestTimestampRef.current);
+    setLatestUnseenError(null);
+    setErrorCount(0);
+  }, []);
+
+  const toggleLogDock = useCallback(() => {
+    if (!isLogDrawerOpen) dismissErrors();
+    setIsLogDrawerOpen(!isLogDrawerOpen);
+  }, [isLogDrawerOpen, dismissErrors]);
 
   // Settings from Context
   const {
@@ -146,6 +190,7 @@ const AppContent: React.FC<AppContentProps> = ({
       projectManager.setProjects((prev) =>
         prev.map((p) => (p.id === updatedProj.id ? updatedProj : p))
       );
+      void projectManager.refreshVolumeStats(updatedProj.id).catch(() => {});
     },
     onFinishedImageAdded: (img: FinishedImage) => {
       setFinishedImages((prev) => [img, ...prev]);
@@ -181,16 +226,11 @@ const AppContent: React.FC<AppContentProps> = ({
     handleDeleteVolume,
     handleDashboardImport,
     handleChangeOutputFormat,
-    refreshProjects,
   } = projectManager;
 
-  // Refresh project statistics whenever switching into the archive bookshelf
-  // so completed pages, renames, or volume deletions are always up to date.
-  useEffect(() => {
-    if (activeTab === "archive") {
-      void refreshProjects();
-    }
-  }, [activeTab, refreshProjects]);
+  // Settings belong to the open project; the lab never writes into one.
+  useProjectScopedSettings(activeProject?.id ?? null, activeTab === "workspace");
+
 
   const handleRemediationAction = useCallback(
     (action: Exclude<ErrorRecoveryAction, null>) => {
@@ -212,9 +252,14 @@ const AppContent: React.FC<AppContentProps> = ({
     [setVramProfile, setImportNotice]
   );
 
-  const archiveCount =
-    projects.filter((p) => (p.finishedCount || 0) > 0).length +
-    (finishedImages.length > 0 ? 1 : 0);
+  const openProjectReader = useCallback(async (project: ComicProject) => {
+    const [book] = await buildArchivedBooks([project], []);
+    if (!book) {
+      setImportNotice("这部作品还没有可阅读的已翻译页面。");
+      return;
+    }
+    setProjectReader({ title: book.title, pages: book.volumes.flatMap((volume) => volume.pages) });
+  }, [setImportNotice]);
 
   const runningVolumeIdForProject =
     isProcessing && activeProject && activeProjectIdInTask === activeProject.id
@@ -323,23 +368,44 @@ const AppContent: React.FC<AppContentProps> = ({
     return <StandaloneLogsView backend={backend} />;
   }
 
+  const settingsSummary = (
+    <ProjectSettingsSummary
+      isEditing={isInspectorOpen}
+      onEdit={() => setIsInspectorOpen((open) => !open)}
+    />
+  );
+
+  // Right panel with the open project's parameters, shared by the project
+  // page and the volume page.
+  const inspectorPanel = isInspectorOpen ? (
+    <OptionsPanel
+      backend={backend.status === "ready" ? backend : null}
+      inspectorIntent={inspectorIntent}
+      onClose={() => setIsInspectorOpen(false)}
+    />
+  ) : null;
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-100">
       {/* Top Application Header */}
       <Header
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={(tab) => {
+          // Clicking 书架 while already on it goes back to the shelf itself.
+          if (tab === "workspace" && activeTab === "workspace" && viewMode !== "dashboard") {
+            void handleBackToDashboard();
+          }
+          setActiveTab(tab);
+        }}
         workspaceCount={projects.length}
-        archiveCount={archiveCount}
         isInspectorOpen={isInspectorOpen}
         setIsInspectorOpen={setIsInspectorOpen}
         backend={backend}
         showInspectorToggle={
           activeTab === "workspace" &&
-          viewMode === "project_studio" &&
+          viewMode !== "dashboard" &&
           !!activeProject
         }
-        onOpenLogDrawer={() => setIsLogDrawerOpen((prev) => !prev)}
       />
 
       {/* Main Studio Body */}
@@ -354,31 +420,36 @@ const AppContent: React.FC<AppContentProps> = ({
               onCreateProject={handleCreateProject}
               onDeleteProject={handleDeleteProject}
               onRenameProject={handleRenameProject}
-              onExportProject={(p) => void handleExportProject(p)}
+              footer={<LegacyResultsPanel finishedImages={finishedImages} onClear={() => void clearGallery()} />}
               onImportInputs={handleDashboardImport}
               notice={importNotice}
               onDismissNotice={() => setImportNotice(null)}
             />
           ) : viewMode === "project_home" ? (
-            <ProjectHome
-              project={activeProject}
-              volumes={volumes}
-              volumeSortMode={activeProject.volumeSortMode ?? "auto"}
-              runningVolumeId={runningVolumeIdForProject}
-              onBackToDashboard={handleBackToDashboard}
-              onDeleteProject={() => handleDeleteProject(activeProject.id)}
-              onOpenVolume={(volumeId) => void handleSelectVolume(volumeId)}
-              onAddVolumeInputs={handleAddVolumeInputs}
-              onDeleteVolume={handleDeleteVolume}
-              onRenameProject={(title) => void handleRenameProject(activeProject.id, title)}
-              onRenameVolume={handleRenameVolume}
-              onSetVolumeSortMode={handleSetVolumeSortMode}
-              onMoveVolume={handleMoveVolume}
-              onChangeOutputFormat={handleChangeOutputFormat}
-              onExportProject={() => void handleExportProject(activeProject)}
-              importNotice={importNotice}
-              onDismissImportNotice={() => setImportNotice(null)}
-            />
+            <div className="flex-1 flex overflow-hidden">
+              <ProjectHome
+                project={activeProject}
+                volumes={volumes}
+                volumeSortMode={activeProject.volumeSortMode ?? "auto"}
+                runningVolumeId={runningVolumeIdForProject}
+                onBackToDashboard={handleBackToDashboard}
+                onDeleteProject={() => handleDeleteProject(activeProject.id)}
+                onOpenVolume={(volumeId) => void handleSelectVolume(volumeId)}
+                onAddVolumeInputs={handleAddVolumeInputs}
+                onDeleteVolume={handleDeleteVolume}
+                onRenameProject={(title) => void handleRenameProject(activeProject.id, title)}
+                onRenameVolume={handleRenameVolume}
+                onSetVolumeSortMode={handleSetVolumeSortMode}
+                onMoveVolume={handleMoveVolume}
+                onChangeOutputFormat={handleChangeOutputFormat}
+                onExportProject={(format) => void handleExportProject(activeProject, undefined, format)}
+                onOpenReader={() => void openProjectReader(activeProject)}
+                importNotice={importNotice}
+                onDismissImportNotice={() => setImportNotice(null)}
+                settingsSummary={settingsSummary}
+              />
+              {inspectorPanel}
+            </div>
           ) : (
             /* 2. Project Studio Workspace (Active Manga Project) */
             <div className="flex-1 flex overflow-hidden">
@@ -427,23 +498,18 @@ const AppContent: React.FC<AppContentProps> = ({
                   handleRetryFailed={retryFailed}
                   handleRecoverInterrupted={recoverInterrupted}
                   handleOpenCompare={handleOpenCompare}
-                  handleExportCurrent={() =>
-                    handleExportProject(activeProject, activeVolumeId || undefined)
+                  handleExportCurrent={(format) =>
+                    void handleExportProject(activeProject, activeVolumeId || undefined, format)
                   }
                   handleRemoveFile={removeFile}
                   handleTestSinglePage={testSinglePage}
                   importNotice={importNotice}
                   onDismissImportNotice={() => setImportNotice(null)}
+                  settingsSummary={settingsSummary}
                 />
               </div>
 
-              {/* Right Inspector Panel (Pipeline Parameters directly from Context) */}
-              {isInspectorOpen && (
-                <OptionsPanel
-                  backend={backend.status === "ready" ? backend : null}
-                  inspectorIntent={inspectorIntent}
-                />
-              )}
+              {inspectorPanel}
             </div>
           )
         ) : activeTab === "lab" ? (
@@ -452,30 +518,8 @@ const AppContent: React.FC<AppContentProps> = ({
             backend={backend}
             projects={projects}
             activeProjectId={activeProject?.id || null}
-            onApplySettingsToProject={(projectId) => {
-              if (projectId && projectId !== activeProject?.id) {
-                void loadProjectHome(projectId);
-              }
-              setImportNotice("已将单页实验室的翻译与修复参数同步到工作区配置。");
-              setActiveTab("workspace");
-            }}
           />
-        ) : (
-          /* 4. History Gallery Archive */
-          <ResultGallery
-            backend={backend}
-            projects={projects}
-            finishedImages={finishedImages}
-            onClearGallery={clearGallery}
-            defaultFormat={activeProject?.outputFormat || "cbz"}
-            onGoToWorkspace={(projectId) => {
-              if (projectId) {
-                void loadProjectHome(projectId);
-              }
-              setActiveTab("workspace");
-            }}
-          />
-        )}
+        ) : null}
       </div>
 
       {/* Compare Lightbox Modal */}
@@ -518,6 +562,14 @@ const AppContent: React.FC<AppContentProps> = ({
         );
       })()}
 
+      {projectReader && (
+        <GalleryReaderModal
+          bookTitle={projectReader.title}
+          pages={projectReader.pages}
+          onClose={() => setProjectReader(null)}
+        />
+      )}
+
       {/* Global Import Progress HUD */}
       <ImportHUD progress={importProgress} />
 
@@ -535,10 +587,12 @@ const AppContent: React.FC<AppContentProps> = ({
       <StatusBar
         backend={backend}
         latestLog={latestLog}
+        latestError={latestUnseenError}
         totalLogsCount={totalLogsCount}
         errorCount={errorCount}
         isDockOpen={isLogDrawerOpen}
-        onToggleDock={() => setIsLogDrawerOpen((prev) => !prev)}
+        onToggleDock={toggleLogDock}
+        onDismissErrors={dismissErrors}
       />
     </div>
   );
