@@ -77,6 +77,16 @@ the launch nonce in `X-Manga-Translator-Nonce`.
   `error`. Optional extras such as `durationMs` and `phaseBreakdown` are stored
   in `extra_json` and replayed on reconnect.
 - `GET /v1/pages/{page_id}/thumbnail/{variant}` returns a small JPEG preview.
+- Page editing: when the pipeline renders a page it also stores the text
+  regions it rendered (`projects/{id}/regions/{page}.json`) and the inpainted
+  canvas (`projects/{id}/base/{page}.png`). `GET /v1/pages/{page_id}/regions`
+  reads them, `PATCH /v1/pages/{page_id}/regions/{region_id}` changes one
+  region's translation, font size, direction or alignment (optionally guarded by
+  `revision`), and `POST /v1/pages/{page_id}/render` runs only the rendering
+  stage to replace that page's result. Pages in an active job answer 409. A
+  result uploaded through `PATCH /v1/pages/{id}`, or a retranslation that
+  captured no regions, drops the saved regions so edits never resurrect an old
+  page.
 - `POST /v1/lab/clone-pages` copies originals into a hidden scratch project so
   Playground benchmarks cannot overwrite real results.
 - `/pause`, `/resume`, `/cancel`, and `/retry-failed` are explicit job commands.

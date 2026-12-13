@@ -380,6 +380,57 @@ export interface paths {
         patch: operations["update_page_v1_pages__page_id__patch"];
         trace?: never;
     };
+    "/v1/pages/{page_id}/regions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Page Regions */
+        get: operations["get_page_regions_v1_pages__page_id__regions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{page_id}/regions/{region_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Page Region */
+        patch: operations["patch_page_region_v1_pages__page_id__regions__region_id__patch"];
+        trace?: never;
+    };
+    "/v1/pages/{page_id}/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Render Page */
+        post: operations["render_page_v1_pages__page_id__render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pages/{page_id}/thumbnail/{variant}": {
         parameters: {
             query?: never;
@@ -629,6 +680,13 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** ImageSize */
+        ImageSize: {
+            /** Height */
+            height: number;
+            /** Width */
+            width: number;
+        };
         /** JobPageResponse */
         JobPageResponse: {
             /** Error */
@@ -685,6 +743,33 @@ export interface components {
             pages: Record<string, unknown>[];
             /** Resultbytes */
             resultBytes: number;
+        };
+        /** PageRegionsResponse */
+        PageRegionsResponse: {
+            /** @description Size of the image the regions are drawn on; null when the page has no text */
+            canvas: components["schemas"]["ImageSize"] | null;
+            /** Editable */
+            editable: boolean;
+            /** Needsrender */
+            needsRender: boolean;
+            /** @description Size of the result image; scale region coordinates by output/canvas */
+            output: components["schemas"]["ImageSize"];
+            /** Regions */
+            regions: components["schemas"]["TextRegionResponse"][];
+            /** Renderedrevision */
+            renderedRevision: number;
+            /** Revision */
+            revision: number;
+            /** Version */
+            version: number;
+        };
+        /** PageRenderResponse */
+        PageRenderResponse: {
+            /** Durationms */
+            durationMs: number;
+            /** Page */
+            page: Record<string, unknown>;
+            regions: components["schemas"]["PageRegionsResponse"];
         };
         /** ProjectExportPayload */
         ProjectExportPayload: {
@@ -745,6 +830,25 @@ export interface components {
              */
             volumeSortMode: string;
         };
+        /** RegionPatchPayload */
+        RegionPatchPayload: {
+            /** Alignment */
+            alignment?: ("auto" | "left" | "center" | "right") | null;
+            /** Direction */
+            direction?: ("auto" | "h" | "v" | "hr" | "vr") | null;
+            /**
+             * Fontsize
+             * @description -1 lets the renderer pick the size
+             */
+            fontSize?: number | null;
+            /**
+             * Revision
+             * @description Reject the edit unless the page regions are still at this revision
+             */
+            revision?: number | null;
+            /** Translation */
+            translation?: string | null;
+        };
         /** RetryJobPayload */
         RetryJobPayload: {
             /** Credentialhandle */
@@ -754,6 +858,39 @@ export interface components {
         RevealFilePayload: {
             /** Path */
             path: string;
+        };
+        /** TextRegionResponse */
+        TextRegionResponse: {
+            /** Alignment */
+            alignment: string;
+            /** Angle */
+            angle: number;
+            /** Bbox */
+            bbox: number[];
+            /** Bgcolor */
+            bgColor: number[];
+            /** Direction */
+            direction: string;
+            /** Edited */
+            edited: boolean;
+            /** Fgcolor */
+            fgColor: number[];
+            /** Fontsize */
+            fontSize: number;
+            /** Id */
+            id: string;
+            /** Lines */
+            lines: number[][][];
+            /** Machinetranslation */
+            machineTranslation: string;
+            /** Sourcelang */
+            sourceLang: string;
+            /** Sourcetext */
+            sourceText: string;
+            /** Targetlang */
+            targetLang: string;
+            /** Translation */
+            translation: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -1501,6 +1638,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_page_regions_v1_pages__page_id__regions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageRegionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_page_region_v1_pages__page_id__regions__region_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page_id: string;
+                region_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegionPatchPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageRegionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    render_page_v1_pages__page_id__render_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageRenderResponse"];
                 };
             };
             /** @description Validation Error */

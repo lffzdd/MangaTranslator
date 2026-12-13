@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from server.credentials import CredentialVault
-from server.pipeline import JobConfig, PipelinePolicy, PipelineRunner
+from server.pipeline import JobConfig, PageOutput, PipelinePolicy, PipelineRunner
 from server.storage import LAB_PROJECT_ID, Storage
 
 
@@ -109,6 +110,34 @@ class JobManager:
                 self._page_locks.pop(page_id, None)
             else:
                 self._page_lock_refs[page_id] = remaining
+
+    def _store_regions(self, page_id: str, output: PageOutput) -> None:
+        """Keep the new result's editable regions, or drop stale ones."""
+        try:
+            if output.regions is not None:
+                self.storage.save_page_regions(page_id, output.regions, output.base)
+            else:
+                self.storage.clear_page_regions(page_id)
+        except Exception:
+            # The translated page is already saved; losing editability must
+            # not turn it into a failure.
+            logging.getLogger(__name__).warning("could not store editable regions for page %s", page_id, exc_info=True)
+
+    def is_page_busy(self, page_id: str) -> bool:
+        """Whether an active job still has this page waiting or in progress."""
+        for job_id, runtime in list(self._runtimes.items()):
+            if runtime.task is None or runtime.task.done():
+                continue
+            with contextlib.suppress(KeyError):
+                for page in self.get(job_id)["pages"]:
+                    if page["pageId"] == page_id and page["state"] not in {"completed", "failed", "canceled", "interrupted"}:
+                        return True
+        return False
+
+    @contextlib.asynccontextmanager
+    async def page_guard(self, page_id: str) -> AsyncIterator[None]:
+        async with self._page_guard(page_id):
+            yield
 
     def _has_other_active_project_job(self, project_id: str | None, exclude_job_id: str) -> bool:
         if not project_id:
@@ -373,11 +402,14 @@ class JobManager:
                             source_path = self.storage.read_page_file(page_id, "original")
                             source = await asyncio.to_thread(source_path.read_bytes)
                             executor = session if session is not None else self.pipeline
-                            result = await executor.translate(source, JobConfig(config, job["credentialHandle"]), credential, progress, runtime.cancellation, runtime.resume_gate)
+                            output = await executor.translate(source, JobConfig(config, job["credentialHandle"]), credential, progress, runtime.cancellation, runtime.resume_gate)
+                            if not isinstance(output, PageOutput):
+                                output = PageOutput(output)
                             now = time.time()
                             residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
                             duration_ms = max(1, int((now - page_start) * 1000))
-                            await asyncio.to_thread(self.storage.save_page_result, page_id, result)
+                            await asyncio.to_thread(self.storage.save_page_result, page_id, output.result)
+                            await asyncio.to_thread(self._store_regions, page_id, output)
                             self.storage.update_job_page(job_id, page_id, "completed")
                             # Legacy callers receive an execution-only phase
                             # breakdown; elapsed duration remains end-to-end.

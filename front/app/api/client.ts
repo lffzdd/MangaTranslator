@@ -333,3 +333,37 @@ export async function patchPage(
     method: "PATCH", headers: headers(backend), body: form,
   }));
 }
+
+export type PageRegions = components["schemas"]["PageRegionsResponse"];
+export type TextRegion = components["schemas"]["TextRegionResponse"];
+export type RegionPatch = components["schemas"]["RegionPatchPayload"];
+export type PageRenderResult = components["schemas"]["PageRenderResponse"];
+
+/** Editable text regions of a translated page; null when the page has none yet. */
+export async function getPageRegions(backend: ReadyBackend, pageId: string): Promise<PageRegions | null> {
+  const response = await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/regions`, { headers: headers(backend) });
+  if (response.status === 404) return null;
+  return (await checked(response)).json();
+}
+
+export async function patchPageRegion(
+  backend: ReadyBackend,
+  pageId: string,
+  regionId: string,
+  patch: RegionPatch,
+): Promise<PageRegions> {
+  const response = await checked(await fetch(
+    `${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/regions/${encodeURIComponent(regionId)}`,
+    { method: "PATCH", headers: headers(backend, true), body: JSON.stringify(patch) },
+  ));
+  return response.json();
+}
+
+/** Re-render only this page from its saved regions; replaces the page's result image. */
+export async function renderPage(backend: ReadyBackend, pageId: string): Promise<PageRenderResult> {
+  const response = await checked(await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/render`, {
+    method: "POST",
+    headers: headers(backend),
+  }));
+  return response.json();
+}

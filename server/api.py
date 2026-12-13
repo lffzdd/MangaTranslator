@@ -20,7 +20,9 @@ from starlette.background import BackgroundTask
 
 from server.credentials import CredentialVault
 from server.jobs import JobManager
+from server.page_edits import PageBusy, PageEditor, PageNotEditable
 from server.pipeline import PipelineRunner
+from server.regions import RegionError, RevisionConflict
 from server.storage import Storage
 
 
@@ -148,6 +150,55 @@ class ProjectExportPayload(BaseModel):
     scope: Literal["finished_only", "all"] = "finished_only"
 
 
+class RegionPatchPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    translation: str | None = Field(None, max_length=4000)
+    fontSize: int | None = Field(None, ge=-1, le=1000, description="-1 lets the renderer pick the size")
+    direction: Literal["auto", "h", "v", "hr", "vr"] | None = None
+    alignment: Literal["auto", "left", "center", "right"] | None = None
+    revision: int | None = Field(None, description="Reject the edit unless the page regions are still at this revision")
+
+
+class TextRegionResponse(BaseModel):
+    id: str
+    lines: list[list[list[int]]]
+    bbox: list[int]
+    sourceText: str
+    translation: str
+    machineTranslation: str
+    edited: bool
+    fontSize: int
+    direction: str
+    alignment: str
+    angle: float
+    fgColor: list[float]
+    bgColor: list[float]
+    sourceLang: str
+    targetLang: str
+
+
+class ImageSize(BaseModel):
+    width: int
+    height: int
+
+
+class PageRegionsResponse(BaseModel):
+    version: int
+    revision: int
+    renderedRevision: int
+    canvas: ImageSize | None = Field(description="Size of the image the regions are drawn on; null when the page has no text")
+    output: ImageSize = Field(description="Size of the result image; scale region coordinates by output/canvas")
+    regions: list[TextRegionResponse]
+    editable: bool
+    needsRender: bool
+
+
+class PageRenderResponse(BaseModel):
+    page: dict[str, Any]
+    regions: PageRegionsResponse
+    durationMs: int
+
+
 class RevealFilePayload(BaseModel):
     path: str
 
@@ -193,6 +244,7 @@ def create_app(
     app.state.storage = storage
     app.state.credentials = vault
     app.state.jobs = jobs
+    editor = PageEditor(storage, jobs, runner)
     app.state.desktop_nonce = nonce
     app.add_middleware(
         CORSMiddleware,
@@ -434,6 +486,55 @@ def create_app(
             raise _not_found("page", page_id) from error
         except json.JSONDecodeError as error:
             raise HTTPException(422, detail="invalid page metadata") from error
+
+    def _no_regions(page_id: str) -> HTTPException:
+        return HTTPException(404, detail=f"page '{page_id}' has no editable regions; translate it again to enable editing")
+
+    @app.get("/v1/pages/{page_id}/regions", response_model=PageRegionsResponse)
+    async def get_page_regions(page_id: str):
+        try:
+            storage.get_page(page_id)
+        except KeyError as error:
+            raise _not_found("page", page_id) from error
+        try:
+            return await editor.get(page_id)
+        except KeyError as error:
+            raise _no_regions(page_id) from error
+
+    @app.patch("/v1/pages/{page_id}/regions/{region_id}", response_model=PageRegionsResponse)
+    async def patch_page_region(page_id: str, region_id: str, payload: RegionPatchPayload):
+        try:
+            storage.get_page(page_id)
+        except KeyError as error:
+            raise _not_found("page", page_id) from error
+        changes = payload.model_dump(exclude={"revision"}, exclude_none=True)
+        try:
+            return await editor.patch(page_id, region_id, changes, payload.revision)
+        except PageBusy as error:
+            raise HTTPException(409, detail="this page is still being translated; edit it when its job is done") from error
+        except RevisionConflict as error:
+            raise HTTPException(409, detail=str(error)) from error
+        except RegionError as error:
+            raise HTTPException(422, detail=str(error)) from error
+        except KeyError as error:
+            if str(error.args[0] if error.args else "") == region_id:
+                raise _not_found("region", region_id) from error
+            raise _no_regions(page_id) from error
+
+    @app.post("/v1/pages/{page_id}/render", response_model=PageRenderResponse)
+    async def render_page(page_id: str):
+        try:
+            storage.get_page(page_id)
+        except KeyError as error:
+            raise _not_found("page", page_id) from error
+        try:
+            return await editor.render(page_id)
+        except PageBusy as error:
+            raise HTTPException(409, detail="this page is still being translated; render it when its job is done") from error
+        except PageNotEditable as error:
+            raise HTTPException(409, detail="this page has no inpainted image to render on; translate it again to enable editing") from error
+        except KeyError as error:
+            raise _no_regions(page_id) from error
 
     @app.get("/v1/pages/{page_id}/thumbnail/{variant}")
     async def page_thumbnail(page_id: str, variant: Literal["original", "result"]):

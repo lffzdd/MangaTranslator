@@ -43,6 +43,18 @@ _CORE_PHASE_MAP = {
 
 
 @dataclass(frozen=True, slots=True)
+class PageOutput:
+    """A translated page plus what is needed to re-render it after edits.
+
+    ``regions`` is the region document (see server.regions) and ``base`` the
+    inpainted canvas PNG; either may be None when it could not be captured.
+    """
+    result: bytes
+    regions: dict[str, Any] | None = None
+    base: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class JobConfig:
     payload: dict[str, Any]
     credential_handle: str | None
@@ -126,7 +138,7 @@ class PipelineRunner:
         progress: ProgressHook,
         cancellation: asyncio.Event,
         resume_gate: asyncio.Event,
-    ) -> bytes:
+    ) -> PageOutput:
         session = await self.open_session(config.payload)
         return await session.translate(source, config, credential, progress, cancellation, resume_gate)
 
@@ -134,6 +146,12 @@ class PipelineRunner:
         await self.start()
         assert self._engine is not None
         return PipelineSession(self._engine, PipelinePolicy.from_payload(payload))
+
+    async def render_page(self, document: dict[str, Any], base: bytes) -> bytes:
+        """Run only the rendering stage for an edited page; no models needed."""
+        await self.start()
+        assert self._engine is not None
+        return await self._engine.rerender(document, base)
 
     async def start(self) -> None:
         async with self._engine_lock:
@@ -267,6 +285,8 @@ class PageWork:
     translator: Any = None
     context: Any = None
     completed_early: bool = False
+    regions: dict[str, Any] | None = None
+    base: bytes | None = None
     execution_breakdown: dict[str, int] = field(default_factory=dict)
     queue_breakdown: dict[str, int] = field(default_factory=dict)
 
@@ -532,7 +552,7 @@ class PipelineEngine:
         export_img.save(output, "PNG")
         return output.getvalue()
 
-    async def execute(self, work: PageWork) -> bytes:
+    async def execute(self, work: PageWork) -> PageOutput:
         # This is the page business workflow.  It has no locks, semaphores,
         # model references or batch decisions.
         for stage in ("decode", "preprocess", "detection", "ocr", "merge", "translation", "mask", "inpainting", "render"):
@@ -541,7 +561,44 @@ class PipelineEngine:
             raise asyncio.CancelledError
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
-        return await asyncio.to_thread(self._encode_png, work.context.result)
+        result = await asyncio.to_thread(self._encode_png, work.context.result)
+        return PageOutput(result, work.regions, work.base)
+
+    @staticmethod
+    def _capture_regions(work: PageWork) -> tuple[dict[str, Any], bytes | None]:
+        from server.regions import build_document, encode_base
+        ctx, config = work.context, work.core_config
+        render_config = config.render.model_dump(mode="json")
+        output_size = tuple(ctx.result.size)
+        if work.completed_early or ctx.img_inpainted is None:
+            return build_document([], render_config, None, output_size), None
+        height, width = ctx.img_inpainted.shape[:2]
+        document = build_document(ctx.text_regions, render_config, (width, height), output_size)
+        return document, encode_base(ctx.img_inpainted, ctx.img_alpha)
+
+    async def rerender(self, document: dict[str, Any], base: bytes) -> bytes:
+        """Render saved regions onto the saved inpainted canvas."""
+        from PIL import Image
+        from manga_translator import Config
+        from manga_translator.manga_translator import dump_image
+        from manga_translator.utils import Context
+        from server.regions import decode_base, rerender_config, to_text_blocks
+
+        config = Config.model_validate(rerender_config(document))
+        image_rgb, alpha = await asyncio.to_thread(decode_base, base)
+        ctx = Context(
+            text_regions=to_text_blocks(document),
+            img_inpainted=image_rgb,
+            img_rgb=image_rgb,
+            render_mask=None,
+        )
+        rendered = await self.core.render(config, ctx)
+        result = await asyncio.to_thread(dump_image, None, rendered, alpha)
+        output = document.get("output") or {}
+        size = (int(output.get("width") or result.width), int(output.get("height") or result.height))
+        if result.size != size:
+            result = await asyncio.to_thread(result.resize, size, Image.Resampling.LANCZOS)
+        return await asyncio.to_thread(self._encode_png, result)
 
     @staticmethod
     def _decode_image_bytes(source: bytes) -> Any:
@@ -757,6 +814,13 @@ class PipelineEngine:
                     ctx.img_rendered = await self.core.render(c, ctx)
                     ctx.result = await asyncio.to_thread(dump_image, ctx.input, ctx.img_rendered, ctx.img_alpha)
                 await self.core.revert_upscale(c, ctx)
+                try:
+                    work.regions, work.base = await asyncio.to_thread(self._capture_regions, work)
+                except Exception:
+                    # Editing is a convenience on top of a finished page; a
+                    # capture failure must never fail the translation itself.
+                    logging.getLogger(__name__).warning("could not capture editable regions", exc_info=True)
+                    work.regions, work.base = None, None
                 output.append(work)
             except Exception as error:
                 output.append(error)
@@ -785,7 +849,7 @@ class PipelineSession:
         progress: ProgressHook,
         cancellation: asyncio.Event,
         resume_gate: asyncio.Event,
-    ) -> bytes:
+    ) -> PageOutput:
         work = PageWork(
             source,
             config,

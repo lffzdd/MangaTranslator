@@ -333,6 +333,8 @@ class Storage:
             "SELECT original_path FROM pages WHERE project_id = ? UNION SELECT result_path FROM pages WHERE project_id = ?",
             (project_id, project_id),
         ) if row[0]]
+        for row in self._query("SELECT id FROM pages WHERE project_id = ?", (project_id,)):
+            paths.extend(self._region_paths(project_id, row["id"]))
         with self.transaction() as connection:
             cursor = connection.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             if not cursor.rowcount:
@@ -401,6 +403,8 @@ class Storage:
             "SELECT original_path FROM pages WHERE volume_id = ? UNION SELECT result_path FROM pages WHERE volume_id = ?",
             (volume_id, volume_id),
         ) if row[0]]
+        for row in self._query("SELECT id, project_id FROM pages WHERE volume_id = ?", (volume_id,)):
+            paths.extend(self._region_paths(row["project_id"], row["id"]))
         with self.transaction() as connection:
             cursor = connection.execute("DELETE FROM volumes WHERE id = ?", (volume_id,))
             if not cursor.rowcount:
@@ -576,6 +580,9 @@ class Storage:
     def patch_page(self, page_id: str, fields: dict[str, Any], result: bytes | None = None) -> dict[str, Any]:
         if result is not None:
             self.save_page_result(page_id, result)
+            # A result produced outside the engine does not match the saved
+            # regions, so editing it would silently bring back the old page.
+            self.clear_page_regions(page_id)
         allowed = {
             "pageIndex": "page_index", "globalOrder": "global_order", "name": "name",
             "sourcePath": "source_path", "status": "status", "progress": "progress", "error": "error",
@@ -642,13 +649,53 @@ class Storage:
         page = self.get_page(page_id)
         with self.transaction() as connection:
             connection.execute("DELETE FROM pages WHERE id=?", (page_id,))
-        for relative in (page["originalPath"], page["resultPath"]):
+        for relative in (page["originalPath"], page["resultPath"], *self._region_paths(page["projectId"], page_id)):
             if relative:
                 path = self.resolve_file(relative)
                 try:
                     path.unlink(missing_ok=True)
                 except OSError as error:
                     logging.getLogger(__name__).warning("Unable to delete page file %s: %s", path, error)
+
+    @staticmethod
+    def _region_paths(project_id: str, page_id: str) -> tuple[str, str]:
+        return f"projects/{project_id}/regions/{page_id}.json", f"projects/{project_id}/base/{page_id}.png"
+
+    def save_page_regions(self, page_id: str, document: dict[str, Any], base: bytes | None) -> None:
+        """Store a page's editable regions and inpainted canvas, replacing any earlier ones."""
+        page = self.get_page(page_id)
+        document_relative, base_relative = self._region_paths(page["projectId"], page_id)
+        if base is not None:
+            self._write_verified(base_relative, base)
+        else:
+            self.resolve_file(base_relative).unlink(missing_ok=True)
+        self.write_page_regions(page_id, document)
+
+    def write_page_regions(self, page_id: str, document: dict[str, Any]) -> None:
+        page = self.get_page(page_id)
+        document_relative, _ = self._region_paths(page["projectId"], page_id)
+        self._write_verified(document_relative, json.dumps(document, ensure_ascii=False).encode("utf-8"))
+
+    def read_page_regions(self, page_id: str) -> dict[str, Any]:
+        page = self.get_page(page_id)
+        path = self.resolve_file(self._region_paths(page["projectId"], page_id)[0])
+        if not path.is_file():
+            raise KeyError(f"{page_id}:regions")
+        return json.loads(path.read_text("utf-8"))
+
+    def read_page_base(self, page_id: str) -> bytes | None:
+        page = self.get_page(page_id)
+        path = self.resolve_file(self._region_paths(page["projectId"], page_id)[1])
+        return path.read_bytes() if path.is_file() else None
+
+    def read_page_base_exists(self, page_id: str) -> bool:
+        page = self.get_page(page_id)
+        return self.resolve_file(self._region_paths(page["projectId"], page_id)[1]).is_file()
+
+    def clear_page_regions(self, page_id: str) -> None:
+        page = self.get_page(page_id)
+        for relative in self._region_paths(page["projectId"], page_id):
+            self.resolve_file(relative).unlink(missing_ok=True)
 
     def read_page_file(self, page_id: str, variant: str) -> Path:
         page = self.get_page(page_id)

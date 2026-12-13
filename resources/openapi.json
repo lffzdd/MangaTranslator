@@ -134,6 +134,24 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "ImageSize": {
+        "properties": {
+          "height": {
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "ImageSize",
+        "type": "object"
+      },
       "JobPageResponse": {
         "properties": {
           "error": {
@@ -329,6 +347,90 @@
         "title": "MigrationCompletion",
         "type": "object"
       },
+      "PageRegionsResponse": {
+        "properties": {
+          "canvas": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Size of the image the regions are drawn on; null when the page has no text"
+          },
+          "editable": {
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "needsRender": {
+            "title": "Needsrender",
+            "type": "boolean"
+          },
+          "output": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ImageSize"
+              }
+            ],
+            "description": "Size of the result image; scale region coordinates by output/canvas"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/TextRegionResponse"
+            },
+            "title": "Regions",
+            "type": "array"
+          },
+          "renderedRevision": {
+            "title": "Renderedrevision",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "revision",
+          "renderedRevision",
+          "canvas",
+          "output",
+          "regions",
+          "editable",
+          "needsRender"
+        ],
+        "title": "PageRegionsResponse",
+        "type": "object"
+      },
+      "PageRenderResponse": {
+        "properties": {
+          "durationMs": {
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "page": {
+            "title": "Page",
+            "type": "object"
+          },
+          "regions": {
+            "$ref": "#/components/schemas/PageRegionsResponse"
+          }
+        },
+        "required": [
+          "page",
+          "regions",
+          "durationMs"
+        ],
+        "title": "PageRenderResponse",
+        "type": "object"
+      },
       "ProjectExportPayload": {
         "properties": {
           "format": {
@@ -463,6 +565,86 @@
         "title": "ProjectPayload",
         "type": "object"
       },
+      "RegionPatchPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "alignment": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "left",
+                  "center",
+                  "right"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alignment"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "h",
+                  "v",
+                  "hr",
+                  "vr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "fontSize": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": -1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "-1 lets the renderer pick the size",
+            "title": "Fontsize"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reject the edit unless the page regions are still at this revision",
+            "title": "Revision"
+          },
+          "translation": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translation"
+          }
+        },
+        "title": "RegionPatchPayload",
+        "type": "object"
+      },
       "RetryJobPayload": {
         "properties": {
           "credentialHandle": {
@@ -491,6 +673,107 @@
           "path"
         ],
         "title": "RevealFilePayload",
+        "type": "object"
+      },
+      "TextRegionResponse": {
+        "properties": {
+          "alignment": {
+            "title": "Alignment",
+            "type": "string"
+          },
+          "angle": {
+            "title": "Angle",
+            "type": "number"
+          },
+          "bbox": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Bbox",
+            "type": "array"
+          },
+          "bgColor": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Bgcolor",
+            "type": "array"
+          },
+          "direction": {
+            "title": "Direction",
+            "type": "string"
+          },
+          "edited": {
+            "title": "Edited",
+            "type": "boolean"
+          },
+          "fgColor": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Fgcolor",
+            "type": "array"
+          },
+          "fontSize": {
+            "title": "Fontsize",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "items": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "machineTranslation": {
+            "title": "Machinetranslation",
+            "type": "string"
+          },
+          "sourceLang": {
+            "title": "Sourcelang",
+            "type": "string"
+          },
+          "sourceText": {
+            "title": "Sourcetext",
+            "type": "string"
+          },
+          "targetLang": {
+            "title": "Targetlang",
+            "type": "string"
+          },
+          "translation": {
+            "title": "Translation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lines",
+          "bbox",
+          "sourceText",
+          "translation",
+          "machineTranslation",
+          "edited",
+          "fontSize",
+          "direction",
+          "alignment",
+          "angle",
+          "fgColor",
+          "bgColor",
+          "sourceLang",
+          "targetLang"
+        ],
+        "title": "TextRegionResponse",
         "type": "object"
       },
       "ValidationError": {
@@ -1472,6 +1755,147 @@
           }
         },
         "summary": "Update Page"
+      }
+    },
+    "/v1/pages/{page_id}/regions": {
+      "get": {
+        "operationId": "get_page_regions_v1_pages__page_id__regions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "title": "Page Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRegionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Page Regions"
+      }
+    },
+    "/v1/pages/{page_id}/regions/{region_id}": {
+      "patch": {
+        "operationId": "patch_page_region_v1_pages__page_id__regions__region_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "title": "Page Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "region_id",
+            "required": true,
+            "schema": {
+              "title": "Region Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/RegionPatchPayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRegionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Page Region"
+      }
+    },
+    "/v1/pages/{page_id}/render": {
+      "post": {
+        "operationId": "render_page_v1_pages__page_id__render_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "title": "Page Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRenderResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Render Page"
       }
     },
     "/v1/pages/{page_id}/thumbnail/{variant}": {
