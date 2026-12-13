@@ -157,7 +157,9 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   useEffect(() => {
     const sameProject = shownProjectRef.current === project.id;
     shownProjectRef.current = project.id;
-    setFilter((current) => (requestedFilter && current === requestedFilter.filter ? current : "all"));
+    // Keep 待处理's filter only for the switch it caused (its nonce is the click time).
+    const justRequested = requestedFilter && Date.now() - requestedFilter.nonce < 5000;
+    setFilter((current) => (justRequested && current === requestedFilter.filter ? current : "all"));
     setSelectedIds(new Set());
     lastSelectedRef.current = null;
     setErrorDetailsOpen(false);
@@ -377,6 +379,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const bookTotal = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? files.length : v.pageCount), 0);
   const bookDone = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? counts.done : v.finishedCount), 0);
   const isRunningHere = jobActive && runningVolumeId === activeVolumeId;
+  const selectedDone = files.reduce((n, file, i) => n + (selectedIds.has(file.id) && kinds[i] === "done" ? 1 : 0), 0);
   // What the engine is doing right now, so a run never looks like it is just waiting.
   const live = useMemo(() => (isRunningHere ? livePages(files, fileStatuses) : []), [isRunningHere, files, fileStatuses]);
   const liveStages = useMemo(() => stageCounts(live), [live]);
@@ -874,7 +877,12 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
               <div className="flex-1" />
               {selectedIds.size > 0 ? (
                 <div className="flex items-center gap-2 text-sm">
-                  <span className="font-bold">已选 {selectedIds.size} 页</span>
+                  <span className="font-bold">
+                    已选 {selectedIds.size} 页
+                    {selectedDone > 0 && selectedDone < selectedIds.size && (
+                      <span className="font-normal text-ink2"> · 其中 {selectedDone} 页已完成</span>
+                    )}
+                  </span>
                   <Button
                     size="sm"
                     onClick={() => {
@@ -882,9 +890,16 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                       clearSelection();
                     }}
                     disabled={jobActive || !canStartTranslation}
-                    title={startBlockedReason ?? undefined}
+                    title={
+                      startBlockedReason ??
+                      (selectedDone === 0
+                        ? "翻译选中的页"
+                        : selectedDone === selectedIds.size
+                        ? "重新翻译选中的页，现在的译文和改动会被替换"
+                        : `翻译选中的页；已完成的 ${selectedDone} 页会重新翻译，现在的译文和改动会被替换`)
+                    }
                   >
-                    重翻
+                    {selectedDone === 0 ? "翻译" : selectedDone === selectedIds.size ? "重翻" : "翻译与重翻"}
                   </Button>
                   <Button
                     size="sm"
