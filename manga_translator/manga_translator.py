@@ -818,7 +818,7 @@ class MangaTranslator:
             if ctx.text_regions:
                 if config.render.alignment != Alignment.auto:
                     for region in ctx.text_regions:
-                        region.alignment = config.render.alignment.value
+                        region._alignment = config.render.alignment.value
                 if config.render.direction != Direction.auto:
                     for region in ctx.text_regions:
                         region._direction = config.render.direction.value
