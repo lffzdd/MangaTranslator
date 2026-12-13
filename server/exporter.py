@@ -21,24 +21,33 @@ def export_project_archive(
 ) -> tuple[Path, int, int]:
     """Export translated manga pages directly to a CBZ, ZIP, or EPUB file on disk.
 
+    ``finished_only`` packs the finished pages. ``all`` packs every page in
+    order: its translation when there is one, otherwise the original image as
+    a placeholder, so the book keeps its page count.
+
     Returns: (output_path, page_count, file_size_bytes)
     """
     project = storage.get_project(project_id)
     all_pages = storage.list_pages(project_id, volume_id)
 
-    # Filter pages that have a valid rendered translation on disk
-    exportable_pages: list[dict[str, Any]] = []
-    for page in all_pages:
-        result_path = page.get("resultPath")
-        if not result_path:
-            continue
+    def usable(relative: str | None) -> Path | None:
+        if not relative:
+            return None
         try:
-            full_path = storage.resolve_file(result_path)
-            if full_path.is_file() and full_path.stat().st_size > 0:
-                if scope == "all" or page.get("status") == "finished":
-                    exportable_pages.append(page)
+            full_path = storage.resolve_file(relative)
         except Exception:
-            continue
+            return None
+        return full_path if full_path.is_file() and full_path.stat().st_size > 0 else None
+
+    exportable_pages: list[Path] = []
+    for page in all_pages:
+        result = usable(page.get("resultPath"))
+        if page.get("status") == "finished" and result is not None:
+            exportable_pages.append(result)
+        elif scope == "all":
+            fallback = result or usable(page.get("originalPath"))
+            if fallback is not None:
+                exportable_pages.append(fallback)
 
     if not exportable_pages:
         raise ValueError(f"项目「{project.get('title', project_id)}」暂无可导出的已完成翻译页面")
@@ -72,12 +81,10 @@ def export_project_archive(
         if fmt in ("cbz", "zip"):
             # Comic book archives (CBZ) use standard zip with uncompressed images for instant page-flipping
             with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
-                for index, page in enumerate(exportable_pages, 1):
-                    img_path = storage.resolve_file(page["resultPath"])
-                    arcname = f"images/{index:04d}.png"
-                    zf.write(img_path, arcname=arcname)
+                for index, img_path in enumerate(exportable_pages, 1):
+                    zf.write(img_path, arcname=f"images/{index:04d}{_suffix(img_path)}")
         elif fmt == "epub":
-            _build_epub(tmp_path, title, exportable_pages, storage)
+            _build_epub(tmp_path, title, exportable_pages)
         os.replace(tmp_path, out_path)
     except BaseException:
         try:
@@ -90,9 +97,17 @@ def export_project_archive(
     return out_path, len(exportable_pages), file_size
 
 
-def _build_epub(
-    out_path: Path, title: str, pages: list[dict[str, Any]], storage: Storage
-) -> None:
+_MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def _suffix(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".jpeg":
+        return ".jpg"
+    return suffix if suffix in _MEDIA_TYPES else ".png"
+
+
+def _build_epub(out_path: Path, title: str, pages: list[Path]) -> None:
     """Build a valid EPUB 3 fixed-layout picture book archive."""
     escaped_title = html.escape(title)
     book_uuid = f"urn:uuid:{uuid.uuid4()}"
@@ -121,10 +136,10 @@ def _build_epub(
         spine_items = []
         nav_items = []
 
-        for index, page in enumerate(pages, 1):
+        for index, img_path in enumerate(pages, 1):
             name = f"{index:04d}"
-            img_path = storage.resolve_file(page["resultPath"])
-            zf.write(img_path, arcname=f"OEBPS/images/{name}.png", compress_type=zipfile.ZIP_DEFLATED)
+            suffix = _suffix(img_path)
+            zf.write(img_path, arcname=f"OEBPS/images/{name}{suffix}", compress_type=zipfile.ZIP_DEFLATED)
 
             # XHTML Page
             page_xhtml = (
@@ -135,14 +150,14 @@ def _build_epub(
                 f"  <title>第 {index} 页</title>\n"
                 "</head>\n"
                 '<body style="margin:0;padding:0;background-color:#000;">\n'
-                f'  <img src="../images/{name}.png" style="width:100%;height:100%;object-fit:contain;display:block;" alt="第 {index} 页"/>\n'
+                f'  <img src="../images/{name}{suffix}" style="width:100%;height:100%;object-fit:contain;display:block;" alt="第 {index} 页"/>\n'
                 "</body>\n"
                 "</html>\n"
             )
             zf.writestr(f"OEBPS/pages/{name}.xhtml", page_xhtml, compress_type=zipfile.ZIP_DEFLATED)
 
             manifest_items.append(
-                f'    <item id="img{index}" href="images/{name}.png" media-type="image/png"/>\n'
+                f'    <item id="img{index}" href="images/{name}{suffix}" media-type="{_MEDIA_TYPES[suffix]}"/>\n'
                 f'    <item id="page{index}" href="pages/{name}.xhtml" media-type="application/xhtml+xml"/>'
             )
             spine_items.append(f'    <itemref idref="page{index}"/>')

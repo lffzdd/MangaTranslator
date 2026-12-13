@@ -102,6 +102,27 @@ class JobRequest(BaseModel):
     credentialHandle: str | None = None
 
 
+class TranslatorCheckPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict[str, Any]
+    credentialHandle: str | None = None
+    text: str | None = Field(default=None, max_length=200)
+
+
+class TranslatorCheckSample(BaseModel):
+    source: str
+    translation: str
+
+
+class TranslatorCheckResponse(BaseModel):
+    ok: bool
+    translator: str
+    error: str | None
+    latencyMs: int | None
+    sample: TranslatorCheckSample | None
+
+
 class RetryJobPayload(BaseModel):
     credentialHandle: str | None = None
 
@@ -296,6 +317,14 @@ def create_app(
             return {"status": "ok"}
         except Exception as error:
             raise HTTPException(500, detail=f"无法打开系统文件管理器: {error}") from error
+
+    @app.post("/v1/translators/check", response_model=TranslatorCheckResponse)
+    async def check_translator_connection(payload: TranslatorCheckPayload):
+        from server.translator_check import TranslatorCheckError, check_translator, SAMPLE_TEXT
+        try:
+            return await check_translator(payload.config, payload.credentialHandle, vault, payload.text or SAMPLE_TEXT)
+        except TranslatorCheckError as error:
+            raise HTTPException(422, detail=str(error)) from error
 
     @app.post("/v1/benchmark/diagnose")
     async def benchmark_diagnose(payload: dict[str, Any]):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 from io import BytesIO
 from pathlib import Path
 
@@ -95,6 +96,45 @@ class ExporterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("OEBPS/images/0001.png", namelist)
             self.assertIn("OEBPS/pages/0001.xhtml", namelist)
 
+    def _add_untranslated_jpeg_page(self) -> None:
+        buf = BytesIO()
+        Image.new("RGB", (200, 300), color="red").save(buf, format="JPEG")
+        self.app.state.storage.save_page(
+            {"id": "p3", "projectId": "proj-1", "volumeId": "vol-1", "pageIndex": 2, "name": "03.jpg"},
+            buf.getvalue(),
+        )
+
+    def test_finished_only_skips_untranslated_pages(self) -> None:
+        self._add_untranslated_jpeg_page()
+        _, count, _ = export_project_archive(
+            storage=self.app.state.storage, project_id="proj-1", target_path=str(self.data_dir / "o" / "a.cbz")
+        )
+        self.assertEqual(count, 2)
+
+    def test_all_uses_the_original_as_placeholder_with_its_own_type(self) -> None:
+        self._add_untranslated_jpeg_page()
+        out_path, count, _ = export_project_archive(
+            storage=self.app.state.storage,
+            project_id="proj-1",
+            target_path=str(self.data_dir / "o" / "all.cbz"),
+            scope="all",
+        )
+        self.assertEqual(count, 3)
+        with zipfile.ZipFile(out_path) as zf:
+            self.assertEqual(zf.namelist(), ["images/0001.png", "images/0002.png", "images/0003.jpg"])
+
+        epub, _, _ = export_project_archive(
+            storage=self.app.state.storage,
+            project_id="proj-1",
+            format="epub",
+            target_path=str(self.data_dir / "o" / "all.epub"),
+            scope="all",
+        )
+        with zipfile.ZipFile(epub) as zf:
+            opf = zf.read("OEBPS/content.opf").decode()
+            self.assertIn('href="images/0003.jpg" media-type="image/jpeg"', opf)
+            self.assertIn('src="../images/0003.jpg"', zf.read("OEBPS/pages/0003.xhtml").decode())
+
     async def test_export_api_with_target_path(self) -> None:
         target = self.data_dir / "export_api.cbz"
         response = await self.client.post(
@@ -145,20 +185,18 @@ class ExporterTests(unittest.IsolatedAsyncioTestCase):
         # Atomic replacement: if writing fails mid-archive, pre-existing target file stays intact.
         sentinel = b"existing-valid-archive"
         target.write_bytes(sentinel)
-        # Corrupt the second page's path so packaging fails mid-write.
-        self.app.state.storage.resolve_file(self.app.state.storage.get_page("p1")["resultPath"]).unlink()
-        original_resolve = self.app.state.storage.resolve_file
+        # Fail on the second image so packaging stops mid-write.
+        original_write = zipfile.ZipFile.write
         call_count = 0
 
-        def fail_on_write(rel: str) -> Path:
+        def fail_on_write(self_zip, *args, **kwargs):
             nonlocal call_count
             call_count += 1
-            if call_count > 3:
+            if call_count > 1:
                 raise OSError("simulated disk full")
-            return original_resolve(rel)
+            return original_write(self_zip, *args, **kwargs)
 
-        self.app.state.storage.resolve_file = fail_on_write
-        try:
+        with mock.patch.object(zipfile.ZipFile, "write", fail_on_write):
             with self.assertRaises(OSError):
                 export_project_archive(
                     storage=self.app.state.storage,
@@ -166,7 +204,5 @@ class ExporterTests(unittest.IsolatedAsyncioTestCase):
                     format="cbz",
                     target_path=str(target),
                 )
-        finally:
-            self.app.state.storage.resolve_file = original_resolve
         self.assertEqual(target.read_bytes(), sentinel)
         self.assertEqual(list(self.data_dir.glob("*.part")), [])
