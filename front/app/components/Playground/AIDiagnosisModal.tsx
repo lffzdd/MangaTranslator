@@ -125,7 +125,7 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-3 border-t border-line/80 bg-sunk flex items-center justify-between shrink-0">
           <span className="text-xs text-ink font-mono">
-            提示：并发与显存模式是本机全局设置，应用后对所有项目生效
+            提示：并发与显存模式是本机全局设置，应用后对所有作品生效
           </span>
           <button
             type="button"

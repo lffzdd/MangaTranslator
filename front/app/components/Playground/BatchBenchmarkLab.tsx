@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
+import { Select } from "@/ui/Select";
 import { Icon } from "@iconify/react";
 import { PhaseTimingBar } from "./PhaseTimingBar";
 import { AIDiagnosisModal, type AIDiagnosisResult } from "./AIDiagnosisModal";
@@ -451,48 +452,44 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
         className="relative border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden"
       >
         <ResizeEdge {...column.edgeProps} inside label="调整左栏宽度" />
-        <div className="p-4 border-b border-line/80 bg-sunk/60 shrink-0">
-          <h2 className="text-sm font-bold text-ink flex items-center gap-1.5">
-            <Icon icon="carbon:meter-alt" className="w-4 h-4 text-main" />
-            批量并发与吞吐基准跑分
-          </h2>
-          <p className="text-[13px] text-ink mt-0.5">测试多页（10~100+页）压力吞吐，摸清硬件极限</p>
+        <div className="shrink-0 border-b border-line px-4 py-3.5">
+          <h2 className="m-0 text-[15px] font-bold text-ink">多页跑分</h2>
+          <p className="mt-0.5 text-[13px] text-ink2">连续跑一批页，看这台电脑每页要多久、哪一步最慢。</p>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto">
         {/* 1. Project & Scale Preset */}
         <div className="p-4 border-b border-line/80 space-y-3">
-          <div className="text-[13px] font-semibold text-ink">1. 评测样本集规模</div>
+          <div className="text-[13px] font-bold text-ink">1　跑哪些页</div>
 
           <div>
-            <label className="text-xs text-ink font-medium block mb-1">测试目标项目：</label>
-            <select
+            <span className="mb-1 block text-xs font-medium text-ink2">作品</span>
+            <Select
+              size="sm"
+              aria-label="作品"
               value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(e.target.value)}
+              onChange={setSelectedProjectId}
               disabled={isRunning}
-              className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden"
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title} ({p.pageCount || 0} 页)
-                </option>
-              ))}
-            </select>
+              options={projects.map((p) => ({ value: p.id, label: `${p.title}（${p.pageCount || 0} 页）` }))}
+            />
             {projectVolumes.length > 1 && (
-              <select
-                value={selectedVolumeId}
-                onChange={(e) => setSelectedVolumeId(e.target.value)}
-                disabled={isRunning}
-                aria-label="限定分卷样本"
-                className="w-full mt-1.5 text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden"
-              >
-                <option value="">全书合并 ({projects.find((p) => p.id === selectedProjectId)?.pageCount || 0} 页)</option>
-                {projectVolumes.map((vol, idx) => (
-                  <option key={vol.id} value={vol.id}>
-                    {volumeLabel(vol.name, idx)}: {vol.name} ({vol.pageCount} 页)
-                  </option>
-                ))}
-              </select>
+              <div className="mt-1.5">
+                <Select
+                  size="sm"
+                  aria-label="卷"
+                  value={selectedVolumeId}
+                  onChange={setSelectedVolumeId}
+                  disabled={isRunning}
+                  options={[
+                    { value: "", label: `全部卷（${projects.find((p) => p.id === selectedProjectId)?.pageCount || 0} 页）` },
+                    ...projectVolumes.map((vol, idx) => ({
+                      value: vol.id,
+                      label: `${volumeLabel(vol.name, idx)}（${vol.pageCount} 页）`,
+                      hint: volumeLabel(vol.name, idx) !== vol.name ? vol.name : undefined,
+                    })),
+                  ]}
+                />
+              </div>
             )}
           </div>
 
@@ -547,7 +544,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
 
         {/* 2. Hardware & Concurrency Settings */}
         <div className="p-4 space-y-4">
-          <div className="text-[13px] font-semibold text-ink">2. 并发与显存配置</div>
+          <div className="text-[13px] font-bold text-ink">2　并发与显存</div>
 
           {/* Concurrency Selector */}
           <div>
@@ -592,46 +589,48 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
           {/* VRAM Profile */}
           <div>
             <label className="text-xs text-ink font-medium block mb-1">显存模式</label>
-            <select
+            <Select
+              size="sm"
+              aria-label="显存策略"
               value={vramProfile}
-              onChange={(e) => setVramProfile(e.target.value as typeof vramProfile)}
+              onChange={(next) => setVramProfile(next as typeof vramProfile)}
               disabled={isRunning}
-              className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink"
-            >
-              <option value="auto">Auto (正常模式 / 充分利用缓存)</option>
-              <option value="high">High (极速并发 / 不限制 GPU 批处理)</option>
-              <option value="low">Low (低显存模式 / 每页主动清空显存)</option>
-            </select>
+              options={[
+                { value: "auto", label: "自动", hint: "正常使用缓存" },
+                { value: "high", label: "高", hint: "尽量并行，显存占用大" },
+                { value: "low", label: "低", hint: "每页后清空显存，慢但稳" },
+              ]}
+            />
           </div>
 
           {/* Trial-scoped engine, model and credential */}
           <div className="space-y-3 pt-1 border-t border-line/80">
-            <div className="text-[13px] font-semibold text-ink pt-2">3. 跑分所用翻译引擎</div>
+            <div className="pt-2 text-[13px] font-bold text-ink">3　翻译服务<span className="ml-1.5 text-xs font-normal text-ink2">只影响跑分，不改作品的设置</span></div>
 
             <div>
-              <label className="text-xs text-ink font-medium block mb-1">翻译引擎（仅本次跑分）：</label>
-              <select
+              <span className="mb-1 block text-xs font-medium text-ink2">翻译服务</span>
+              <Select
+                size="sm"
+                aria-label="翻译服务"
                 value={trialTranslator}
                 disabled={isRunning || pipelineMode !== "translate"}
-                onChange={(e) => {
-                  const next = e.target.value as TranslatorKey;
+                onChange={(nextValue) => {
+                  const next = nextValue as TranslatorKey;
                   setTrialTranslator(next);
                   setTrialCredential(null);
-                  setTrialModel((current) =>
-                    getAvailableModels(next).models.includes(current) ? current : ""
-                  );
+                  setTrialModel((current) => (getAvailableModels(next).models.includes(current) ? current : ""));
                 }}
-                className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink disabled:opacity-60"
-              >
-                {cloudTranslators.map((key) => (
-                  <option key={key} value={key} disabled={unsupportedCredentialTranslators.includes(key)}>
-                    {getTranslatorLabel(key)}
-                    {unsupportedCredentialTranslators.includes(key) ? "（桌面版无凭据托管）" : ""}
-                  </option>
-                ))}
-                <option value="offline">{getTranslatorLabel("offline")}</option>
-                <option value="none">{getTranslatorLabel("none")}</option>
-              </select>
+                options={[
+                  ...cloudTranslators.map((key) => ({
+                    value: key,
+                    label: getTranslatorLabel(key),
+                    hint: unsupportedCredentialTranslators.includes(key) ? "桌面版暂不能保存它的 Key" : undefined,
+                    disabled: unsupportedCredentialTranslators.includes(key),
+                  })),
+                  { value: "offline", label: getTranslatorLabel("offline") },
+                  { value: "none", label: getTranslatorLabel("none") },
+                ]}
+              />
               {pipelineMode !== "translate" ? (
                 <p className="text-[11px] text-warn mt-1">
                   当前全局流水线模式为 {pipelineMode}，跑分不会调用翻译引擎，引擎与 Key 选择仅在 translate 模式下生效。
@@ -651,20 +650,15 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
 
             {pipelineMode === "translate" && trialModels.length > 0 ? (
               <div>
-                <label className="text-xs text-ink font-medium block mb-1">模型（仅本次跑分）：</label>
-                <select
+                <span className="mb-1 block text-xs font-medium text-ink2">模型</span>
+                <Select
+                  size="sm"
+                  aria-label="模型"
                   value={trialModel}
                   disabled={isRunning}
-                  onChange={(e) => setTrialModel(e.target.value)}
-                  className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink"
-                >
-                  <option value="">使用引擎默认模型</option>
-                  {trialModels.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setTrialModel}
+                  options={[{ value: "", label: "用引擎默认的模型" }, ...trialModels.map((model) => ({ value: model, label: model }))]}
+                />
               </div>
             ) : null}
           </div>
@@ -901,7 +895,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
               当前并发 ({pipelineLimits.concurrency}) 与显存模式 ({vramProfile}) 已验证完毕
             </div>
             <div className="text-[13px] text-main mt-0.5">
-              这两项是本机的全局硬件设置，已对所有项目生效，无需再同步。
+              这两项是本机的全局硬件设置，已对所有作品生效，无需再同步。
             </div>
           </div>
         )}

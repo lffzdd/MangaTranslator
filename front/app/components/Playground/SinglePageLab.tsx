@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
+import { Select } from "@/ui/Select";
 import { Icon } from "@iconify/react";
 import { PhaseTimingBar } from "./PhaseTimingBar";
 import { LabCredentialPicker } from "./LabCredentialPicker";
@@ -207,7 +208,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   };
 
   // Handle local file drop
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
     if (files.length > 0) {
@@ -327,7 +328,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       const newSnapshot: Snapshot = {
         id: `snap-${Date.now()}`,
         createdAt: Date.now(),
-        label: `快照 #${snapshotNumber} (${trialTranslator})`,
+        label: `第 ${snapshotNumber} 次 · ${getTranslatorLabel(trialTranslator)}`,
         configSummary: `${trialTranslator}${trialModel ? ` · ${trialModel}` : ""} | ${inpainter} | 掩码: ${maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset}`,
         totalDurationMs: durationMs,
         phaseBreakdown: phaseBreakdown,
@@ -367,135 +368,107 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         className="relative border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden"
       >
         <ResizeEdge {...column.edgeProps} inside label="调整左栏宽度" />
-        <div className="p-4 border-b border-line/80 bg-sunk/60 shrink-0">
-          <h2 className="text-sm font-bold text-ink flex items-center gap-1.5">
-            <Icon icon="carbon:color-palette" className="w-4 h-4 text-main" />
-            单页质感精调试验
-          </h2>
-          <p className="text-[13px] text-ink mt-0.5">微调参数并试跑，即时比对前后画面与耗时</p>
+        <div className="shrink-0 border-b border-line px-4 py-3.5">
+          <h2 className="m-0 text-[15px] font-bold text-ink">单页试跑</h2>
+          <p className="mt-0.5 text-[13px] text-ink2">换一组参数跑一页，和原图或上一次结果对比画面与耗时。</p>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* Source Image Selector */}
-        <div className="p-3.5 border-b border-line/80 space-y-2.5">
-          <div className="text-[13px] font-semibold text-ink">1. 测试图片源</div>
+        {/* Source page */}
+        <div className="space-y-2.5 border-b border-line px-4 py-3.5">
+          <div className="text-[13px] font-bold text-ink">1　选一页</div>
 
           {projects.length > 0 && (
             <div className="space-y-1.5">
-              <label className="text-xs text-ink font-medium">从已有项目中选取：</label>
-              <select
+              <Select
+                size="sm"
+                aria-label="作品"
                 value={selectedProjectId}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
-                aria-label="选择项目"
-                className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} ({p.pageCount || 0} 页)
-                  </option>
-                ))}
-              </select>
-
+                onChange={setSelectedProjectId}
+                options={projects.map((p) => ({ value: p.id, label: `${p.title}（${p.pageCount || 0} 页）` }))}
+              />
               {projectVolumes.length > 1 && (
-                <select
+                <Select
+                  size="sm"
+                  aria-label="卷"
                   value={selectedVolumeId}
-                  onChange={(e) => setSelectedVolumeId(e.target.value)}
-                  aria-label="选择分卷"
-                  className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
-                >
-                  {projectVolumes.map((vol, idx) => (
-                    <option key={vol.id} value={vol.id}>
-                      {volumeLabel(vol.name, idx)}: {vol.name} ({vol.pageCount} 页)
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedVolumeId}
+                  options={projectVolumes.map((vol, idx) => ({
+                    value: vol.id,
+                    label: `${volumeLabel(vol.name, idx)}（${vol.pageCount} 页）`,
+                    hint: volumeLabel(vol.name, idx) !== vol.name ? vol.name : undefined,
+                  }))}
+                />
               )}
-
               {isLoadingPages ? (
-                <div className="text-xs text-ink2 px-1 py-1">正在加载页面列表…</div>
+                <div className="px-1 py-1 text-xs text-ink2">正在读取页面…</div>
               ) : projectPages.length > 0 ? (
-                <select
+                <Select
+                  size="sm"
+                  aria-label="页"
                   value={selectedPageId}
-                  onChange={(e) => handlePickProjectPage(e.target.value)}
-                  aria-label="选择测试画页"
-                  className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
-                >
-                  {projectPages.map((p, idx) => (
-                    <option key={p.id} value={p.id}>
-                      第 {idx + 1} 页: {p.file.name}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="选一页"
+                  onChange={handlePickProjectPage}
+                  options={projectPages.map((p, idx) => ({ value: p.id, label: `第 ${idx + 1} 页`, hint: p.file.name }))}
+                />
               ) : (
-                <div className="text-xs text-ink2 px-1 py-0.5">当前项目/分卷暂无图片页</div>
+                <div className="px-1 py-0.5 text-xs text-ink2">这一卷还没有页面</div>
               )}
             </div>
           )}
 
-          {/* Drag and Drop Zone */}
-          <div
+          {/* Or a picture from disk */}
+          <label
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDrop}
-            className="border-2 border-dashed border-line hover:border-main rounded-xl p-3 text-center transition cursor-pointer bg-sunk/50 hover:bg-main-soft/20 relative"
+            className="flex cursor-pointer items-center gap-2.5 rounded-[10px] border border-dashed border-line px-3 py-2.5 text-[13px] text-ink2 transition hover:border-main hover:text-ink"
           >
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleFileInput}
-              className="absolute inset-0 opacity-0 cursor-pointer"
-            />
-            <Icon icon="carbon:cloud-upload" className="w-5 h-5 mx-auto text-ink2 mb-1" />
-            <div className="text-[13px] text-ink">
-              {sourceFile ? (
-                <span className="font-semibold text-main truncate block">{sourceFileName}</span>
-              ) : (
-                <span>拖拽或点击上传本地单张测试图</span>
-              )}
-            </div>
-          </div>
+            <input type="file" accept="image/*" onChange={handleFileInput} className="sr-only" />
+            <Icon icon="carbon:cloud-upload" className="h-4 w-4 flex-none" />
+            {sourceFile && !selectedPageId ? (
+              <span className="min-w-0 truncate">
+                正在用：<span className="font-bold text-ink">{sourceFileName}</span>
+              </span>
+            ) : (
+              <span>{projects.length > 0 ? "或者从电脑选一张图（也可以拖进来）" : "从电脑选一张图，或拖进来"}</span>
+            )}
+          </label>
         </div>
 
-        {/* Rapid Tuning Knobs */}
-        <div className="p-3.5 space-y-2.5">
-          <div className="text-[13px] font-semibold text-ink flex items-center justify-between">
-            <span>2. 本次试跑参数微调</span>
-            <span className="text-xs text-ink font-normal">即时生效</span>
+        {/* Trial settings */}
+        <div className="space-y-3 px-4 py-3.5">
+          <div>
+            <div className="text-[13px] font-bold text-ink">2　这次用的参数</div>
+            <div className="mt-0.5 text-xs text-ink2">只影响试跑，不改作品的设置。</div>
           </div>
 
-          {/* Translator Selector (trial-scoped) */}
-          <div>
-            <label className="text-xs text-ink font-medium block mb-1">翻译引擎（仅本次试跑）：</label>
-            <select
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-ink2">翻译服务</span>
+            <Select
+              size="sm"
+              aria-label="翻译服务"
               value={trialTranslator}
               disabled={pipelineMode !== "translate"}
-              onChange={(e) => {
-                const next = e.target.value as TranslatorKey;
+              onChange={(nextValue) => {
+                const next = nextValue as TranslatorKey;
                 setTrialTranslator(next);
                 // A key and a model name both belong to one provider.
                 setTrialCredential(null);
-                setTrialModel((current) =>
-                  getAvailableModels(next).models.includes(current) ? current : ""
-                );
+                setTrialModel((current) => (getAvailableModels(next).models.includes(current) ? current : ""));
               }}
-              className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink disabled:opacity-60"
-            >
-              {cloudTranslators.map((key) => (
-                <option
-                  key={key}
-                  value={key}
-                  disabled={unsupportedCredentialTranslators.includes(key)}
-                >
-                  {getTranslatorLabel(key)}
-                  {unsupportedCredentialTranslators.includes(key) ? "（桌面版无凭据托管）" : ""}
-                </option>
-              ))}
-              <option value="offline">{getTranslatorLabel("offline")}</option>
-              <option value="none">{getTranslatorLabel("none")}</option>
-            </select>
+              options={[
+                ...cloudTranslators.map((key) => ({
+                  value: key,
+                  label: getTranslatorLabel(key),
+                  hint: unsupportedCredentialTranslators.includes(key) ? "桌面版暂不能保存它的 Key" : undefined,
+                  disabled: unsupportedCredentialTranslators.includes(key),
+                })),
+                { value: "offline", label: getTranslatorLabel("offline") },
+                { value: "none", label: getTranslatorLabel("none") },
+              ]}
+            />
             {pipelineMode !== "translate" ? (
-              <p className="text-[11px] text-warn mt-1">
-                当前全局流水线模式为 {pipelineMode}，试跑不会调用翻译引擎，引擎与 Key 选择仅在 translate 模式下生效。
-              </p>
+              <p className="text-xs text-warn">当前设置只去字、不翻译，试跑不会用到翻译服务。</p>
             ) : null}
           </div>
 
@@ -510,42 +483,37 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           ) : null}
 
           {pipelineMode === "translate" && trialModels.length > 0 ? (
-            <div>
-              <label className="text-xs text-ink font-medium block mb-1">模型（仅本次试跑）：</label>
-              <select
+            <div className="space-y-1.5">
+              <span className="text-xs font-medium text-ink2">模型</span>
+              <Select
+                size="sm"
+                aria-label="模型"
                 value={trialModel}
-                onChange={(e) => setTrialModel(e.target.value)}
-                className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink"
-              >
-                <option value="">使用引擎默认模型</option>
-                {trialModels.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
+                onChange={setTrialModel}
+                options={[{ value: "", label: "用引擎默认的模型" }, ...trialModels.map((model) => ({ value: model, label: model }))]}
+              />
             </div>
           ) : null}
 
-          {/* Inpainter & Mask */}
-          <div>
-            <label className="text-xs text-ink font-medium block mb-1">修图模型</label>
-            <select
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-ink2">去字模型</span>
+            <Select
+              size="sm"
+              aria-label="去字模型"
               value={inpainter}
-              onChange={(e) => setInpainter(e.target.value)}
-              className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink"
-            >
-              <option value="lama_mpe">LaMa MPE (推荐二次元)</option>
-              <option value="lama_large">LaMa Large (高精细)</option>
-              <option value="none">不消除 (保留原字)</option>
-            </select>
+              onChange={setInpainter}
+              options={[
+                { value: "lama_mpe", label: "LaMa MPE", hint: "适合大多数日漫，速度快" },
+                { value: "lama_large", label: "LaMa Large", hint: "细节更好，慢一些" },
+                { value: "none", label: "不去字", hint: "保留原文字，只看识别和排版" },
+              ]}
+            />
           </div>
 
-          {/* Mask Dilation Slider */}
-          <div>
-            <div className="flex justify-between text-xs text-ink font-medium mb-1">
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-xs font-medium text-ink2">
               <span>遮罩外扩</span>
-              <span className="font-mono text-main">{maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset} px</span>
+              <span className="tabular-nums text-ink">{maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset} px</span>
             </div>
             <input
               type="range"
@@ -553,27 +521,29 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               max="60"
               step="1"
               value={maskDilationOffset}
+              aria-label="遮罩外扩"
               onChange={(e) => setMaskDilationOffset(parseInt(e.target.value, 10))}
-              className="w-full accent-main h-1.5 bg-line rounded-lg cursor-pointer"
+              className="h-1.5 w-full cursor-pointer accent-main"
             />
-            <div className="flex justify-between text-[11px] text-ink mt-0.5">
-              <span>收缩 (保留线稿)</span>
-              <span>扩张 (防黑边残留)</span>
+            <div className="flex justify-between text-xs text-ink2">
+              <span>小：保留线稿</span>
+              <span>大：不留文字残边</span>
             </div>
           </div>
 
-          {/* Direction */}
-          <div>
-            <label className="text-xs text-ink font-medium block mb-1">排版方向：</label>
-            <select
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-ink2">排版方向</span>
+            <Select
+              size="sm"
+              aria-label="排版方向"
               value={renderTextDirection}
-              onChange={(e) => setRenderTextDirection(e.target.value)}
-              className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink"
-            >
-              <option value="auto">自动判定 (跟随气泡形态)</option>
-              <option value="horizontal">强制横排 (现代漫画习惯)</option>
-              <option value="vertical">强制竖排 (日漫复古传统)</option>
-            </select>
+              onChange={setRenderTextDirection}
+              options={[
+                { value: "auto", label: "自动", hint: "跟随气泡形状" },
+                { value: "horizontal", label: "横排" },
+                { value: "vertical", label: "竖排" },
+              ]}
+            />
           </div>
         </div>
         </div>
@@ -618,7 +588,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         {/* Top Control Bar for Comparison */}
         <div className="min-h-12 border-b border-line bg-panel px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
           <div className="flex items-center gap-2 text-[13px] shrink-0 whitespace-nowrap">
-            <span className="font-semibold text-ink whitespace-nowrap">比对模式：</span>
+            <span className="text-ink2 whitespace-nowrap">对比方式</span>
             <div className="flex bg-sunk p-0.5 rounded-lg border border-line/80 shrink-0">
               <button
                 type="button"
@@ -647,36 +617,34 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           {snapshots.length > 0 && (
             <div className="flex items-center gap-2 text-[13px] min-w-0 flex-wrap">
               <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-ink">视图：</span>
-                <select
-                  value={activeSnapshotId || ""}
-                  onChange={(e) => setActiveSnapshotId(e.target.value)}
-                  className="max-w-[155px] truncate text-[13px] px-2 py-1 rounded-lg border border-line bg-panel text-ink font-medium"
-                >
-                  {snapshots.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label} ({s.totalDurationMs}ms)
-                    </option>
-                  ))}
-                </select>
+                <span className="text-ink2">显示</span>
+                <div className="w-[190px]">
+                  <Select
+                    size="sm"
+                    aria-label="显示哪次结果"
+                    value={activeSnapshotId || ""}
+                    onChange={setActiveSnapshotId}
+                    options={snapshots.map((s) => ({ value: s.id, label: s.label, hint: `${(s.totalDurationMs / 1000).toFixed(1)} 秒` }))}
+                  />
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-ink">基准：</span>
-                <select
-                  value={compareSnapshotId || "original"}
-                  onChange={(e) => setCompareSnapshotId(e.target.value === "original" ? null : e.target.value)}
-                  className="max-w-[155px] truncate text-[13px] px-2 py-1 rounded-lg border border-line bg-panel text-ink font-medium"
-                >
-                  <option value="original">原始原图 (Original)</option>
-                  {snapshots
-                    .filter((s) => s.id !== activeSnapshotId)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.label} ({s.totalDurationMs}ms)
-                      </option>
-                    ))}
-                </select>
+                <span className="text-ink2">对比</span>
+                <div className="w-[190px]">
+                  <Select
+                    size="sm"
+                    aria-label="和谁对比"
+                    value={compareSnapshotId || "original"}
+                    onChange={(next) => setCompareSnapshotId(next === "original" ? null : next)}
+                    options={[
+                      { value: "original", label: "原图" },
+                      ...snapshots
+                        .filter((s) => s.id !== activeSnapshotId)
+                        .map((s) => ({ value: s.id, label: s.label, hint: `${(s.totalDurationMs / 1000).toFixed(1)} 秒` })),
+                    ]}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -806,10 +774,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
       {/* Right Session Snapshots History */}
       <div className="w-72 border-l border-line bg-panel flex flex-col shrink-0">
-        <div className="p-3.5 border-b border-line/80 bg-sunk flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[13px] font-bold text-ink">
-            <Icon icon="carbon:time" className="w-4 h-4 text-ink2" />
-            本次试跑快照 ({snapshots.length})
+        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+          <div className="text-[13px] font-bold text-ink">
+            试跑记录{snapshots.length > 0 && <span className="ml-1 font-normal text-ink2">{snapshots.length}</span>}
           </div>
           {snapshots.length > 0 && (
             <button
@@ -824,7 +791,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
         <div className="p-3 overflow-y-auto space-y-2.5 flex-1">
           {snapshots.length === 0 ? (
-            <div className="py-12 text-center text-[13px] text-ink2">暂无试跑历史快照</div>
+            <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
+              每跑一次，这里会多一条记录：用了什么参数、花了多久、每一步各占多少时间。点一条就能在中间查看，也可以拿两次结果互相对比。记录只保留到关闭应用。
+            </div>
           ) : (
             snapshots.map((snap) => {
               const isSelected = snap.id === activeSnapshotId;
@@ -880,7 +849,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 "来自调参实验室"
               );
               setPresetName("");
-              setPresetNotice(`已保存预设「${name}」，可在项目的参数面板中选用。`);
+              setPresetNotice(`已保存预设「${name}」，在「翻译参数」顶部的预设里选用。`);
             }}
           >
             <div className="flex items-center gap-1.5">
@@ -901,7 +870,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </button>
             </div>
             <p className="text-[11px] text-ink2 leading-relaxed">
-              {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在项目参数面板顶部的预设列表里选用。"}
+              {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在「翻译参数」顶部的预设里选用。"}
             </p>
           </form>
         )}

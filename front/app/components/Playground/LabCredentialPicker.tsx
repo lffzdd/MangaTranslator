@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Select } from "@/ui/Select";
 import { Icon } from "@iconify/react";
 import type { CredentialBinding, KeyProfileId } from "@/types";
 import type { KeyProfile } from "@/utils/backend";
@@ -91,21 +92,25 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <label className="text-xs text-ink font-medium">本次试跑使用的 API Key：</label>
+        <span className="text-xs font-medium text-ink2">API Key</span>
         <button
           type="button"
           onClick={() => setReloadToken((token) => token + 1)}
-          className="text-[11px] text-main hover:text-main font-medium"
+          title="在「翻译参数」里加了 Key 后，点这里重新读取"
+          className="text-xs text-main hover:underline"
         >
           重新读取
         </button>
       </div>
 
-      <select
+      <Select
+        size="sm"
+        aria-label="试跑用的 API Key"
         value={selectedId}
         disabled={disabled || isLoading || busyId !== null}
-        onChange={(e) => {
-          const profile = profiles.find((item) => item.id === e.target.value);
+        placeholder={isLoading ? "正在读取钥匙串…" : profiles.length === 0 ? "这个服务还没有保存的 Key" : "不使用 Key"}
+        onChange={(next) => {
+          const profile = profiles.find((item) => item.id === next);
           if (!profile) {
             onChange(null);
             setNotice(null);
@@ -113,31 +118,24 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
           }
           void mount(profile);
         }}
-        className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink disabled:opacity-60"
-      >
-        <option value="">
-          {isLoading ? "正在读取钥匙串…" : profiles.length === 0 ? "该引擎暂无已保存的 Key" : "（未选择 Key）"}
-        </option>
-        {profiles.map((profile) => (
-          <option key={profile.id} value={profile.id}>
-            {profile.label}
-          </option>
-        ))}
-      </select>
+        options={[
+          ...(profiles.length > 0 ? [{ value: "", label: "不使用 Key" }] : []),
+          ...profiles.map((profile) => ({ value: profile.id, label: profile.label })),
+        ]}
+      />
 
       {value && selectedId ? (
-        <div className="flex items-center gap-1.5 text-[11px] text-ok">
+        <div className="flex items-center gap-1.5 text-xs text-ok">
           <Icon icon="carbon:checkmark-filled" className="w-3 h-3 shrink-0" />
-          <span className="truncate">已挂载 {value.label}（仅本次试跑）</span>
+          <span className="truncate">试跑会用「{value.label}」</span>
         </div>
       ) : (
-        <div className="text-[11px] text-ink2">
-          实验室凭据独立于主界面，不会改动当前项目设置。
-          {profiles.length === 0 && !isLoading ? "请先在「翻译参数」里为这个服务添加 Key。" : ""}
+        <div className="text-xs text-ink2">
+          {profiles.length === 0 && !isLoading ? "先在「翻译参数」里给这个服务加一个 Key。" : "只用于试跑，不改作品的设置。"}
         </div>
       )}
 
-      {notice && <div className="text-[11px] text-accent-ink">挂载失败: {notice}</div>}
+      {notice && <div className="text-xs text-accent-ink">这个 Key 读取失败：{notice}</div>}
     </div>
   );
 };
