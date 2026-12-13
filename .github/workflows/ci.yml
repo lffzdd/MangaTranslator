@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, "refactor/**"]
+    tags: ["v*"]
   pull_request:
 
 # A newer push to the same PR supersedes the old run; main always runs to completion.
@@ -69,7 +70,7 @@ jobs:
       - run: cargo check --locked
 
   package:
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -130,3 +131,73 @@ jobs:
         with:
           name: MangaTranslator-${{ matrix.runtime }}-unsigned
           path: src-tauri/target/release/bundle/**
+
+  # Pushing a tag such as v0.3.0 builds every platform and drafts a GitHub
+  # Release with the installers. The draft is published by hand after review.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [frontend, python, rust, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check tag matches app version
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match src-tauri/tauri.conf.json version $version (expected v$version)"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MangaTranslator-*
+          path: artifacts
+      - name: Collect installers
+        run: |
+          mkdir dist
+          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.cab' -o -name '*.AppImage' \) \
+            -exec cp {} dist/ \;
+          # GitHub rejects release assets of 2 GiB or more; split anything
+          # larger into numbered parts that `cat` joins back together.
+          for file in dist/*; do
+            if [ "$(stat -c %s "$file")" -ge 2000000000 ]; then
+              split -b 1900M -d -a 2 "$file" "$file.part"
+              rm "$file"
+            fi
+          done
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -l dist
+      - name: Write release notes
+        run: |
+          {
+            echo "> Unsigned test build. macOS and Windows will warn that the app is from an unidentified developer."
+            echo
+            echo "### Install"
+            echo "- **macOS (Apple silicon)**: download the \`.dmg\`."
+            echo "- **Windows (x64)**: download the \`.msi\` **and every \`.cab\` file** into the same folder, then run the \`.msi\`."
+            if ls dist/*.part* >/dev/null 2>&1; then
+              echo "- **Files ending in \`.partNN\`** were split to fit GitHub's 2 GiB limit. Download all parts into one folder and join them:"
+              echo '  ```bash'
+              for first in dist/*.part00; do
+                name=$(basename "${first%.part00}")
+                echo "  cat \"$name\".part* > \"$name\" && chmod +x \"$name\""
+              done
+              echo '  ```'
+            fi
+            echo "- Check downloads with \`sha256sum -c SHA256SUMS.txt --ignore-missing\`."
+          } > notes.md
+          cat notes.md
+      - name: Create draft release
+        run: |
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" dist/* \
+            --draft "${prerelease[@]}" \
+            --title "Manga Translator $TAG" \
+            --notes-file notes.md \
+            --generate-notes \
+            --verify-tag
