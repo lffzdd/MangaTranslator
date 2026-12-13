@@ -68,7 +68,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="术语库与过滤规则管理"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/50 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div
@@ -167,12 +167,12 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-3.5 bg-sunk border-t border-line">
           <span className="text-xs text-ink2">
-            规则将自动实时保存并作用于随后的翻译流程
+            点「完成」后回到翻译参数，按「保存」才会生效
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-ink hover:bg-ink text-white font-semibold text-xs transition"
+            className="px-4 py-2 rounded-xl bg-main hover:bg-main/90 text-on-main font-semibold text-xs transition"
           >
             完成
           </button>

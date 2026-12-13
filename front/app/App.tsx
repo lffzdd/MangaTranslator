@@ -232,7 +232,6 @@ const AppContent: React.FC<AppContentProps> = ({
     if (importNext) {
       setActiveTab("workspace");
       void handleBackToDashboard();
-      setImportNotice("把漫画文件夹、图片，或 EPUB / CBZ 拖进来，或点右上角「导入作品」。");
     }
   };
 

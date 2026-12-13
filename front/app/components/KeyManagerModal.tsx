@@ -206,7 +206,7 @@ export function KeyManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs transition-opacity duration-200"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs transition-opacity duration-200"
       role="dialog"
       aria-modal="true"
       aria-label={`${providerMeta.name} API Key 管理`}
