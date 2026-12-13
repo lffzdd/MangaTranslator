@@ -654,7 +654,12 @@ class Storage:
         page = self.get_page(page_id)
         with self.transaction() as connection:
             connection.execute("DELETE FROM pages WHERE id=?", (page_id,))
-        for relative in (page["originalPath"], page["resultPath"], *self._region_paths(page["projectId"], page_id)):
+        for relative in (
+            page["originalPath"],
+            page["resultPath"],
+            *self._region_paths(page["projectId"], page_id),
+            self._mask_path(page["projectId"], page_id),
+        ):
             if relative:
                 path = self.resolve_file(relative)
                 try:
@@ -665,6 +670,24 @@ class Storage:
     @staticmethod
     def _region_paths(project_id: str, page_id: str) -> tuple[str, str]:
         return f"projects/{project_id}/regions/{page_id}.json", f"projects/{project_id}/base/{page_id}.png"
+
+    @staticmethod
+    def _mask_path(project_id: str, page_id: str) -> str:
+        return f"projects/{project_id}/steps/{page_id}.mask.png"
+
+    def save_page_mask(self, page_id: str, mask: bytes | None) -> None:
+        """Keep the inpainting mask of a trial that asked for it; drop any older one."""
+        page = self.get_page(page_id)
+        relative = self._mask_path(page["projectId"], page_id)
+        if mask is None:
+            self.resolve_file(relative).unlink(missing_ok=True)
+        else:
+            self._write_verified(relative, mask)
+
+    def read_page_mask(self, page_id: str) -> bytes | None:
+        page = self.get_page(page_id)
+        path = self.resolve_file(self._mask_path(page["projectId"], page_id))
+        return path.read_bytes() if path.is_file() else None
 
     def save_page_regions(self, page_id: str, document: dict[str, Any], base: bytes | None) -> None:
         """Store a page's editable regions and inpainted canvas, replacing any earlier ones."""

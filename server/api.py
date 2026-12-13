@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
@@ -564,6 +564,18 @@ def create_app(
             raise HTTPException(409, detail="this page has no inpainted image to render on; translate it again to enable editing") from error
         except KeyError as error:
             raise _no_regions(page_id) from error
+
+    @app.get("/v1/pages/{page_id}/steps/{step}")
+    async def page_step_image(page_id: str, step: Literal["mask", "base"]):
+        """Intermediate images of a translated page: the inpainting mask (only
+        kept for trials run with keepSteps) and the canvas after inpainting."""
+        try:
+            data = await asyncio.to_thread(storage.read_page_mask if step == "mask" else storage.read_page_base, page_id)
+        except KeyError as error:
+            raise _not_found("page", page_id) from error
+        if data is None:
+            raise HTTPException(404, detail=f"page '{page_id}' has no {step} image")
+        return Response(content=data, media_type="image/png", headers=PAGE_FILE_HEADERS)
 
     @app.get("/v1/pages/{page_id}/thumbnail/{variant}")
     async def page_thumbnail(page_id: str, variant: Literal["original", "result"]):

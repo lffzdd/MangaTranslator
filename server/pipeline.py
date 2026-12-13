@@ -42,6 +42,17 @@ _CORE_PHASE_MAP = {
 }
 
 
+def _encode_mask(mask: Any) -> bytes | None:
+    import cv2
+    import numpy as np
+
+    array = np.asarray(mask)
+    if array.ndim == 3:
+        array = array[..., 0]
+    ok, encoded = cv2.imencode(".png", np.where(array > 0, 255, 0).astype(np.uint8))
+    return encoded.tobytes() if ok else None
+
+
 @dataclass(frozen=True, slots=True)
 class PageOutput:
     """A translated page plus what is needed to re-render it after edits.
@@ -52,6 +63,9 @@ class PageOutput:
     result: bytes
     regions: dict[str, Any] | None = None
     base: bytes | None = None
+    #: The final inpainting mask (white = repainted), kept only when the job
+    #: config asks for ``keepSteps`` (lab trials that show each step).
+    mask: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +301,7 @@ class PageWork:
     completed_early: bool = False
     regions: dict[str, Any] | None = None
     base: bytes | None = None
+    mask: bytes | None = None
     execution_breakdown: dict[str, int] = field(default_factory=dict)
     queue_breakdown: dict[str, int] = field(default_factory=dict)
 
@@ -562,7 +577,7 @@ class PipelineEngine:
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
         result = await asyncio.to_thread(self._encode_png, work.context.result)
-        return PageOutput(result, work.regions, work.base)
+        return PageOutput(result, work.regions, work.base, work.mask)
 
     @staticmethod
     def _capture_regions(work: PageWork, inpainted: Any) -> tuple[dict[str, Any], bytes | None]:
@@ -818,6 +833,8 @@ class PipelineEngine:
                     # clean canvas so the page can be re-rendered after edits.
                     if ctx.img_inpainted is not None:
                         inpainted = ctx.img_inpainted.copy()
+                    if work.job_config.payload.get("keepSteps") and getattr(ctx, "mask", None) is not None:
+                        work.mask = await asyncio.to_thread(_encode_mask, ctx.mask)
                     ctx.img_rendered = await self.core.render(c, ctx)
                     ctx.result = await asyncio.to_thread(dump_image, ctx.input, ctx.img_rendered, ctx.img_alpha)
                 await self.core.revert_upscale(c, ctx)
