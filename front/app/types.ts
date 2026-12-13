@@ -251,6 +251,10 @@ export interface TranslationSettings {
    * re-minted from it on every cold start via `asKeyProfileId`.
    */
   activeKeyProfileId?: string | null;
+  /** Each provider's own remembered model; `llmModel` is the current provider's. */
+  modelByProvider?: Record<string, string>;
+  /** Each provider's own remembered key profile id; never a credential handle. */
+  keyProfileByProvider?: Record<string, string>;
   inpaintingSize: string;
   customUnclipRatio: number;
   customBoxThreshold: number;

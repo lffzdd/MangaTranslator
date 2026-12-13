@@ -11,10 +11,9 @@ const BUILTIN_PRESETS: PresetProfile[] = [
   {
     id: "preset-jp-manga",
     name: "标准日漫汉化 (推荐)",
-    description: "DeepSeek + 寒蝉圆体 + Lama Large + 48px OCR",
+    description: "寒蝉圆体 + Lama Large + 48px OCR",
     settings: {
       pipelineMode: "translate",
-      translator: "deepseek",
       targetLanguage: "CHS",
       textDetector: "default",
       ocrModel: "48px",
@@ -72,23 +71,40 @@ const BUILTIN_PRESETS: PresetProfile[] = [
 ];
 
 const STORAGE_KEY = "manga_translator_user_presets";
+const SELECTED_STORAGE_KEY = "manga_translator_selected_preset";
 const CUSTOM_PRESET_VALUE = "__custom__";
+const MODIFIED_PRESET_VALUE = "__modified__";
 
 /**
- * Checks whether all fields declared in a preset currently match `settings`.
- * Credentials/volatile fields (`activeKeyProfileId`, `llmModel`) are excluded
- * when matching built-in presets, while user presets compare their saved keys.
+ * The provider connection is chosen per account, not per preset, so these
+ * fields are never saved into, applied from, or compared against a preset.
  */
-function presetMatchesSettings(
+export const PROVIDER_SETTING_KEYS: ReadonlyArray<keyof TranslationSettings> = [
+  "translator",
+  "llmModel",
+  "activeKeyProfileId",
+  "modelByProvider",
+  "keyProfileByProvider",
+];
+
+export function presetProcessingSettings(
+  settings: Partial<TranslationSettings>
+): Partial<TranslationSettings> {
+  const result: Partial<TranslationSettings> = { ...settings };
+  for (const key of PROVIDER_SETTING_KEYS) delete result[key];
+  return result;
+}
+
+/** Whether every processing field declared in `preset` matches `settings`. */
+export function presetMatchesSettings(
   preset: PresetProfile,
   settings: TranslationSettings
 ): boolean {
-  const entries = Object.entries(preset.settings) as Array<
+  const entries = Object.entries(presetProcessingSettings(preset.settings)) as Array<
     [keyof TranslationSettings, TranslationSettings[keyof TranslationSettings]]
   >;
   if (entries.length === 0) return false;
   for (const [key, expected] of entries) {
-    if (key === "activeKeyProfileId" || key === "llmModel") continue;
     const actual = settings[key];
     if (Array.isArray(expected) || Array.isArray(actual)) {
       if (JSON.stringify(expected) !== JSON.stringify(actual)) return false;
@@ -112,7 +128,15 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
     }
   });
 
-  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
+  // The chosen preset is remembered explicitly; edits after choosing it show
+  // as "已修改" instead of silently turning into an unrelated "自定义配置".
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(SELECTED_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [isNamingOpen, setIsNamingOpen] = useState(false);
   const [customName, setCustomName] = useState("");
 
@@ -124,17 +148,30 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
     }
   }, [userPresets]);
 
+  useEffect(() => {
+    try {
+      if (lastSelectedId) localStorage.setItem(SELECTED_STORAGE_KEY, lastSelectedId);
+      else localStorage.removeItem(SELECTED_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, [lastSelectedId]);
+
+  const selectedPreset = useMemo(
+    () => [...userPresets, ...BUILTIN_PRESETS].find((p) => p.id === lastSelectedId) ?? null,
+    [userPresets, lastSelectedId]
+  );
+
   const activePresetId = useMemo(() => {
     const allPresets = [...userPresets, ...BUILTIN_PRESETS];
-    if (lastSelectedId) {
-      const preferred = allPresets.find((p) => p.id === lastSelectedId);
-      if (preferred && presetMatchesSettings(preferred, currentSettings)) {
-        return preferred.id;
-      }
+    if (selectedPreset) {
+      return presetMatchesSettings(selectedPreset, currentSettings)
+        ? selectedPreset.id
+        : MODIFIED_PRESET_VALUE;
     }
     const matched = allPresets.find((p) => presetMatchesSettings(p, currentSettings));
     return matched ? matched.id : CUSTOM_PRESET_VALUE;
-  }, [currentSettings, userPresets, lastSelectedId]);
+  }, [currentSettings, userPresets, selectedPreset]);
 
   const activeUserPreset = useMemo(
     () => userPresets.find((p) => p.id === activePresetId) ?? null,
@@ -142,13 +179,13 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
   );
 
   const handleSelect = (id: string) => {
-    if (id === CUSTOM_PRESET_VALUE) return;
+    if (id === CUSTOM_PRESET_VALUE || id === MODIFIED_PRESET_VALUE) return;
     setLastSelectedId(id);
     const found =
       BUILTIN_PRESETS.find((p) => p.id === id) ||
       userPresets.find((p) => p.id === id);
     if (found) {
-      onApplyPreset(found.settings);
+      onApplyPreset(presetProcessingSettings(found.settings));
     }
   };
 
@@ -159,7 +196,7 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
       id: `user-preset-${Date.now()}`,
       name: customName.trim(),
       description: "用户自定义方案",
-      settings: { ...currentSettings },
+      settings: presetProcessingSettings(currentSettings),
     };
     setUserPresets((prev) => [newPreset, ...prev]);
     setLastSelectedId(newPreset.id);
@@ -186,6 +223,9 @@ export const PresetSelector: React.FC<PresetSelectorProps> = ({
         >
           {activePresetId === CUSTOM_PRESET_VALUE && (
             <option value={CUSTOM_PRESET_VALUE}>自定义配置（未保存）</option>
+          )}
+          {activePresetId === MODIFIED_PRESET_VALUE && selectedPreset && (
+            <option value={MODIFIED_PRESET_VALUE}>{selectedPreset.name}（已修改）</option>
           )}
           <optgroup label="官方精选方案">
             {BUILTIN_PRESETS.map((p) => (

@@ -84,12 +84,9 @@ export function useModelManager({
     const { models } = getAvailableModels(translator);
     setAvailableModels(models);
     setModelNotice(null);
-    // Keep llmModel aligned with cached provider models so the dropdown never
-    // visually shows models[0] while React state remains "".
-    if (models.length > 0) {
-      setLlmModel((current) => (current && models.includes(current) ? current : models[0]));
-    }
-  }, [translator, setLlmModel]);
+    // The current model is derived per provider in SettingsContext, so a
+    // provider switch needs no model correction here.
+  }, [translator]);
 
   // When a managed key becomes active and no cached models exist for this
   // translator yet, fetch once automatically so the user does not hit a

@@ -15,7 +15,7 @@ import { loadSettings, saveSettings } from "@/utils/localStorage";
 import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
 import { activateKeyProfile, listKeyProfiles, type KeyProfile } from "@/utils/backend";
 import { activeBindingFor, credentialFor, providerSearchOrder } from "@/utils/credentials";
-import { getAvailableModels } from "@/utils/modelService";
+import { modelMismatchReason, resolveProviderModel } from "@/utils/modelService";
 import { getTranslatorLabel, needsManagedKey, unsupportedCredentialReason } from "@/config";
 import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
 
@@ -66,6 +66,10 @@ export function getTranslationReadiness(
       canStart: false,
       blockedReason: "请先从云端获取并选择一个可用模型",
     };
+  }
+  const mismatch = modelMismatchReason(translator, model);
+  if (mismatch) {
+    return { canStart: false, blockedReason: mismatch };
   }
   return { canStart: true, blockedReason: null };
 }
@@ -224,10 +228,33 @@ export const SettingsProvider: React.FC<{
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
   const [targetLanguage, setTargetLanguage] = useState(initialSettings.targetLanguage || "CHS");
   const [activeCredential, setActiveCredential] = useState<CredentialBinding | null>(null);
-  const [llmModel, setLlmModel] = useState(() => {
-    if (initialSettings.llmModel?.trim()) return initialSettings.llmModel;
-    return getAvailableModels(initialSettings.translator || "deepseek").models[0] || "";
+  // Provider, model and key form one connection: each provider remembers its
+  // own model and key, and the live values are derived from the current
+  // translator. Switching provider is therefore a single state change with no
+  // intermediate render where a model or key of another provider is current.
+  const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => {
+    const remembered = { ...(initialSettings.modelByProvider || {}) };
+    const initialTranslator = initialSettings.translator || "deepseek";
+    if (initialSettings.llmModel?.trim() && !remembered[initialTranslator]) {
+      remembered[initialTranslator] = initialSettings.llmModel;
+    }
+    return remembered;
   });
+  const llmModel = useMemo(
+    () => resolveProviderModel(translator, modelByProvider[translator]),
+    [translator, modelByProvider]
+  );
+  const setLlmModel = useCallback<React.Dispatch<React.SetStateAction<string>>>(
+    (action) => {
+      setModelByProvider((prev) => {
+        const current = resolveProviderModel(translator, prev[translator]);
+        const next = typeof action === "function" ? action(current) : action;
+        if (prev[translator] === next) return prev;
+        return { ...prev, [translator]: next };
+      });
+    },
+    [translator]
+  );
 
   // Typography
   const [renderTextDirection, setRenderTextDirection] = useState(initialSettings.renderTextDirection || "auto");
@@ -269,15 +296,21 @@ export const SettingsProvider: React.FC<{
   const [vramProfile, setVramProfile] = useState<VramProfile>(initialSettings.vramProfile || "auto");
   const [batchSize, setBatchSize] = useState<number>(initialSettings.batchSize ?? DEFAULT_BATCH_SIZE);
   const [inpaintingPrecision, setInpaintingPrecision] = useState<InpaintPrecision>(initialSettings.inpaintingPrecision || "fp16");
-  const lastTranslatorRef = useRef(translator);
 
   // Durable key preference, kept apart from the live binding below: a re-mount
   // that fails (engine still starting) must never erase the user's choice the
   // way a derived value would when it is persisted.
-  const [selectedProfileId, setSelectedProfileId] = useState<KeyProfileId | null>(() => {
-    const stored = initialSettings.activeKeyProfileId;
-    return stored ? asKeyProfileId(stored) : null;
+  const [keyProfileByProvider, setKeyProfileByProvider] = useState<Record<string, string>>(() => {
+    const remembered = { ...(initialSettings.keyProfileByProvider || {}) };
+    const initialTranslator = initialSettings.translator || "deepseek";
+    const legacy = initialSettings.activeKeyProfileId;
+    if (legacy && !remembered[initialTranslator]) remembered[initialTranslator] = legacy;
+    return remembered;
   });
+  const selectedProfileId = useMemo<KeyProfileId | null>(() => {
+    const stored = keyProfileByProvider[translator];
+    return stored ? asKeyProfileId(stored) : null;
+  }, [keyProfileByProvider, translator]);
   const mountedProfileRef = useRef<KeyProfileId | null>(null);
 
   // Derived credential views. A binding only counts when its provider matches
@@ -305,6 +338,8 @@ export const SettingsProvider: React.FC<{
       targetLanguage,
       llmModel,
       activeKeyProfileId: selectedProfileId,
+      modelByProvider,
+      keyProfileByProvider,
       inpaintingSize,
       customUnclipRatio,
       customBoxThreshold,
@@ -350,6 +385,8 @@ export const SettingsProvider: React.FC<{
     targetLanguage,
     llmModel,
     selectedProfileId,
+    modelByProvider,
+    keyProfileByProvider,
     inpaintingSize,
     customUnclipRatio,
     customBoxThreshold,
@@ -460,20 +497,16 @@ export const SettingsProvider: React.FC<{
     };
   }, [selectedProfileId, translator, backendSessionKey]);
 
-  // Model names are provider-specific, so switching engine adopts the target
-  // provider's cached default model if available, or clears it otherwise.
-  useEffect(() => {
-    if (lastTranslatorRef.current === translator) return;
-    lastTranslatorRef.current = translator;
-    const { models } = getAvailableModels(translator);
-    setLlmModel(models[0] || "");
-  }, [translator]);
-
   const onUseKey = useCallback((binding: CredentialBinding | null) => {
     mountedProfileRef.current = binding?.profileId ?? null;
-    setSelectedProfileId(binding?.profileId ?? null);
+    setKeyProfileByProvider((prev) => {
+      const next = { ...prev };
+      if (binding) next[translator] = binding.profileId;
+      else delete next[translator];
+      return next;
+    });
     setActiveCredential(binding);
-  }, []);
+  }, [translator]);
 
   // Build JSON configuration payload for manga_translator backend
   const buildTranslationConfig = useCallback((overrides: TranslationConfigOverrides = {}): string => {
@@ -666,15 +699,16 @@ export const SettingsProvider: React.FC<{
     inpaintingPrecision,
   ]);
 
+  // Presets carry processing parameters only. The provider connection
+  // (translator, model, key) is an account-level choice and is never changed by
+  // a preset, including user presets saved before this rule existed.
   const applyPreset = useCallback((settings: Partial<TranslationSettings>) => {
     if (settings.pipelineMode !== undefined) setPipelineMode(settings.pipelineMode);
     if (settings.detectionResolution !== undefined) setDetectionResolution(settings.detectionResolution);
     if (settings.textDetector !== undefined) setTextDetector(settings.textDetector);
     if (settings.ocrModel !== undefined) setOcrModel(settings.ocrModel);
     if (settings.renderTextDirection !== undefined) setRenderTextDirection(settings.renderTextDirection);
-    if (settings.translator !== undefined) setTranslator(settings.translator);
     if (settings.targetLanguage !== undefined) setTargetLanguage(settings.targetLanguage);
-    if (settings.llmModel !== undefined) setLlmModel(settings.llmModel);
     if (settings.inpaintingSize !== undefined) setInpaintingSize(settings.inpaintingSize);
     if (settings.customUnclipRatio !== undefined) setCustomUnclipRatio(settings.customUnclipRatio);
     if (settings.customBoxThreshold !== undefined) setCustomBoxThreshold(settings.customBoxThreshold);
