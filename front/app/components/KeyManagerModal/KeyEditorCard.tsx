@@ -105,20 +105,20 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
 
   return (
     <div
-      className="rounded-xl border border-indigo-300 bg-indigo-50/40 p-3.5 shadow-sm ring-2 ring-indigo-500/10 transition"
+      className="rounded-xl border border-main bg-main-soft/40 p-3.5 shadow-sm ring-2 ring-main/10 transition"
       onKeyDown={handleKeyDown}
     >
       {/* Header */}
-      <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-indigo-100/80">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950">
-          <LockClosedIcon className="h-3.5 w-3.5 text-indigo-600" />
+      <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-main/30">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-main">
+          <LockClosedIcon className="h-3.5 w-3.5 text-main" />
           <span>{isEditing ? `编辑密钥 · ${profile?.label}` : "添加新 API Key"}</span>
         </div>
         <button
           type="button"
           onClick={onCancel}
           disabled={isSaving || isTesting}
-          className="rounded p-1 text-slate-400 hover:text-slate-600 hover:bg-white/60 transition"
+          className="rounded p-1 text-ink2 hover:text-ink hover:bg-panel/60 transition"
           aria-label="取消编辑"
         >
           <XMarkIcon className="h-4 w-4" />
@@ -128,8 +128,8 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
       {/* Inputs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
-          <label className="block text-[11px] font-medium text-slate-600 mb-1">
-            名称标签 <span className="text-rose-500">*</span>
+          <label className="block text-[11px] font-medium text-ink mb-1">
+            名称标签 <span className="text-accent-ink">*</span>
           </label>
           <input
             ref={labelInputRef}
@@ -141,13 +141,13 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
             }}
             placeholder="例如：个人主号、备用 Key"
             disabled={isSaving}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 transition"
+            className="w-full rounded-lg border border-line bg-panel px-3 py-1.5 text-xs text-ink placeholder-ink2 focus:border-main focus:outline-none focus:ring-1 focus:ring-main disabled:opacity-60 transition"
           />
         </div>
 
         <div>
-          <label className="block text-[11px] font-medium text-slate-600 mb-1">
-            API Key {isEditing ? <span className="text-slate-400 font-normal">（留空保留原值）</span> : <span className="text-rose-500">*</span>}
+          <label className="block text-[11px] font-medium text-ink mb-1">
+            API Key {isEditing ? <span className="text-ink2 font-normal">（留空保留原值）</span> : <span className="text-accent-ink">*</span>}
           </label>
           <input
             ref={secretInputRef}
@@ -160,14 +160,14 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
             }}
             placeholder={isEditing ? "•••••••••••••••• (留空不覆盖)" : "粘贴完整 API Key"}
             disabled={isSaving}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 transition"
+            className="w-full rounded-lg border border-line bg-panel px-3 py-1.5 font-mono text-xs text-ink placeholder-ink2 focus:border-main focus:outline-none focus:ring-1 focus:ring-main disabled:opacity-60 transition"
           />
         </div>
       </div>
 
       {/* Validation or test feedback */}
       {errorMsg && (
-        <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+        <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-accent-ink bg-accent-soft border border-accent/30 rounded-lg px-2.5 py-1.5">
           <ExclamationCircleIcon className="h-3.5 w-3.5 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -177,14 +177,14 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
         <div
           className={`mt-2.5 flex items-center gap-1.5 text-[11px] rounded-lg px-2.5 py-1.5 border ${
             testResult.ok
-              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-              : "bg-rose-50 text-rose-700 border-rose-200"
+              ? "bg-ok-soft text-ok border-ok/30"
+              : "bg-accent-soft text-accent-ink border-accent/30"
           }`}
         >
           {testResult.ok ? (
-            <CheckCircleIcon className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            <CheckCircleIcon className="h-3.5 w-3.5 shrink-0 text-ok" />
           ) : (
-            <ExclamationCircleIcon className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+            <ExclamationCircleIcon className="h-3.5 w-3.5 shrink-0 text-accent-ink" />
           )}
           <span>{testResult.message}</span>
         </div>
@@ -192,7 +192,7 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
 
       {/* Actions */}
       <div className="mt-3 flex items-center justify-between pt-1">
-        <span className="text-[11px] text-slate-400 hidden sm:inline">
+        <span className="text-[11px] text-ink2 hidden sm:inline">
           {isEditing ? "修改将同步存入系统钥匙串" : "明文密钥加密安全存入系统钥匙串"}
         </span>
         <div className="flex items-center gap-1.5 ml-auto">
@@ -200,7 +200,7 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
             type="button"
             onClick={onCancel}
             disabled={isSaving || isTesting}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+            className="rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-sunk transition"
           >
             取消
           </button>
@@ -210,7 +210,7 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
               type="button"
               disabled={isSaving || isTesting}
               onClick={() => void handleTest()}
-              className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50/80 transition disabled:opacity-50"
+              className="flex items-center gap-1 rounded-lg border border-main/30 bg-panel px-2.5 py-1.5 text-xs font-medium text-main hover:bg-main-soft/80 transition disabled:opacity-50"
             >
               {isTesting ? (
                 <>
@@ -219,7 +219,7 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
                 </>
               ) : (
                 <>
-                  <BoltIcon className="h-3 w-3 text-indigo-500" />
+                  <BoltIcon className="h-3 w-3 text-main" />
                   <span>临时测试</span>
                 </>
               )}
@@ -230,7 +230,7 @@ export const KeyEditorCard: React.FC<KeyEditorCardProps> = ({
             type="button"
             disabled={isSaving || isTesting}
             onClick={() => void handleSave()}
-            className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition disabled:opacity-50"
+            className="flex items-center gap-1 rounded-lg bg-main px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-main transition disabled:opacity-50"
           >
             {isSaving ? (
               <>

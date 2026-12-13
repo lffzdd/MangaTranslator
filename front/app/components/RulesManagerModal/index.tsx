@@ -68,24 +68,24 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="术语库与过滤规则管理"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/50 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh] animate-in zoom-in-95 duration-150"
+        className="w-full max-w-2xl bg-panel rounded-2xl shadow-2xl border border-line overflow-hidden flex flex-col max-h-[85vh] animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/70">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-line bg-sunk/70">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold">
+            <div className="w-8 h-8 rounded-lg bg-main-soft text-main flex items-center justify-center font-bold">
               <Icon icon="carbon:book" className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-800">
+              <h2 className="text-sm font-bold text-ink">
                 专有名词、纠错与过滤规则库
               </h2>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-ink2">
                 配置翻译映射表与文本黑名单，保障汉化品质与术语统一
               </p>
             </div>
@@ -94,26 +94,26 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="p-1 rounded-lg hover:bg-slate-200/60 text-slate-400 hover:text-slate-700 transition"
+            className="p-1 rounded-lg hover:bg-line/60 text-ink2 hover:text-ink transition"
           >
             <Icon icon="carbon:close" className="w-5 h-5" />
           </button>
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-slate-200 px-6 bg-slate-50/40 text-xs font-semibold">
+        <div className="flex border-b border-line px-6 bg-sunk/40 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setActiveTab("post_dict")}
             className={`py-3 px-4 border-b-2 transition flex items-center gap-1.5 ${
               activeTab === "post_dict"
-                ? "border-indigo-600 text-indigo-600"
-                : "border-transparent text-slate-500 hover:text-slate-800"
+                ? "border-main text-main"
+                : "border-transparent text-ink2 hover:text-ink"
             }`}
           >
             <Icon icon="carbon:user-avatar-filled-alt" className="w-3.5 h-3.5" />
             专有名词 / 人名统一
-            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700 text-[10px]">
+            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-line text-ink text-[10px]">
               {postDict.length}
             </span>
           </button>
@@ -123,13 +123,13 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             onClick={() => setActiveTab("pre_dict")}
             className={`py-3 px-4 border-b-2 transition flex items-center gap-1.5 ${
               activeTab === "pre_dict"
-                ? "border-amber-600 text-amber-600"
-                : "border-transparent text-slate-500 hover:text-slate-800"
+                ? "border-warn text-warn"
+                : "border-transparent text-ink2 hover:text-ink"
             }`}
           >
             <Icon icon="carbon:spell-check" className="w-3.5 h-3.5" />
             OCR 预纠错映射
-            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700 text-[10px]">
+            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-line text-ink text-[10px]">
               {preDict.length}
             </span>
           </button>
@@ -139,13 +139,13 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             onClick={() => setActiveTab("filter_text")}
             className={`py-3 px-4 border-b-2 transition flex items-center gap-1.5 ${
               activeTab === "filter_text"
-                ? "border-rose-600 text-rose-600"
-                : "border-transparent text-slate-500 hover:text-slate-800"
+                ? "border-accent text-accent-ink"
+                : "border-transparent text-ink2 hover:text-ink"
             }`}
           >
             <Icon icon="carbon:filter-remove" className="w-3.5 h-3.5" />
             水印与拟声词过滤
-            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700 text-[10px]">
+            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-line text-ink text-[10px]">
               {filterTagsCount}
             </span>
           </button>
@@ -165,14 +165,14 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-3.5 bg-slate-50 border-t border-slate-100">
-          <span className="text-xs text-slate-400">
+        <div className="flex items-center justify-between px-6 py-3.5 bg-sunk border-t border-line">
+          <span className="text-xs text-ink2">
             规则将自动实时保存并作用于随后的翻译流程
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold text-xs transition"
+            className="px-4 py-2 rounded-xl bg-ink hover:bg-ink text-white font-semibold text-xs transition"
           >
             完成
           </button>

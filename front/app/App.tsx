@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { OptionsPanel, type InspectorIntent } from "@/components/OptionsPanel";
+import { SettingsDrawer, type SettingsIntent } from "@/screens/settings/SettingsDrawer";
 import { ImportHUD } from "@/components/ImportHUD";
 import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
@@ -48,27 +48,8 @@ const AppContent: React.FC<AppContentProps> = ({
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [pendingDelete, setPendingDelete] = useState<ComicProject | null>(null);
   const [requestedFilter, setRequestedFilter] = useState<{ filter: "fail"; nonce: number } | null>(null);
-  // Settings are chosen once per project, so the panel starts folded away and
-  // remembers whether the user keeps it open.
-  const [isInspectorOpen, setIsInspectorOpenState] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("manga_studio_inspector_open") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const setIsInspectorOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setIsInspectorOpenState((prev) => {
-      const value = typeof next === "function" ? next(prev) : next;
-      try {
-        localStorage.setItem("manga_studio_inspector_open", value ? "1" : "0");
-      } catch {
-        // ignore
-      }
-      return value;
-    });
-  }, []);
-  const [inspectorIntent, setInspectorIntent] = useState<InspectorIntent | null>(null);
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+  const [inspectorIntent, setInspectorIntent] = useState<SettingsIntent | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
   const [errorCount, setErrorCount] = useState(0);
@@ -200,11 +181,11 @@ const AppContent: React.FC<AppContentProps> = ({
       setIsInspectorOpen(true);
       const nonce = Date.now();
       if (action === "open-keys") {
-        setInspectorIntent({ nonce, sections: ["translation"], openKeyManager: true });
+        setInspectorIntent({ nonce, openKeys: true });
       } else if (action === "switch-model") {
-        setInspectorIntent({ nonce, sections: ["translation", "performance"] });
+        setInspectorIntent({ nonce, view: "advanced", group: "translate" });
       } else if (action === "open-models") {
-        setInspectorIntent({ nonce, sections: ["vision", "enhance"] });
+        setInspectorIntent({ nonce, view: "advanced", group: "detect" });
       }
     },
     [setVramProfile, setImportNotice]
@@ -275,9 +256,10 @@ const AppContent: React.FC<AppContentProps> = ({
       : null;
 
   const inspectorPanel = isInspectorOpen ? (
-    <OptionsPanel
-      backend={backend.status === "ready" ? backend : null}
-      inspectorIntent={inspectorIntent}
+    <SettingsDrawer
+      backend={backend}
+      workTitle={activeProject && viewMode !== "dashboard" ? activeProject.title : null}
+      intent={inspectorIntent}
       onClose={() => setIsInspectorOpen(false)}
     />
   ) : null;

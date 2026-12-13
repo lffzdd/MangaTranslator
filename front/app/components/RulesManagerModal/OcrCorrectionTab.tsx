@@ -91,9 +91,9 @@ export const OcrCorrectionTab: React.FC<OcrCorrectionTabProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between text-xs text-slate-600 bg-amber-50/70 p-3 rounded-xl border border-amber-100">
+      <div className="flex items-center justify-between text-xs text-ink bg-warn-soft/70 p-3 rounded-xl border border-warn/30">
         <div>
-          <span className="font-bold text-amber-900 block mb-0.5">
+          <span className="font-bold text-warn block mb-0.5">
             OCR 预纠错映射表 (Pre-Translation Dictionary)
           </span>
           <span>
@@ -101,7 +101,7 @@ export const OcrCorrectionTab: React.FC<OcrCorrectionTabProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <label className="cursor-pointer px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 flex items-center gap-1 transition">
+          <label className="cursor-pointer px-2.5 py-1.5 rounded-lg border border-line bg-panel hover:bg-sunk font-semibold text-ink flex items-center gap-1 transition">
             <Icon icon="carbon:upload" className="w-3.5 h-3.5" />
             导入 TXT
             <input
@@ -115,7 +115,7 @@ export const OcrCorrectionTab: React.FC<OcrCorrectionTabProps> = ({
             type="button"
             onClick={handleExportTxt}
             disabled={entries.length === 0}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 flex items-center gap-1 transition disabled:opacity-50"
+            className="px-2.5 py-1.5 rounded-lg border border-line bg-panel hover:bg-sunk font-semibold text-ink flex items-center gap-1 transition disabled:opacity-50"
           >
             <Icon icon="carbon:download" className="w-3.5 h-3.5" />
             导出 TXT
@@ -126,27 +126,27 @@ export const OcrCorrectionTab: React.FC<OcrCorrectionTabProps> = ({
       {/* Quick Add Bar */}
       <form
         onSubmit={handleAdd}
-        className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl"
+        className="flex items-center gap-2 p-2.5 bg-sunk border border-line rounded-xl"
       >
         <input
           type="text"
           placeholder="OCR 误读文字 (如: rn 或 11)"
           value={newSrc}
           onChange={(e) => setNewSrc(e.target.value)}
-          className="flex-1 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+          className="flex-1 bg-panel border border-line rounded-lg px-3 py-1.5 text-xs text-ink focus:outline-hidden focus:ring-2 focus:ring-warn"
         />
-        <Icon icon="carbon:arrow-right" className="w-4 h-4 text-slate-400 shrink-0" />
+        <Icon icon="carbon:arrow-right" className="w-4 h-4 text-ink2 shrink-0" />
         <input
           type="text"
           placeholder="纠正为正确文字 (如: m 或 !!)"
           value={newDst}
           onChange={(e) => setNewDst(e.target.value)}
-          className="flex-1 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
+          className="flex-1 bg-panel border border-line rounded-lg px-3 py-1.5 text-xs text-ink focus:outline-hidden focus:ring-2 focus:ring-warn"
         />
         <button
           type="submit"
           disabled={!newSrc.trim()}
-          className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold text-xs hover:bg-amber-700 disabled:opacity-50 transition flex items-center gap-1 shrink-0"
+          className="px-3 py-1.5 rounded-lg bg-warn text-white font-semibold text-xs hover:bg-warn disabled:opacity-50 transition flex items-center gap-1 shrink-0"
         >
           <Icon icon="carbon:add" className="w-3.5 h-3.5" />
           添加规则
@@ -155,7 +155,7 @@ export const OcrCorrectionTab: React.FC<OcrCorrectionTabProps> = ({
 
       {/* Search & List */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs text-slate-500">
+        <div className="flex items-center justify-between text-xs text-ink2">
           <span>共 {entries.length} 条 OCR 预纠错规则</span>
           {entries.length > 5 && (
             <input
@@ -163,40 +163,40 @@ export const OcrCorrectionTab: React.FC<OcrCorrectionTabProps> = ({
               placeholder="搜索词条..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="bg-white border border-slate-200 rounded px-2 py-1 text-xs w-48"
+              className="bg-panel border border-line rounded px-2 py-1 text-xs w-48"
             />
           )}
         </div>
 
-        <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+        <div className="max-h-60 overflow-y-auto border border-line rounded-xl divide-y divide-line bg-panel">
           {filtered.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">
+            <div className="p-8 text-center text-xs text-ink2">
               {entries.length === 0 ? "暂无 OCR 预纠错规则，可在上方直接添加" : "未找到匹配项"}
             </div>
           ) : (
             filtered.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center gap-2 p-2 px-3 hover:bg-slate-50 text-xs"
+                className="flex items-center gap-2 p-2 px-3 hover:bg-sunk text-xs"
               >
                 <input
                   type="text"
                   value={item.src}
                   onChange={(e) => handleUpdate(item.id, "src", e.target.value)}
-                  className="flex-1 font-mono text-slate-800 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-slate-300 rounded px-2 py-1"
+                  className="flex-1 font-mono text-ink bg-transparent hover:bg-panel focus:bg-panel border border-transparent focus:border-line rounded px-2 py-1"
                 />
-                <Icon icon="carbon:arrow-right" className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <Icon icon="carbon:arrow-right" className="w-3.5 h-3.5 text-ink2 shrink-0" />
                 <input
                   type="text"
                   value={item.dst}
                   onChange={(e) => handleUpdate(item.id, "dst", e.target.value)}
-                  className="flex-1 font-medium text-amber-800 bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-slate-300 rounded px-2 py-1"
+                  className="flex-1 font-medium text-warn bg-transparent hover:bg-panel focus:bg-panel border border-transparent focus:border-line rounded px-2 py-1"
                 />
                 <button
                   type="button"
                   onClick={() => handleRemove(item.id)}
                   title="删除此规则"
-                  className="p-1 hover:bg-red-50 text-slate-400 hover:text-red-600 rounded transition"
+                  className="p-1 hover:bg-accent-soft text-ink2 hover:text-accent-ink rounded transition"
                 >
                   <Icon icon="carbon:trash-can" className="w-3.5 h-3.5" />
                 </button>

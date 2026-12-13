@@ -45,8 +45,8 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
     <div
       className={`group relative flex flex-col rounded-xl border transition-all duration-150 ${
         isActive
-          ? "border-indigo-300 bg-indigo-50/70 shadow-xs ring-1 ring-indigo-200/80"
-          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60"
+          ? "border-main bg-main-soft/70 shadow-xs ring-1 ring-main/30"
+          : "border-line bg-panel hover:border-line hover:bg-sunk/60"
       }`}
     >
       {/* ── Main row ── */}
@@ -63,13 +63,13 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
             }
           }}
           title="点击直接编辑名称或替换密钥"
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-main"
         >
           <div
             className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
               isActive
-                ? "bg-indigo-600 text-white shadow-xs"
-                : "bg-slate-100 text-slate-500 group-hover:bg-indigo-100 group-hover:text-indigo-600"
+                ? "bg-main text-white shadow-xs"
+                : "bg-sunk text-ink2 group-hover:bg-main-soft group-hover:text-main"
             }`}
           >
             <KeyIcon className="h-4 w-4" />
@@ -77,13 +77,13 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="truncate text-sm font-semibold text-slate-800 group-hover:text-indigo-900 transition">
+              <span className="truncate text-sm font-semibold text-ink group-hover:text-main transition">
                 {profile.label}
               </span>
 
               {/* Active badge */}
               {isActive && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                <span className="inline-flex items-center gap-1 rounded-full bg-main-soft px-2 py-0.5 text-[10px] font-semibold text-main">
                   <CheckBadgeIcon className="h-3 w-3" />
                   当前生效
                 </span>
@@ -94,8 +94,8 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium border ${
                     testResult.ok
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                      : "border-rose-200 bg-rose-50 text-rose-700"
+                      ? "border-ok/30 bg-ok-soft text-ok"
+                      : "border-accent/30 bg-accent-soft text-accent-ink"
                   }`}
                 >
                   {testResult.ok ? (
@@ -112,9 +112,9 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+            <p className="text-[11px] text-ink2 mt-0.5 flex items-center gap-1">
               <span>加密存于系统钥匙串</span>
-              <span className="opacity-0 group-hover:opacity-100 text-indigo-500 transition text-[10px]">
+              <span className="opacity-0 group-hover:opacity-100 text-main transition text-[10px]">
                 · 点击编辑
               </span>
             </p>
@@ -125,22 +125,22 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
         <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
           {confirmDelete ? (
             /* Inline delete confirmation */
-            <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg p-1 animate-in fade-in zoom-in duration-100">
-              <span className="text-[10px] text-rose-700 font-medium px-1.5">确认删除？</span>
+            <div className="flex items-center gap-1 bg-accent-soft border border-accent/30 rounded-lg p-1 animate-in fade-in zoom-in duration-100">
+              <span className="text-[10px] text-accent-ink font-medium px-1.5">确认删除？</span>
               <button
                 type="button"
                 onClick={() => {
                   setConfirmDelete(false);
                   onDelete();
                 }}
-                className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-rose-700 transition"
+                className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white hover:bg-accent transition"
               >
                 删除
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 transition border border-slate-200"
+                className="rounded bg-panel px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-sunk transition border border-line"
               >
                 取消
               </button>
@@ -153,16 +153,16 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
                   type="button"
                   disabled={disabled || isTesting || isLoading}
                   onClick={onTest}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-40 transition"
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs font-medium text-ink shadow-2xs hover:bg-sunk hover:text-main focus:outline-none focus:ring-1 focus:ring-main disabled:opacity-40 transition"
                 >
                   {isTesting ? (
                     <>
-                      <ArrowPathIcon className="h-3 w-3 animate-spin text-indigo-600" />
+                      <ArrowPathIcon className="h-3 w-3 animate-spin text-main" />
                       <span>测试中</span>
                     </>
                   ) : (
                     <>
-                      <BoltIcon className="h-3 w-3 text-slate-400 group-hover:text-indigo-500 transition" />
+                      <BoltIcon className="h-3 w-3 text-ink2 group-hover:text-main transition" />
                       <span>测试</span>
                     </>
                   )}
@@ -174,10 +174,10 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
                 type="button"
                 disabled={disabled || isLoading || isTesting || isActive}
                 onClick={onUse}
-                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-2xs transition focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-default ${
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-2xs transition focus:outline-none focus:ring-2 focus:ring-main disabled:cursor-default ${
                   isActive
-                    ? "border border-indigo-200 bg-indigo-100/70 text-indigo-800"
-                    : "bg-indigo-600 text-white hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-40"
+                    ? "border border-main/30 bg-main-soft/70 text-main"
+                    : "bg-main text-white hover:bg-main active:bg-main disabled:opacity-40"
                 }`}
               >
                 {isLoading ? (
@@ -202,7 +202,7 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
                 onClick={onEdit}
                 aria-label={`编辑 ${profile.label}`}
                 title="编辑 Key 名称或密钥"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-40 transition"
+                className="rounded-lg p-1.5 text-ink2 hover:bg-main-soft hover:text-main focus:outline-none focus:ring-1 focus:ring-main disabled:opacity-40 transition"
               >
                 <PencilSquareIcon className="h-4 w-4" />
               </button>
@@ -214,7 +214,7 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
                 onClick={() => setConfirmDelete(true)}
                 aria-label={`删除 ${profile.label}`}
                 title="从钥匙串删除此 Key"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus:ring-1 focus:ring-rose-500 disabled:opacity-40 transition"
+                className="rounded-lg p-1.5 text-ink2 hover:bg-accent-soft hover:text-accent-ink focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-40 transition"
               >
                 <TrashIcon className="h-4 w-4" />
               </button>
@@ -225,10 +225,10 @@ export const KeyProfileRow: React.FC<KeyProfileRowProps> = ({
 
       {/* ── Inline error alert when test fails or key cannot be loaded ── */}
       {testResult && !testResult.ok && (
-        <div className="border-t border-rose-200/80 bg-rose-50/90 px-3.5 py-2 flex items-start gap-2 text-xs text-rose-700 rounded-b-xl animate-in fade-in duration-150">
-          <ExclamationTriangleIcon className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+        <div className="border-t border-accent/30 bg-accent-soft/90 px-3.5 py-2 flex items-start gap-2 text-xs text-accent-ink rounded-b-xl animate-in fade-in duration-150">
+          <ExclamationTriangleIcon className="h-4 w-4 shrink-0 mt-0.5 text-accent-ink" />
           <div className="flex-1 min-w-0 leading-relaxed">
-            <span className="font-semibold block text-[11px] text-rose-800 mb-0.5">测试未通过</span>
+            <span className="font-semibold block text-[11px] text-accent-ink mb-0.5">测试未通过</span>
             <span className="break-words">{testResult.message}</span>
           </div>
         </div>
