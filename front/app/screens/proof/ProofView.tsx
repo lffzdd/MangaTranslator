@@ -12,6 +12,8 @@ import {
 } from "@/api/client";
 import { Button } from "@/ui/Button";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
+import { PIPELINE } from "@/screens/workspace/liveSteps";
+import { fetchStatusText } from "@/utils/fetchStatusText";
 import { usePageThumb } from "@/ui/usePageThumb";
 import { pageKind, KIND_BG } from "../workspace/pageKind";
 
@@ -695,10 +697,14 @@ export const ProofView: React.FC<ProofViewProps> = ({
               这一页翻译失败：{status?.error || "原因未知"}
             </div>
           )}
-          {(kind === "queue" || busy) && (
-            <div className="rounded-[10px] bg-sunk p-3 text-sm leading-relaxed text-ink2">
-              {busy ? (paused ? "这一页停在翻译中途，继续任务后会接着翻。" : "这一页正在翻译，完成后就能在这里修改。") : "这一页还没翻译。"}
-            </div>
+          {kind === "run" && status?.status ? (
+            <PageSteps status={status.status} progress={status.progress} />
+          ) : (
+            (kind === "queue" || busy) && (
+              <div className="rounded-[10px] bg-sunk p-3 text-sm leading-relaxed text-ink2">
+                {busy ? (paused ? "这一页停在翻译中途，继续任务后会接着翻。" : "这一页正在翻译，完成后就能在这里修改。") : "这一页还没翻译。"}
+              </div>
+            )
           )}
           {asideNote && <div className="rounded-[10px] bg-sunk p-3 text-sm leading-relaxed text-ink2">{asideNote}</div>}
           {editable &&
@@ -748,6 +754,37 @@ export const ProofView: React.FC<ProofViewProps> = ({
         </div>
       </aside>
       )}
+    </div>
+  );
+};
+
+/** Where the page being translated is in the pipeline: done steps ticked, the current one pulsing. */
+const PageSteps: React.FC<{ status: NonNullable<FileStatus["status"]>; progress: string | null }> = ({ status, progress }) => {
+  const at = PIPELINE.findIndex((stage) => stage.keys.includes(status));
+  const download = status === "model_download" ? fetchStatusText(status, progress, null, null) : null;
+  return (
+    <div className="flex flex-col gap-2.5 rounded-[10px] bg-sunk p-3 text-sm" aria-live="polite">
+      <div className="text-ink">这一页正在翻译，完成后就能在这里修改。</div>
+      <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {PIPELINE.map((stage, i) => {
+          const done = at >= 0 && i < at;
+          const now = i === at;
+          return (
+            <li key={stage.label} className={`flex items-center gap-2 ${now ? "font-bold text-ink" : done ? "text-ink2" : "text-ink2/60"}`}>
+              <span
+                className={`flex h-4 w-4 flex-none items-center justify-center rounded-full text-[10px] ${
+                  done ? "bg-ok text-on-main" : now ? "animate-pulse bg-main" : "border border-line"
+                }`}
+              >
+                {done ? "✓" : ""}
+              </span>
+              {stage.label}
+              {now && <span className="font-normal text-ink2">进行中…</span>}
+            </li>
+          );
+        })}
+      </ol>
+      {download && <div className="text-[13px] text-ink2">{download}</div>}
     </div>
   );
 };
