@@ -26,6 +26,6 @@ describe("parseVolumeNumber", () => {
 describe("volumeLabel", () => {
   it("falls back to position when the name has no number", () => {
     expect(volumeLabel("番外篇", 2)).toBe("第 3 本");
-    expect(volumeLabel("Title 6 - R", 2)).toBe("卷 6");
+    expect(volumeLabel("Title 6 - R", 2)).toBe("第 6 卷");
   });
 });

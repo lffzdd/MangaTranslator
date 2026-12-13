@@ -17,9 +17,11 @@ import { pageKind, KIND_BG } from "../workspace/pageKind";
 export interface ProofViewProps {
   backend: ReadyBackend | null;
   files: QueuedFile[];
+  /** The volume's pages are still being read, e.g. right after switching volumes. */
+  loadingPages?: boolean;
   fileStatuses: Map<string, FileStatus>;
   index: number;
-  /** "卷 2" or null for a single-volume work. */
+  /** "第 2 卷" or null for a single-volume work. */
   volumeName: string | null;
   /** A job owns this volume, so pages may change under the editor. */
   jobActive: boolean;
@@ -109,6 +111,7 @@ const StripItem = React.memo(function StripItem({
 export const ProofView: React.FC<ProofViewProps> = ({
   backend,
   files,
+  loadingPages = false,
   fileStatuses,
   index,
   volumeName,
@@ -341,6 +344,9 @@ export const ProofView: React.FC<ProofViewProps> = ({
   const directionOf = (region: TextRegion): "auto" | "h" | "v" =>
     region.direction === "h" || region.direction === "hr" ? "h" : region.direction === "v" || region.direction === "vr" ? "v" : "auto";
 
+  if (!file && loadingPages) {
+    return <div className="flex flex-1 items-center justify-center text-ink2">正在读取页面…</div>;
+  }
   if (!file) {
     return (
       <div className="flex flex-1 items-center justify-center text-ink2">

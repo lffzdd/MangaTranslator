@@ -25,8 +25,8 @@ export function parseVolumeNumber(name: string): number | null {
   return candidates.length > 0 ? candidates[candidates.length - 1] : null;
 }
 
-/** Short label for a volume: "卷 6" from its name, else "第 3 本" by position. */
+/** Short label for a volume: "第 6 卷" from its name, else "第 3 本" by position. */
 export function volumeLabel(name: string, index: number): string {
   const parsed = parseVolumeNumber(name);
-  return parsed !== null ? `卷 ${parsed}` : `第 ${index + 1} 本`;
+  return parsed !== null ? `第 ${parsed} 卷` : `第 ${index + 1} 本`;
 }

@@ -1097,6 +1097,29 @@ export function useProjectManager(
 
 
 
+  /** Drag-and-drop: put a volume at a position; the order becomes manual. */
+  const handleReorderVolume = useCallback(
+    async (volumeId: string, toIndex: number) => {
+      if (!activeProjectId || !activeProject) return;
+      const ordered = [...volumes].sort((a, b) => a.order - b.order);
+      const from = ordered.findIndex((volume) => volume.id === volumeId);
+      if (from < 0) return;
+      const target = Math.max(0, Math.min(ordered.length - 1, toIndex));
+      if (target === from) return;
+      const [moved] = ordered.splice(from, 1);
+      ordered.splice(target, 0, moved);
+      const reordered = normalizeVolumeOrder(ordered);
+      await saveVolumesBatchDB(reordered);
+      const updatedProject = { ...activeProject, volumeSortMode: "manual" as const, updatedAt: Date.now() };
+      await saveProjectDB(updatedProject);
+      setProjects((previous) =>
+        previous.map((project) => (project.id === updatedProject.id ? updatedProject : project))
+      );
+      setVolumes(reordered);
+    },
+    [activeProject, activeProjectId, volumes]
+  );
+
   const handleDeleteVolume = useCallback(
 
     async (volumeId: string) => {
@@ -1359,6 +1382,7 @@ export function useProjectManager(
     handleSetVolumeSortMode,
 
     handleMoveVolume,
+    handleReorderVolume,
 
     handleExportProject,
 

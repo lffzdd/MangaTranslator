@@ -162,8 +162,7 @@ const AppContent: React.FC<AppContentProps> = ({
     handleDeleteProject,
     handleRenameProject,
     handleRenameVolume,
-    handleSetVolumeSortMode,
-    handleMoveVolume,
+    handleReorderVolume,
     handleAddVolumeInputs,
     handleDeleteVolume,
     handleDashboardImport,
@@ -348,6 +347,9 @@ const AppContent: React.FC<AppContentProps> = ({
               onRemediationAction={handleRemediationAction}
               onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
               onAddVolumeInputs={handleAddVolumeInputs}
+              onRenameVolume={(volumeId, name) => void handleRenameVolume(volumeId, name)}
+              onReorderVolume={(volumeId, toIndex) => void handleReorderVolume(volumeId, toIndex)}
+              onDeleteVolume={(volumeId) => void handleDeleteVolume(volumeId)}
               onRenameProject={(title) => void handleRenameProject(activeProject!.id, title)}
               onChangeOutputFormat={handleChangeOutputFormat}
               onStart={(targets) => void start(targets)}

@@ -52,6 +52,9 @@ export interface WorkspaceProps {
   onRemediationAction: (action: Exclude<ErrorRecoveryAction, null>) => void;
   onSelectVolume: (volumeId: string) => void;
   onAddVolumeInputs: (files: File[]) => Promise<void>;
+  onRenameVolume: (volumeId: string, name: string) => void;
+  onReorderVolume: (volumeId: string, toIndex: number) => void;
+  onDeleteVolume: (volumeId: string) => void;
   onRenameProject: (title: string) => void;
   onChangeOutputFormat: (format: OutputFormat) => void;
   onStart: (files: QueuedFile[]) => void;
@@ -75,6 +78,20 @@ function blockedLabel(reason: string | null): string {
   if (reason.includes("暂不支持")) return "换一个翻译服务";
   return "参数未完成";
 }
+/** Below these window widths the volume list folds to a strip, so the page keeps its room. */
+const RAIL_AUTO_COLLAPSE_GRID = 1000;
+const RAIL_AUTO_COLLAPSE_PROOF = 1360;
+
+function useWindowWidth(): number {
+  const [width, setWidth] = useState(() => (typeof window === "undefined" ? 1440 : window.innerWidth));
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return width;
+}
+
 const CARD_CHROME = 62; // padding, status line and page number under the 3:4 thumbnail
 
 export const Workspace: React.FC<WorkspaceProps> = (props) => {
@@ -118,18 +135,23 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     [],
   );
   const appendInput = useRef<HTMLInputElement>(null);
+  const windowWidth = useWindowWidth();
 
   useEffect(() => {
     if (requestedFilter) setFilter(requestedFilter.filter);
   }, [requestedFilter]);
 
-  // A new volume or project starts clean.
+  // A new volume or project starts clean. Proofreading stays open across a volume
+  // switch (on the new volume's first page) and closes with another project.
+  const shownProjectRef = useRef(project.id);
   useEffect(() => {
+    const sameProject = shownProjectRef.current === project.id;
+    shownProjectRef.current = project.id;
     setFilter((current) => (requestedFilter && current === requestedFilter.filter ? current : "all"));
     setSelectedIds(new Set());
     lastSelectedRef.current = null;
     setErrorDetailsOpen(false);
-    setProofIndex(null);
+    setProofIndex((current) => (sameProject && current !== null ? 0 : null));
     gridRef.current?.scrollTo({ top: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, activeVolumeId]);
@@ -514,10 +536,40 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         </div>
       </div>
 
+      <div className="flex min-h-0 flex-1">
+        {volumes.length > 1 && (
+          <VolumeRail
+            volumes={volumes}
+            activeVolumeId={activeVolumeId}
+            activeStats={{ finished: counts.done, total: files.length, failed: counts.fail }}
+            runningVolumeId={jobActive ? runningVolumeId : null}
+            runningPaused={paused}
+            locked={jobActive}
+            autoCollapse={windowWidth < (proofIndex !== null ? RAIL_AUTO_COLLAPSE_PROOF : RAIL_AUTO_COLLAPSE_GRID)}
+            onSelect={props.onSelectVolume}
+            onAppend={() => appendInput.current?.click()}
+            onRename={props.onRenameVolume}
+            onReorder={props.onReorderVolume}
+            onDelete={props.onDeleteVolume}
+          />
+        )}
+        <input
+          ref={appendInput}
+          type="file"
+          multiple
+          hidden
+          accept="image/png,image/jpeg,image/bmp,image/webp,.cbz,.zip,.epub"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            if (picked.length > 0) void props.onAddVolumeInputs(picked);
+            e.target.value = "";
+          }}
+        />
       {proofIndex !== null ? (
         <ProofView
           backend={backend}
           files={files}
+          loadingPages={isLoadingPages}
           fileStatuses={fileStatuses}
           index={Math.min(proofIndex, Math.max(0, files.length - 1))}
           volumeName={activeVolume && volumes.length > 1 ? volumeLabel(activeVolume.name, activeIndex) : null}
@@ -536,32 +588,6 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           onPageRendered={bumpThumb}
         />
       ) : (
-      <div className="flex min-h-0 flex-1">
-        {volumes.length > 1 && (
-          <VolumeRail
-            volumes={volumes}
-            activeVolumeId={activeVolumeId}
-            activeStats={{ finished: counts.done, total: files.length }}
-            runningVolumeId={jobActive ? runningVolumeId : null}
-            runningPaused={paused}
-            locked={jobActive}
-            onSelect={props.onSelectVolume}
-            onAppend={() => appendInput.current?.click()}
-          />
-        )}
-        <input
-          ref={appendInput}
-          type="file"
-          multiple
-          hidden
-          accept="image/png,image/jpeg,image/bmp,image/webp,.cbz,.zip,.epub"
-          onChange={(e) => {
-            const picked = Array.from(e.target.files ?? []);
-            if (picked.length > 0) void props.onAddVolumeInputs(picked);
-            e.target.value = "";
-          }}
-        />
-
         <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-6 pt-[18px]">
           {/* Progress summary */}
           <div className="flex items-end gap-4">
@@ -784,8 +810,8 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             )}
           </div>
         </div>
+      )}
       </div>
-)}
       {confirmRemove && (
         <RemoveDialog
           count={selectedIds.size}
