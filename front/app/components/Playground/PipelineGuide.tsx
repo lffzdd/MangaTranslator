@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { STAGES, STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import { SETTING_GROUPS } from "@/screens/settings/schema";
+import { PipelineSample } from "./PipelineSample";
 
 interface PipelineGuideProps {
   /** The step to show; the page scrolls to it when it changes. */
@@ -8,8 +9,8 @@ interface PipelineGuideProps {
   onStageChange: (stage: StageId) => void;
   /** Opens 翻译参数 at this step's settings. */
   onOpenSettings: (group: string) => void;
-  /** Switches to 单页试跑 to see the step on a real page. */
-  onTryInLab: () => void;
+  /** Switches to 单页试跑 at this step; with the sample page loaded when asked. */
+  onTryInLab: (stage: StageId, withSample: boolean) => void;
 }
 
 /** 「翻译是怎么做的」: the pipeline as a flow, each step with its models, settings and fixes. */
@@ -62,7 +63,8 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
 
       {/* The step */}
       <div ref={detailRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto flex max-w-[860px] flex-col gap-5">
+        <div className="mx-auto grid max-w-[1280px] items-start gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(360px,440px)]">
+        <div className="flex min-w-0 flex-col gap-5">
           <header className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[13px] text-ink2">{current.always ? `第 ${current.n} 步` : "可选步骤"}</div>
@@ -73,10 +75,10 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
               {current.id !== "prepare" && (
                 <button
                   type="button"
-                  onClick={onTryInLab}
+                  onClick={() => onTryInLab(current.id, false)}
                   className="h-9 rounded-lg border border-line bg-panel px-3 text-sm text-ink hover:border-main"
                 >
-                  在真实页面上看
+                  用自己的图试
                 </button>
               )}
               {group && (
@@ -155,6 +157,11 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
               </button>
             )}
           </nav>
+        </div>
+
+        <aside className="lg:sticky lg:top-0">
+          <PipelineSample stage={current.id} onTryInLab={() => onTryInLab(current.id, true)} />
+        </aside>
         </div>
       </div>
     </div>

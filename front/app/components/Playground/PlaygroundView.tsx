@@ -33,6 +33,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
     setSubTab(intent.tab);
     if (intent.stage) setGuideStage(intent.stage);
   }, [intent]);
+  const [labRequest, setLabRequest] = useState<{ stage: StageId; withSample: boolean; nonce: number } | null>(null);
   const explain = (stage: StageId) => {
     setGuideStage(stage);
     setSubTab("guide");
@@ -123,7 +124,13 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
       {/* Main SubTab Content View */}
       {/* The single-page lab stays mounted so its trials survive a look at the explainer. */}
       <div className={subTab === "single" ? "contents" : "hidden"}>
-        <SinglePageLab backend={backend} projects={projects} activeProjectId={activeProjectId} onExplain={explain} />
+        <SinglePageLab
+          backend={backend}
+          projects={projects}
+          activeProjectId={activeProjectId}
+          onExplain={explain}
+          request={labRequest}
+        />
       </div>
       {subTab === "batch" && <BatchBenchmarkLab backend={backend} projects={projects} activeProjectId={activeProjectId} />}
       {subTab === "guide" && (
@@ -131,7 +138,10 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
           stage={guideStage}
           onStageChange={setGuideStage}
           onOpenSettings={onOpenSettings}
-          onTryInLab={() => setSubTab("single")}
+          onTryInLab={(stage, withSample) => {
+            setLabRequest({ stage, withSample, nonce: Date.now() });
+            setSubTab("single");
+          }}
         />
       )}
     </div>

@@ -1,0 +1,142 @@
+import React, { useEffect, useRef, useState } from "react";
+import { FALLBACK_FONTS, type FontItem } from "@/config";
+import type { TranslationSettings } from "@/types";
+import type { StageId } from "@/pipeline/stages";
+import { ALL_ROWS, SETTING_GROUPS, changedKeys, type SettingRow } from "@/screens/settings/schema";
+import { SettingRowControl } from "@/screens/settings/SettingRowControl";
+import { backendHeaders, type BackendState } from "@/utils/backend";
+import { getAvailableModels } from "@/utils/modelService";
+
+export interface SettingChange {
+  label: string;
+  from: string;
+  to: string;
+}
+
+/** A value as the settings list shows it: the option's label, 开/关, or the number. */
+export function displayValue(row: SettingRow, value: unknown, fonts: FontItem[] = FALLBACK_FONTS): string {
+  const control = row.control;
+  if (control.type === "toggle") return value ? "开" : "关";
+  if (control.type === "select") {
+    const options = control.options === "fonts" ? fonts.map((f) => ({ value: f.path, label: f.name })) : control.options;
+    const hit = options.find((o) => String(o.value) === String(value));
+    if (hit) return hit.label;
+  }
+  if (value === undefined || value === null || value === "") return "（空）";
+  const text = String(value);
+  return text.length > 16 ? `${text.slice(0, 15)}…` : text;
+}
+
+/** What a trial changed relative to where it started, in the settings' own words. */
+export function describeChanges(settings: TranslationSettings, baseline: TranslationSettings): SettingChange[] {
+  const changed = changedKeys(settings, baseline);
+  return ALL_ROWS.filter((row) => changed.has(row.key)).map((row) => ({
+    label: row.label,
+    from: displayValue(row, baseline[row.key]),
+    to: displayValue(row, settings[row.key]),
+  }));
+}
+
+interface TrialSettingsProps {
+  backend: BackendState;
+  value: TranslationSettings;
+  baseline: TranslationSettings;
+  onChange: (key: keyof TranslationSettings, value: unknown) => void;
+  /** Scrolls to this step's group and opens it; nonce re-triggers the same step. */
+  focus: { stage: StageId; nonce: number } | null;
+  /** Key picker for the chosen translator, rendered under its row. */
+  keyPicker?: React.ReactNode;
+  disabled?: boolean;
+}
+
+/** Every setting of one trial, grouped by pipeline step, each group folded until opened. */
+export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, baseline, onChange, focus, keyPicker, disabled }) => {
+  const [open, setOpen] = useState<Set<string>>(() => new Set(["translate"]));
+  const [fonts, setFonts] = useState<FontItem[]>(FALLBACK_FONTS);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const changed = changedKeys(value, baseline);
+
+  useEffect(() => {
+    if (backend.status !== "ready") return;
+    let alive = true;
+    fetch(`${backend.baseUrl}/v1/fonts`, { headers: backendHeaders(backend) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (alive && data && Array.isArray(data.fonts) && data.fonts.length > 0) setFonts(data.fonts);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
+
+  useEffect(() => {
+    if (!focus) return;
+    const group = SETTING_GROUPS.find((g) => g.stage === focus.stage);
+    if (!group) return;
+    setOpen((current) => new Set(current).add(group.id));
+    requestAnimationFrame(() => {
+      const element = rootRef.current?.querySelector(`[data-trial-group="${group.id}"]`);
+      element?.scrollIntoView({ block: "start", behavior: "smooth" });
+      element?.classList.add("ring-2", "ring-main/50");
+      window.setTimeout(() => element?.classList.remove("ring-2", "ring-main/50"), 900);
+    });
+  }, [focus]);
+
+  const toggle = (id: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  return (
+    <div ref={rootRef} className={`flex flex-col gap-1.5 ${disabled ? "pointer-events-none opacity-60" : ""}`}>
+      {SETTING_GROUPS.map((group) => {
+        const rows = group.rows.filter((row) => !row.visible || row.visible(value));
+        const groupChanged = group.rows.filter((row) => changed.has(row.key)).length;
+        const isOpen = open.has(group.id);
+        return (
+          <section key={group.id} data-trial-group={group.id} className="scroll-mt-2 rounded-lg border border-line bg-panel transition-shadow">
+            <button
+              type="button"
+              onClick={() => toggle(group.id)}
+              aria-expanded={isOpen}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-line/40"
+            >
+              <span className={`text-[10px] text-ink2 transition-transform ${isOpen ? "rotate-90" : ""}`}>▶</span>
+              <span className="text-[13px] font-bold text-ink">{group.name}</span>
+              <span className="min-w-0 flex-1 truncate text-xs text-ink2">{group.note}</span>
+              {groupChanged > 0 && (
+                <span className="shrink-0 rounded-full bg-accent-soft px-1.5 text-[11px] font-bold text-accent-ink">改 {groupChanged}</span>
+              )}
+            </button>
+            {isOpen && (
+              <div className="border-t border-sunk px-2.5 pb-1">
+                {rows.map((row) => (
+                  <React.Fragment key={row.key}>
+                    <SettingRowControl
+                      row={row}
+                      stacked
+                      idPrefix="trial"
+                      value={value[row.key]}
+                      changed={changed.has(row.key)}
+                      fonts={fonts}
+                      models={
+                        row.key === "llmModel" ? { models: getAvailableModels(value.translator).models, busy: false, error: null } : undefined
+                      }
+                      onChange={(next) => onChange(row.key, next)}
+                      onReset={() => onChange(row.key, baseline[row.key])}
+                    />
+                    {row.key === "translator" && keyPicker && <div className="border-b border-sunk py-2">{keyPicker}</div>}
+                  </React.Fragment>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+};

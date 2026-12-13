@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 
 /** What a trial kept from each step, fetched before the trial page is removed. */
@@ -17,6 +17,8 @@ export interface TrialSteps {
   maskOverlayUrl: string | null;
   /** The page after inpainting, before text is drawn. */
   baseUrl: string | null;
+  /** The page after colorizing/upscaling; null when no preprocessing ran. */
+  preparedUrl?: string | null;
 }
 
 interface StepViewerProps {
@@ -25,8 +27,13 @@ interface StepViewerProps {
   steps: TrialSteps | null;
   phaseBreakdown: Record<string, number>;
   onExplain?: (stage: StageId) => void;
+  /** Called when the user picks a step, so the settings can follow. */
+  onStepChange?: (stage: StageId) => void;
+  /** For a rerun: the steps before this one were reused from an earlier trial. */
+  reusedBefore?: StageId;
 }
 
+const PREPARE_STEP = { stage: "prepare" as StageId, phase: "preprocessing" };
 const VIEW_STEPS: Array<{ stage: StageId; phase: string }> = [
   { stage: "detect", phase: "detection" },
   { stage: "ocr", phase: "ocr" },
@@ -41,17 +48,38 @@ const seconds = (ms: number | undefined) => (ms === undefined ? "" : ms < 1000 ?
 const DIRECTION: Record<string, string> = { h: "横排", hr: "横排（右起）", v: "竖排", vr: "竖排", auto: "自动" };
 
 /** One trial, step by step: what each step found or produced on this page. */
-export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, steps, phaseBreakdown, onExplain }) => {
+export const StepViewer: React.FC<StepViewerProps> = ({
+  sourceUrl,
+  resultUrl,
+  steps,
+  phaseBreakdown,
+  onExplain,
+  onStepChange,
+  reusedBefore,
+}) => {
+  const viewSteps = steps?.preparedUrl ? [PREPARE_STEP, ...VIEW_STEPS] : VIEW_STEPS;
   const [at, setAt] = useState(0);
+  const picked = useRef(false);
+  const onStepChangeRef = useRef(onStepChange);
+  onStepChangeRef.current = onStepChange;
+  useEffect(() => {
+    // Not on mount: opening a trial should not move the settings column.
+    if (!picked.current) return;
+    onStepChangeRef.current?.(viewSteps[at].stage);
+  }, [at]);
+  const pick = (next: number | ((i: number) => number)) => {
+    picked.current = true;
+    setAt(next);
+  };
   const [hover, setHover] = useState<string | null>(null);
-  const current = VIEW_STEPS[at];
+  const current = viewSteps[Math.min(at, viewSteps.length - 1)];
   const stage = STAGE_BY_ID[current.stage];
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [role=listbox]")) return;
-      if (event.key === "ArrowRight") setAt((i) => Math.min(VIEW_STEPS.length - 1, i + 1));
-      if (event.key === "ArrowLeft") setAt((i) => Math.max(0, i - 1));
+      if (event.key === "ArrowRight") pick((i) => Math.min(viewSteps.length - 1, i + 1));
+      if (event.key === "ArrowLeft") pick((i) => Math.max(0, i - 1));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -64,7 +92,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, st
       ? resultUrl
       : current.stage === "inpaint"
       ? steps?.baseUrl ?? null
-      : sourceUrl;
+      : steps?.preparedUrl ?? sourceUrl;
   const canvas = steps?.canvas;
   const showLines = current.stage === "detect" || current.stage === "ocr";
   const showBoxes = current.stage === "merge" || current.stage === "translate";
@@ -73,7 +101,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, st
     <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
       {/* Step bar */}
       <div className="flex flex-none flex-wrap items-center gap-0.5" role="tablist" aria-label="处理步骤">
-        {VIEW_STEPS.map((step, i) => {
+        {viewSteps.map((step, i) => {
           const s = STAGE_BY_ID[step.stage];
           const active = i === at;
           return (
@@ -82,7 +110,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, st
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setAt(i)}
+                onClick={() => pick(i)}
                 title={`${s.does}（← → 切换）`}
                 className={`flex flex-col items-start rounded-lg px-2 py-1 text-left text-[12px] leading-tight ${
                   active ? "bg-main text-on-main" : "bg-panel text-ink hover:bg-line/70"
@@ -92,7 +120,9 @@ export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, st
                   {s.n} {s.name}
                 </span>
                 <span className={`text-[10.5px] tabular-nums ${active ? "text-on-main/80" : "text-ink2"}`}>
-                  {seconds(phaseBreakdown[step.phase]) || s.short}
+                  {reusedBefore && i < viewSteps.findIndex((v) => v.stage === reusedBefore)
+                    ? "沿用"
+                    : seconds(phaseBreakdown[step.phase]) || s.short}
                 </span>
               </button>
             </React.Fragment>
@@ -186,6 +216,8 @@ export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, st
             <div className="mb-1.5 font-bold text-ink">这一页</div>
             {!steps ? (
               <span className="text-ink2">没有拿到这一步的数据。</span>
+            ) : current.stage === "prepare" ? (
+              <span>上色或放大后的页面。后面每一步都在这张图上做，框的位置也以它为准。</span>
             ) : current.stage === "detect" ? (
               <span>找到 {lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。</span>
             ) : current.stage === "ocr" ? (

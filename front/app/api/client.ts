@@ -340,7 +340,7 @@ export type RegionPatch = components["schemas"]["RegionPatchPayload"];
 export type PageRenderResult = components["schemas"]["PageRenderResponse"];
 
 /** An intermediate image of a translated page; null when the engine did not keep it. */
-export async function fetchPageStep(backend: ReadyBackend, pageId: string, step: "mask" | "base"): Promise<Blob | null> {
+export async function fetchPageStep(backend: ReadyBackend, pageId: string, step: "prepared" | "mask" | "base"): Promise<Blob | null> {
   const response = await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/steps/${step}`, {
     headers: headers(backend),
     cache: "no-store",

@@ -6,17 +6,22 @@ import { PhaseTimingBar } from "./PhaseTimingBar";
 import { LabCredentialPicker } from "./LabCredentialPicker";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
-import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, TranslatorKey } from "@/types";
+import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
 import { createTranslationJob, streamJobEvents, fetchPageBlob, fetchPageStep, getPageRegions, uploadPage, removePage, type ReadyBackend } from "@/api/client";
 import { StepViewer, maskToOverlay, type TrialSteps } from "./StepViewer";
-import type { StageId } from "@/pipeline/stages";
+import { sampleFile } from "./PipelineSample";
+import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { SETTING_GROUPS, changedKeys } from "@/screens/settings/schema";
 import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
-import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
+import { getTranslatorLabel, needsManagedKey } from "@/config";
 import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { volumeLabel } from "@/utils/volumeLabel";
-import { addUserPreset } from "@/utils/userPresets";
+import { addUserPreset, loadUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
+import { buildConfigPayload } from "@/utils/translationConfig";
+import { BUILTIN_PRESETS } from "@/screens/settings/presets";
+import { TrialSettings, describeChanges, type SettingChange } from "./TrialSettings";
 
 interface Snapshot {
   id: string;
@@ -30,6 +35,46 @@ interface Snapshot {
   /** The picture this trial ran on (the source can change afterwards). */
   sourceUrl: string;
   steps: TrialSteps | null;
+  /** Everything the trial ran with, and what it changed from where it started. */
+  settings: TranslationSettings;
+  baselineName: string;
+  changes: SettingChange[];
+  /** The picture it ran on, to tell whether a later run can reuse its steps. */
+  source: File | Blob;
+  /** Set when this trial reused an earlier one's steps up to this one. */
+  rerun?: { from: StageId; parentLabel: string };
+}
+
+/** Steps a trial can be rerun from, in pipeline order, with the engine's stage name. */
+const RERUN_STAGES: Array<{ stage: StageId; engine: string }> = [
+  { stage: "mask", engine: "mask" },
+  { stage: "inpaint", engine: "inpainting" },
+  { stage: "render", engine: "render" },
+];
+const STAGE_ORDER: StageId[] = ["prepare", "detect", "ocr", "merge", "translate", "mask", "inpaint", "render"];
+const ENGINE_PHASES: Record<StageId, string[]> = {
+  prepare: ["decode", "preprocessing"],
+  detect: ["detection"],
+  ocr: ["ocr"],
+  merge: ["text_merge"],
+  translate: ["translation"],
+  mask: ["mask"],
+  inpaint: ["inpainting"],
+  render: ["rendering"],
+};
+
+/**
+ * The earliest step a change of settings affects, or null when nothing that
+ * changes the picture differs (运行速度 settings never do).
+ */
+function firstAffectedStage(settings: TranslationSettings, previous: TranslationSettings): StageId | null {
+  const changed = changedKeys(settings, previous);
+  let first: StageId | null = null;
+  for (const group of SETTING_GROUPS) {
+    if (!group.stage || !group.rows.some((row) => changed.has(row.key))) continue;
+    if (first === null || STAGE_ORDER.indexOf(group.stage) < STAGE_ORDER.indexOf(first)) first = group.stage;
+  }
+  return first;
 }
 
 interface SinglePageLabProps {
@@ -38,43 +83,84 @@ interface SinglePageLabProps {
   activeProjectId?: string | null;
   /** Opens the explainer at a step. */
   onExplain?: (stage: StageId) => void;
+  /** From the explainer: open this step's settings, optionally with the sample page loaded. */
+  request?: { stage: StageId; withSample: boolean; nonce: number } | null;
 }
 
 export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   onExplain,
+  request,
   backend,
   projects,
   activeProjectId,
 }) => {
   // Shared by both lab tabs, so switching tabs keeps the same layout.
   const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
-  const {
-    translator,
-    llmModel,
-    pipelineMode,
-    inpainter: workspaceInpainter,
-    maskDilationOffset: workspaceMaskDilation,
-    renderTextDirection: workspaceDirection,
-    currentSettings,
-    buildTranslationConfig,
-    activeKeyProfileId,
-  } = useSettings();
+  const { currentSettings, activeKeyProfileId } = useSettings();
 
-  // Trial-scoped engine, model and credential. Keeping them local is what makes
-  // a trial reproducible: switching engines here no longer unbinds the
-  // workspace's key or clears its model selection.
-  const [trialTranslator, setTrialTranslator] = useState<TranslatorKey>(translator);
-  const [trialModel, setTrialModel] = useState<string>(llmModel);
+  // Every setting of a trial lives here, starting from 翻译参数 or a preset.
+  // Experimenting must never change a project's settings; keep a result with 存为预设.
+  const [baseline, setBaseline] = useState<{ id: string; name: string; settings: TranslationSettings }>(() => ({
+    id: "current",
+    name: "当前翻译参数",
+    settings: { ...currentSettings },
+  }));
+  const [trial, setTrial] = useState<TranslationSettings>(() => ({ ...currentSettings }));
   const [trialCredential, setTrialCredential] = useState<CredentialBinding | null>(null);
-  // Inpaint and layout knobs are trial-scoped too: experimenting here must not
-  // silently change a project's settings. Keep a result with 存为预设.
-  const [inpainter, setInpainter] = useState<string>(workspaceInpainter);
-  const [maskDilationOffset, setMaskDilationOffset] = useState<number>(workspaceMaskDilation);
-  const [renderTextDirection, setRenderTextDirection] = useState<string>(workspaceDirection);
+  const [settingsFocus, setSettingsFocus] = useState<{ stage: StageId; nonce: number } | null>(null);
   const [presetName, setPresetName] = useState("");
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [userPresets, setUserPresets] = useState<PresetProfile[]>(() => loadUserPresets());
+  useEffect(() => {
+    const reload = () => setUserPresets(loadUserPresets());
+    window.addEventListener(USER_PRESETS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(USER_PRESETS_CHANGED_EVENT, reload);
+  }, []);
+  useEffect(() => {
+    if (!request) return;
+    setSettingsFocus({ stage: request.stage, nonce: request.nonce });
+    if (!request.withSample) return;
+    let alive = true;
+    void sampleFile()
+      .then((file) => {
+        if (!alive) return;
+        setSourceFile(file);
+        setSourceFileName(file.name);
+        setSelectedPageId("");
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [request]);
+  const trialTranslator = trial.translator;
+  const trialModel = trial.llmModel ?? "";
+  const pipelineMode = trial.pipelineMode ?? "translate";
+  const pendingChanges = useMemo(() => describeChanges(trial, baseline.settings), [trial, baseline]);
 
-  const trialModels = useMemo(() => getAvailableModels(trialTranslator).models, [trialTranslator]);
+  const startFrom = (id: string) => {
+    const preset = [...BUILTIN_PRESETS, ...userPresets].find((p) => p.id === id);
+    const settings: TranslationSettings = preset
+      ? { ...currentSettings, ...preset.settings, activeKeyProfileId: currentSettings.activeKeyProfileId }
+      : { ...currentSettings };
+    setBaseline({ id: preset?.id ?? "current", name: preset?.name ?? "当前翻译参数", settings });
+    setTrial(settings);
+    if (settings.translator !== trial.translator) setTrialCredential(null);
+  };
+
+  const changeSetting = (key: keyof TranslationSettings, value: unknown) => {
+    setTrial((current) => {
+      const next = { ...current, [key]: value } as TranslationSettings;
+      if (key === "translator") {
+        // A key and a model name both belong to one provider.
+        const models = getAvailableModels(value as TranslatorKey).models;
+        if (!models.includes(next.llmModel ?? "")) next.llmModel = models[0] ?? "";
+      }
+      return next;
+    });
+    if (key === "translator") setTrialCredential(null);
+  };
+
   const trialCredentialHandle = credentialFor(trialCredential, trialTranslator);
   const trialReadiness = getTranslationReadiness(
     pipelineMode,
@@ -243,7 +329,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   };
 
   // Run single-page trial
-  const handleRunTrial = async () => {
+  const handleRunTrial = async (rerun?: { parent: Snapshot; stage: StageId }) => {
     if (!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart) return;
     setIsRunning(true);
     setCurrentPhase("preprocessing");
@@ -271,17 +357,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       uploaded = true;
 
       // 2. Build configuration snapshot (trial-scoped engine/model overrides)
-      const fullConfig = JSON.parse(
-        buildTranslationConfig({
-          translator: trialTranslator,
-          llmModel: trialModel,
-          inpainter,
-          maskDilationOffset,
-          renderTextDirection,
-        })
-      ) as Record<string, unknown>;
-      // Ask the engine to keep each step's output so the trial can be viewed step by step.
+      const trialSettings = trial;
+      const trialChanges = pendingChanges;
+      const fullConfig = buildConfigPayload(trialSettings);
+      // Ask the engine to keep each step's output so the trial can be viewed
+      // step by step, and rerun from a later step.
+      const snapshotId = `snap-${Date.now()}`;
       fullConfig.keepSteps = true;
+      fullConfig.trialId = snapshotId;
+      if (rerun) {
+        const engineStage = RERUN_STAGES.find((r) => r.stage === rerun.stage)!.engine;
+        fullConfig.resumeFrom = { trialId: rerun.parent.id, stage: engineStage };
+      }
       const job = await createTranslationJob(readyBackend, {
         projectId: null,
         pageIds: [trialPageId],
@@ -323,6 +410,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       );
 
       if (jobFailed || failureMessage) {
+        if (rerun && (failureMessage as string | null)?.includes("no longer kept")) {
+          throw new Error("这次试跑的前几步已经不在引擎内存里了（引擎重启过，或之后又试跑了很多次），请整页重跑。");
+        }
         throw new Error(friendlyTranslationError(failureMessage || "试跑任务未成功完成"));
       }
 
@@ -338,11 +428,14 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       // 4b. What each step produced; the trial page is removed right after this.
       let steps: TrialSteps | null = null;
       try {
-        const [regions, mask, base] = await Promise.all([
+        const [regions, mask, base, prepared] = await Promise.all([
           getPageRegions(readyBackend, trialPageId),
           fetchPageStep(readyBackend, trialPageId, "mask").catch(() => null),
           fetchPageStep(readyBackend, trialPageId, "base").catch(() => null),
+          fetchPageStep(readyBackend, trialPageId, "prepared").catch(() => null),
         ]);
+        const preparedUrl = prepared ? URL.createObjectURL(prepared) : null;
+        if (preparedUrl) blobUrlsRef.current.add(preparedUrl);
         const maskOverlayUrl = mask ? await maskToOverlay(mask) : null;
         const baseUrl = base ? URL.createObjectURL(base) : null;
         for (const url of [maskOverlayUrl, baseUrl]) if (url) blobUrlsRef.current.add(url);
@@ -358,6 +451,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           })),
           maskOverlayUrl,
           baseUrl,
+          preparedUrl,
         };
       } catch (error) {
         console.warn("Could not read the trial's intermediate steps:", error);
@@ -365,11 +459,27 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
       // 5. Create new snapshot
       const snapshotNumber = snapshots.length + 1;
+      if (rerun) {
+        // Steps before the rerun were reused: keep the parent's times for them.
+        const reused = STAGE_ORDER.slice(0, STAGE_ORDER.indexOf(rerun.stage)).flatMap((stage) => ENGINE_PHASES[stage]);
+        const earlier = Object.fromEntries(
+          Object.entries(rerun.parent.phaseBreakdown).filter(([phase]) => reused.includes(phase) && phase !== "decode")
+        );
+        phaseBreakdown = { ...earlier, ...phaseBreakdown };
+      }
       const newSnapshot: Snapshot = {
-        id: `snap-${Date.now()}`,
+        id: snapshotId,
+        source: sourceFile,
+        rerun: rerun ? { from: rerun.stage, parentLabel: rerun.parent.label.split(" · ")[0] } : undefined,
         createdAt: Date.now(),
-        label: `第 ${snapshotNumber} 次 · ${getTranslatorLabel(trialTranslator)}`,
-        configSummary: `${trialTranslator}${trialModel ? ` · ${trialModel}` : ""} | ${inpainter} | 掩码: ${maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset}`,
+        label: `第 ${snapshotNumber} 次 · ${getTranslatorLabel(trialSettings.translator)}`,
+        configSummary:
+          trialChanges.length === 0
+            ? `${baseline.name}，未改动`
+            : trialChanges.map((c) => `${c.label} ${c.to}`).join(" · "),
+        baselineName: baseline.name,
+        changes: trialChanges,
+        settings: trialSettings,
         totalDurationMs: durationMs,
         phaseBreakdown: phaseBreakdown,
         resultBlob,
@@ -400,6 +510,14 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   };
 
   const activeSnapshot = snapshots.find((s) => s.id === activeSnapshotId) || snapshots[0] || null;
+  // Only the steps after the earliest changed one need to run again.
+  const rerunPlan = useMemo(() => {
+    // Translation is never rerun, so the key does not matter here.
+    if (!activeSnapshot || activeSnapshot.source !== sourceFile) return null;
+    const stage = firstAffectedStage(trial, activeSnapshot.settings);
+    if (!stage || !RERUN_STAGES.some((r) => r.stage === stage)) return null;
+    return { parent: activeSnapshot, stage };
+  }, [activeSnapshot, sourceFile, trial]);
   const compareSnapshot = snapshots.find((s) => s.id === compareSnapshotId) || null;
 
   return (
@@ -478,125 +596,91 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         {/* Trial settings */}
-        <div className="space-y-3 px-4 py-3.5">
+        <div className="space-y-2.5 px-4 py-3.5">
           <div>
             <div className="text-[13px] font-bold text-ink">2　这次用的参数</div>
-            <div className="mt-0.5 text-xs text-ink2">只影响试跑，不改作品的设置。</div>
+            <div className="mt-0.5 text-xs text-ink2">全部参数都能改，只影响试跑，不改作品的设置。</div>
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-xs font-medium text-ink2">翻译服务</span>
+            <span className="text-xs font-medium text-ink2">从哪套参数开始</span>
             <Select
               size="sm"
-              aria-label="翻译服务"
-              value={trialTranslator}
-              disabled={pipelineMode !== "translate"}
-              onChange={(nextValue) => {
-                const next = nextValue as TranslatorKey;
-                setTrialTranslator(next);
-                // A key and a model name both belong to one provider.
-                setTrialCredential(null);
-                setTrialModel((current) => (getAvailableModels(next).models.includes(current) ? current : ""));
-              }}
+              aria-label="从哪套参数开始"
+              value={baseline.id}
+              onChange={startFrom}
               options={[
-                ...cloudTranslators.map((key) => ({
-                  value: key,
-                  label: getTranslatorLabel(key),
-                  hint: unsupportedCredentialTranslators.includes(key) ? "桌面版暂不能保存它的 Key" : undefined,
-                  disabled: unsupportedCredentialTranslators.includes(key),
-                })),
-                { value: "offline", label: getTranslatorLabel("offline") },
-                { value: "none", label: getTranslatorLabel("none") },
-              ]}
-            />
-            {pipelineMode !== "translate" ? (
-              <p className="text-xs text-warn">当前设置只去字、不翻译，试跑不会用到翻译服务。</p>
-            ) : null}
-          </div>
-
-          {pipelineMode === "translate" && needsManagedKey(trialTranslator) ? (
-            <LabCredentialPicker
-              provider={trialTranslator}
-              value={trialCredential}
-              onChange={setTrialCredential}
-              preferredProfileId={activeKeyProfileId}
-              disabled={isRunning}
-            />
-          ) : null}
-
-          {pipelineMode === "translate" && trialModels.length > 0 ? (
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-ink2">模型</span>
-              <Select
-                size="sm"
-                aria-label="模型"
-                value={trialModel}
-                onChange={setTrialModel}
-                options={[{ value: "", label: "用引擎默认的模型" }, ...trialModels.map((model) => ({ value: model, label: model }))]}
-              />
-            </div>
-          ) : null}
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-ink2">去字模型</span>
-            <Select
-              size="sm"
-              aria-label="去字模型"
-              value={inpainter}
-              onChange={setInpainter}
-              options={[
-                { value: "lama_mpe", label: "LaMa MPE", hint: "适合大多数日漫，速度快" },
-                { value: "lama_large", label: "LaMa Large", hint: "细节更好，慢一些" },
-                { value: "none", label: "不修", hint: "只把要擦的地方涂白" },
+                { value: "current", label: "当前翻译参数" },
+                ...BUILTIN_PRESETS.map((p) => ({ value: p.id, label: p.name, hint: p.description })),
+                ...userPresets.map((p) => ({ value: p.id, label: p.name, hint: p.description ?? "我的预设" })),
               ]}
             />
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex justify-between text-xs font-medium text-ink2">
-              <span>遮罩外扩</span>
-              <span className="tabular-nums text-ink">{maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset} px</span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="60"
-              step="1"
-              value={maskDilationOffset}
-              aria-label="遮罩外扩"
-              onChange={(e) => setMaskDilationOffset(parseInt(e.target.value, 10))}
-              className="h-1.5 w-full cursor-pointer accent-main"
-            />
-            <div className="flex justify-between text-xs text-ink2">
-              <span>小：保留线稿</span>
-              <span>大：不留文字残边</span>
-            </div>
+          <div className="flex items-center justify-between text-xs">
+            <span className={pendingChanges.length > 0 ? "font-bold text-accent-ink" : "text-ink2"}>
+              {pendingChanges.length > 0 ? `改了 ${pendingChanges.length} 项` : "还没有改动"}
+            </span>
+            {pendingChanges.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTrial(baseline.settings);
+                  setTrialCredential(null);
+                }}
+                className="font-bold text-main hover:underline"
+              >
+                全部恢复
+              </button>
+            )}
           </div>
 
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-ink2">排版方向</span>
-            <Select
-              size="sm"
-              aria-label="排版方向"
-              value={renderTextDirection}
-              onChange={setRenderTextDirection}
-              options={[
-                { value: "auto", label: "自动", hint: "跟随气泡形状" },
-                { value: "horizontal", label: "横排" },
-                { value: "vertical", label: "竖排" },
-              ]}
-            />
-          </div>
+          <TrialSettings
+            backend={backend}
+            value={trial}
+            baseline={baseline.settings}
+            onChange={changeSetting}
+            focus={settingsFocus}
+            disabled={isRunning}
+            keyPicker={
+              pipelineMode === "translate" && needsManagedKey(trialTranslator) ? (
+                <LabCredentialPicker
+                  provider={trialTranslator}
+                  value={trialCredential}
+                  onChange={setTrialCredential}
+                  preferredProfileId={activeKeyProfileId}
+                  disabled={isRunning}
+                />
+              ) : null
+            }
+          />
         </div>
         </div>
 
         {/* Bottom Run Action Button (pinned outside scroll container so it never covers controls) */}
         <div className="shrink-0 p-3.5 bg-sunk border-t border-line/80 space-y-2">
+          {rerunPlan && !isRunning && (
+            <button
+              type="button"
+              onClick={() => void handleRunTrial(rerunPlan)}
+              disabled={!sourceFile || backend.status !== "ready" || !trialReadiness.canStart}
+              title="只重跑受改动影响的步骤，前面的步骤沿用这次试跑的结果"
+              className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 disabled:opacity-50 text-on-main font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
+            >
+              <Icon icon="carbon:redo" className="w-4 h-4" />
+              从「{STAGE_BY_ID[rerunPlan.stage].n} {STAGE_BY_ID[rerunPlan.stage].name}」重跑
+              <span className="font-normal text-on-main/75">· 沿用{rerunPlan.parent.label.split(" · ")[0]}的前几步</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleRunTrial}
+            onClick={() => void handleRunTrial()}
             disabled={!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart}
-            className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-on-main font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
+            className={`w-full rounded-xl text-[13px] font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
+              rerunPlan && !isRunning
+                ? "py-1.5 text-main hover:bg-line/60"
+                : "py-2.5 bg-main hover:bg-main/90 active:scale-98 text-on-main shadow-xs"
+            }`}
           >
             {isRunning ? (
               <>
@@ -605,8 +689,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </>
             ) : (
               <>
-                <Icon icon="carbon:flash-filled" className="w-4 h-4 text-warn/70" />
-                试跑这一页
+                <Icon icon="carbon:flash-filled" className={`w-4 h-4 ${rerunPlan ? "" : "text-warn/70"}`} />
+                {rerunPlan ? "整页重跑" : "试跑这一页"}
               </>
             )}
           </button>
@@ -730,6 +814,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               steps={activeSnapshot.steps}
               phaseBreakdown={activeSnapshot.phaseBreakdown}
               onExplain={onExplain}
+              onStepChange={(stage) => setSettingsFocus({ stage, nonce: Date.now() })}
+              reusedBefore={activeSnapshot.rerun?.from}
             />
           ) : compareMode === "slider" ? (
             /* Slider / Curtain Mode */
@@ -871,12 +957,28 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 >
                   <div className="flex items-center justify-between text-[13px]">
                     <span className="font-bold text-ink truncate">{snap.label}</span>
-                    <span className="font-mono text-xs font-semibold text-main">
-                      {snap.totalDurationMs}ms
+                    <span className="text-xs font-semibold tabular-nums text-main">
+                      {(snap.totalDurationMs / 1000).toFixed(1)} 秒
                     </span>
                   </div>
 
-                  <div className="text-xs text-ink truncate">{snap.configSummary}</div>
+                  <div className="text-xs text-ink2">
+                    {snap.rerun
+                      ? `沿用${snap.rerun.parentLabel}，从「${STAGE_BY_ID[snap.rerun.from].n} ${STAGE_BY_ID[snap.rerun.from].name}」重跑`
+                      : `从「${snap.baselineName}」开始${snap.changes.length === 0 ? "，未改动" : ""}`}
+                  </div>
+                  {snap.changes.length > 0 && (
+                    <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
+                      {snap.changes.map((change) => (
+                        <li key={change.label} className="flex gap-1">
+                          <span className="shrink-0 text-ink">{change.label}</span>
+                          <span className="min-w-0 truncate text-ink2" title={`${change.from} → ${change.to}`}>
+                            {change.from} → <span className="font-bold text-accent-ink">{change.to}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
 
                   <PhaseTimingBar
                     phaseBreakdown={snap.phaseBreakdown}
@@ -897,19 +999,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               event.preventDefault();
               const name = presetName.trim();
               if (!name) return;
-              addUserPreset(
-                name,
-                {
-                  ...currentSettings,
-                  translator: trialTranslator,
-                  llmModel: trialModel,
-                  inpainter,
-                  maskDilationOffset,
-                  renderTextDirection,
-                  activeKeyProfileId: undefined,
-                },
-                "来自调参实验室"
-              );
+              addUserPreset(name, { ...activeSnapshot.settings, activeKeyProfileId: undefined }, "来自调参实验室");
               setPresetName("");
               setPresetNotice(`已保存预设「${name}」，在「翻译参数」顶部的预设里选用。`);
             }}
