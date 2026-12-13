@@ -162,6 +162,9 @@ def main() -> None:
             "--locked",
             "--no-emit-project",
             "--no-dev",
+            # torch/torchvision come from the PyTorch CUDA index on Windows and
+            # Linux; pip only sees PyPI unless the index URLs are emitted.
+            "--emit-index-url",
             "--format",
             "requirements.txt",
             "--output-file",
