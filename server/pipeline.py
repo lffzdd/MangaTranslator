@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import asyncio
 import contextlib
 import io
@@ -53,6 +54,14 @@ def _encode_mask(mask: Any) -> bytes | None:
     return encoded.tobytes() if ok else None
 
 
+def _encode_rgb(image: Any) -> bytes | None:
+    import cv2
+    import numpy as np
+
+    ok, encoded = cv2.imencode(".png", cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR))
+    return encoded.tobytes() if ok else None
+
+
 @dataclass(frozen=True, slots=True)
 class PageOutput:
     """A translated page plus what is needed to re-render it after edits.
@@ -66,6 +75,9 @@ class PageOutput:
     #: The final inpainting mask (white = repainted), kept only when the job
     #: config asks for ``keepSteps`` (lab trials that show each step).
     mask: bytes | None = None
+    #: The page after colorizing/upscaling, the image every later step works
+    #: on; kept with ``keepSteps`` when a preprocessing step ran.
+    prepared: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +314,7 @@ class PageWork:
     regions: dict[str, Any] | None = None
     base: bytes | None = None
     mask: bytes | None = None
+    prepared: bytes | None = None
     execution_breakdown: dict[str, int] = field(default_factory=dict)
     queue_breakdown: dict[str, int] = field(default_factory=dict)
 
@@ -332,6 +345,7 @@ class PipelineEngine:
         self.core: Any = None
         self.stages: dict[str, StageScheduler[PageWork, PageWork]] = {}
         self.started = False
+        self._trials: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
         self.model_idle_seconds = 15 * 60
         self._reaper: asyncio.Task[None] | None = None
 
@@ -567,17 +581,76 @@ class PipelineEngine:
         export_img.save(output, "PNG")
         return output.getvalue()
 
+    #: Stages a lab trial can be rerun from: everything before them is reused.
+    RESUMABLE_STAGES = ("mask", "inpainting", "render")
+    #: Lab trials whose steps are kept in memory for reruns.
+    MAX_CACHED_TRIALS = 4
+
+    def _remember_trial(self, trial_id: str, stage: str, work: PageWork) -> None:
+        """Keep what a lab trial's steps produced, so it can be rerun from a later step."""
+        import copy
+
+        ctx = work.context
+        if ctx is None or work.completed_early:
+            return
+        if stage == "translation":
+            entry = {"context": copy.deepcopy({k: v for k, v in ctx.items() if k not in ("result", "mask", "img_inpainted")})}
+            self._trials[trial_id] = entry
+        else:
+            entry = self._trials.get(trial_id)
+            if entry is None:
+                return
+            if stage == "mask":
+                entry["mask"] = copy.deepcopy(ctx.mask)
+            elif stage == "inpainting":
+                entry["img_inpainted"] = copy.deepcopy(ctx.img_inpainted)
+        self._trials.move_to_end(trial_id)
+        while len(self._trials) > self.MAX_CACHED_TRIALS:
+            self._trials.popitem(last=False)
+
+    def _restore_trial(self, work: PageWork, trial_id: str, stage: str) -> None:
+        import copy
+
+        entry = self._trials.get(trial_id)
+        needs = {"mask": (), "inpainting": ("mask",), "render": ("mask", "img_inpainted")}[stage]
+        if entry is None or any(name not in entry for name in needs):
+            raise RuntimeError("this trial's earlier steps are no longer kept; run the whole page again")
+        work.context.update(copy.deepcopy(entry["context"]))
+        work.context.mask = copy.deepcopy(entry["mask"]) if "mask" in needs else None
+        work.context.img_inpainted = copy.deepcopy(entry["img_inpainted"]) if "img_inpainted" in needs else None
+        self._trials.move_to_end(trial_id)
+
     async def execute(self, work: PageWork) -> PageOutput:
         # This is the page business workflow.  It has no locks, semaphores,
         # model references or batch decisions.
-        for stage in ("decode", "preprocess", "detection", "ocr", "merge", "translation", "mask", "inpainting", "render"):
+        stages = ("decode", "preprocess", "detection", "ocr", "merge", "translation", "mask", "inpainting", "render")
+        payload = work.job_config.payload
+        resume = payload.get("resumeFrom") if isinstance(payload.get("resumeFrom"), dict) else None
+        trial_id = str(payload.get("trialId") or "") if payload.get("keepSteps") else ""
+        if resume:
+            stage = resume.get("stage")
+            if stage not in self.RESUMABLE_STAGES or not resume.get("trialId"):
+                raise ValueError(f"cannot rerun from '{stage}'")
+            parent = str(resume["trialId"])
+            work = await self._submit("decode", work)
+            self._restore_trial(work, parent, stage)
+            # The rerun is a trial of its own: it starts from its parent's
+            # steps and keeps its own mask and canvas. Entries are never
+            # mutated in place, so sharing the parent's context is safe.
+            trial_id = trial_id or parent
+            if trial_id != parent:
+                self._trials[trial_id] = dict(self._trials[parent])
+            stages = stages[stages.index(stage):]
+        for stage in stages:
             work = await self._submit(stage, work)
+            if trial_id:
+                self._remember_trial(trial_id, stage, work)
         if work.cancellation.is_set():
             raise asyncio.CancelledError
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
         result = await asyncio.to_thread(self._encode_png, work.context.result)
-        return PageOutput(result, work.regions, work.base, work.mask)
+        return PageOutput(result, work.regions, work.base, work.mask, work.prepared)
 
     @staticmethod
     def _capture_regions(work: PageWork, inpainted: Any) -> tuple[dict[str, Any], bytes | None]:
@@ -833,8 +906,12 @@ class PipelineEngine:
                     # clean canvas so the page can be re-rendered after edits.
                     if ctx.img_inpainted is not None:
                         inpainted = ctx.img_inpainted.copy()
-                    if work.job_config.payload.get("keepSteps") and getattr(ctx, "mask", None) is not None:
-                        work.mask = await asyncio.to_thread(_encode_mask, ctx.mask)
+                    payload = work.job_config.payload
+                    if payload.get("keepSteps"):
+                        if getattr(ctx, "mask", None) is not None:
+                            work.mask = await asyncio.to_thread(_encode_mask, ctx.mask)
+                        if (payload.get("colorizer") or payload.get("upscale")) and getattr(ctx, "img_rgb", None) is not None:
+                            work.prepared = await asyncio.to_thread(_encode_rgb, ctx.img_rgb)
                     ctx.img_rendered = await self.core.render(c, ctx)
                     ctx.result = await asyncio.to_thread(dump_image, ctx.input, ctx.img_rendered, ctx.img_alpha)
                 await self.core.revert_upscale(c, ctx)

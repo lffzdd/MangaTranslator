@@ -118,7 +118,8 @@ class JobManager:
                 self.storage.save_page_regions(page_id, output.regions, output.base)
             else:
                 self.storage.clear_page_regions(page_id)
-            self.storage.save_page_mask(page_id, output.mask)
+            self.storage.save_page_step(page_id, "mask", output.mask)
+            self.storage.save_page_step(page_id, "prepared", output.prepared)
         except Exception:
             # The translated page is already saved; losing editability must
             # not turn it into a failure.

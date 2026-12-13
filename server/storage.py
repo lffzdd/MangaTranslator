@@ -658,7 +658,7 @@ class Storage:
             page["originalPath"],
             page["resultPath"],
             *self._region_paths(page["projectId"], page_id),
-            self._mask_path(page["projectId"], page_id),
+            *(self._step_path(page["projectId"], page_id, step) for step in self.STEP_IMAGES),
         ):
             if relative:
                 path = self.resolve_file(relative)
@@ -671,22 +671,29 @@ class Storage:
     def _region_paths(project_id: str, page_id: str) -> tuple[str, str]:
         return f"projects/{project_id}/regions/{page_id}.json", f"projects/{project_id}/base/{page_id}.png"
 
-    @staticmethod
-    def _mask_path(project_id: str, page_id: str) -> str:
-        return f"projects/{project_id}/steps/{page_id}.mask.png"
+    #: Intermediate images a lab trial may keep (see PageOutput).
+    STEP_IMAGES = ("mask", "prepared")
 
-    def save_page_mask(self, page_id: str, mask: bytes | None) -> None:
-        """Keep the inpainting mask of a trial that asked for it; drop any older one."""
+    @staticmethod
+    def _step_path(project_id: str, page_id: str, step: str) -> str:
+        return f"projects/{project_id}/steps/{page_id}.{step}.png"
+
+    def save_page_step(self, page_id: str, step: str, data: bytes | None) -> None:
+        """Keep an intermediate image of a trial that asked for it; drop any older one."""
+        if step not in self.STEP_IMAGES:
+            raise ValueError(f"unknown step image '{step}'")
         page = self.get_page(page_id)
-        relative = self._mask_path(page["projectId"], page_id)
-        if mask is None:
+        relative = self._step_path(page["projectId"], page_id, step)
+        if data is None:
             self.resolve_file(relative).unlink(missing_ok=True)
         else:
-            self._write_verified(relative, mask)
+            self._write_verified(relative, data)
 
-    def read_page_mask(self, page_id: str) -> bytes | None:
+    def read_page_step(self, page_id: str, step: str) -> bytes | None:
+        if step not in self.STEP_IMAGES:
+            raise ValueError(f"unknown step image '{step}'")
         page = self.get_page(page_id)
-        path = self.resolve_file(self._mask_path(page["projectId"], page_id))
+        path = self.resolve_file(self._step_path(page["projectId"], page_id, step))
         return path.read_bytes() if path.is_file() else None
 
     def save_page_regions(self, page_id: str, document: dict[str, Any], base: bytes | None) -> None:

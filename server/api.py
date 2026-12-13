@@ -566,11 +566,15 @@ def create_app(
             raise _no_regions(page_id) from error
 
     @app.get("/v1/pages/{page_id}/steps/{step}")
-    async def page_step_image(page_id: str, step: Literal["mask", "base"]):
-        """Intermediate images of a translated page: the inpainting mask (only
-        kept for trials run with keepSteps) and the canvas after inpainting."""
+    async def page_step_image(page_id: str, step: Literal["prepared", "mask", "base"]):
+        """Intermediate images of a translated page: the preprocessed page and
+        the inpainting mask (kept only for trials run with keepSteps), and the
+        canvas after inpainting."""
         try:
-            data = await asyncio.to_thread(storage.read_page_mask if step == "mask" else storage.read_page_base, page_id)
+            if step == "base":
+                data = await asyncio.to_thread(storage.read_page_base, page_id)
+            else:
+                data = await asyncio.to_thread(storage.read_page_step, page_id, step)
         except KeyError as error:
             raise _not_found("page", page_id) from error
         if data is None:
