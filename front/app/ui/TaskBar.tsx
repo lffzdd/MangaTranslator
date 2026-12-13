@@ -8,6 +8,10 @@ export interface TaskBarProps {
   task: {
     title: string;
     done: number;
+    /** Pages that failed in this volume; shown after the finished part. */
+    failed?: number;
+    /** Set for a one-page run: the bar shows that page's steps, e.g. step 3 of 6. */
+    pageSteps?: { page: number; at: number; of: number; label: string } | null;
     total: number;
     state: TaskState;
     /** What the engine is doing now, e.g. 「第 12 页 背景修复」. */
@@ -38,7 +42,9 @@ export const TaskBar: React.FC<TaskBarProps> = ({
   onOpenTask,
 }) => {
   const ready = backend.status === "ready";
-  const pct = task && task.total > 0 ? Math.round((task.done / task.total) * 100) : 0;
+  const pct = task && task.total > 0 ? (task.done / task.total) * 100 : 0;
+  const steps = task?.pageSteps ?? null;
+  const failPct = task && task.total > 0 ? ((task.failed ?? 0) / task.total) * 100 : 0;
   const live = task && (task.state === "running" || task.state === "paused" || task.state === "canceling");
 
   return (
@@ -56,13 +62,29 @@ export const TaskBar: React.FC<TaskBarProps> = ({
           title={`回到「${task.title}」`}
         >
           <span className="truncate">
-            {task.title} · {task.done} / {task.total} · {task.step ?? STATE_LABEL[task.state]}
+            {steps
+              ? `${task.title} · 第 ${steps.page} 页 · ${steps.label}（${steps.at}/${steps.of}）`
+              : `${task.title} · ${task.done} / ${task.total} · ${task.step ?? STATE_LABEL[task.state]}`}
           </span>
-          <span className="h-[5px] w-40 shrink-0 overflow-hidden rounded-full bg-sunk">
-            <span
-              className={`block h-full rounded-full ${task.state === "paused" ? "bg-ok" : "bg-ok animate-pulse"}`}
-              style={{ width: `${pct}%` }}
-            />
+          <span
+            className="flex h-[6px] w-40 shrink-0 overflow-hidden rounded-full bg-line"
+            title={
+              steps
+                ? `这一页走到第 ${steps.at} 步，共 ${steps.of} 步`
+                : `这次要翻 ${task.total} 页：${task.done} 页完成${task.failed ? `，${task.failed} 页失败` : ""}`
+            }
+          >
+            {steps ? (
+              <>
+                <span className="h-full bg-ok transition-[width] duration-500" style={{ width: `${((steps.at - 1) / steps.of) * 100}%` }} />
+                <span className="h-full animate-pulse bg-ok/50" style={{ width: `${100 / steps.of}%` }} />
+              </>
+            ) : (
+              <>
+                <span className={`h-full bg-ok ${task.state === "running" ? "animate-pulse" : ""}`} style={{ width: `${pct}%` }} />
+                <span className="h-full bg-accent" style={{ width: `${failPct}%` }} />
+              </>
+            )}
           </span>
         </button>
       ) : (

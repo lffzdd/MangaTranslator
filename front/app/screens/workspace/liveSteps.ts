@@ -39,3 +39,8 @@ export function livePages(files: QueuedFile[], statuses: Map<string, FileStatus>
 export function stageCounts(pages: LivePage[]): number[] {
   return PIPELINE.map((stage) => pages.filter((page) => stage.keys.includes(page.status)).length);
 }
+
+/** 1-based step number of a working page in PIPELINE, or 0 when it is not in a step yet. */
+export function stepNumber(status: StatusKey): number {
+  return PIPELINE.findIndex((stage) => stage.keys.includes(status)) + 1;
+}

@@ -6,7 +6,7 @@ import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
 import { SideNav, type NavTarget } from "@/ui/SideNav";
 import { TaskBar } from "@/ui/TaskBar";
-import { livePages } from "@/screens/workspace/liveSteps";
+import { livePages, PIPELINE, stepNumber } from "@/screens/workspace/liveSteps";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { useTheme } from "@/ui/theme";
 import { Library } from "@/screens/Library";
@@ -289,7 +289,26 @@ const AppContent: React.FC<AppContentProps> = ({
               : live.length === 0
               ? null
               : live[0].download ?? `第 ${live[0].index + 1} 页 ${live[0].step}${live.length > 1 ? ` 等 ${live.length} 页` : ""}`;
-          return { title: taskProject.title, done: taskDone, total: files.length, state: taskState, step };
+          // Progress of this run (e.g. 30 retried pages), not of the whole volume.
+          if (batchTiming && batchTiming.totalCount > 0) {
+            // A one-page run (「翻译此页」): the bar follows that page's steps instead.
+            const single = batchTiming.totalCount === 1 && live.length === 1 && !live[0].download;
+            const at = single ? stepNumber(live[0].status) : 0;
+            return {
+              title: taskProject.title,
+              done: batchTiming.finishedCount,
+              failed: batchTiming.failedCount,
+              pageSteps:
+                single && at > 0 && taskState === "running"
+                  ? { page: live[0].index + 1, at, of: PIPELINE.length, label: PIPELINE[at - 1].label }
+                  : null,
+              total: batchTiming.totalCount,
+              state: taskState,
+              step,
+            };
+          }
+          const failed = files.filter((f) => pageBucket(fileStatuses.get(f.id)?.status) === "error").length;
+          return { title: taskProject.title, done: taskDone, failed, total: files.length, state: taskState, step };
         })()
       : null;
 

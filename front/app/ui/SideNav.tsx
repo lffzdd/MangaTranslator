@@ -93,7 +93,7 @@ export const SideNav: React.FC<SideNavProps> = ({
           onClick={() => setCollapsed(false)}
           title="展开导航"
           aria-label="展开导航"
-          className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg font-serif text-lg font-bold text-main hover:bg-sunk"
+          className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg font-serif text-lg font-bold text-main hover:bg-line/70"
         >
           译
         </button>
@@ -109,7 +109,7 @@ export const SideNav: React.FC<SideNavProps> = ({
               onClick={() => onNavigate(item.key)}
               title={item.badge ? `${item.label} · ${item.badge}` : item.label}
               className={`relative flex h-10 w-10 items-center justify-center rounded-lg text-ink transition ${
-                active ? "bg-main-soft" : "text-ink2 hover:bg-sunk hover:text-ink"
+                active ? "bg-main-soft" : "text-ink2 hover:bg-line/70 hover:text-ink"
               }`}
             >
               <Icon className="h-5 w-5" />
@@ -123,7 +123,7 @@ export const SideNav: React.FC<SideNavProps> = ({
             onClick={() => onThemeChange(NEXT_THEME[themePreference])}
             title={`外观：${THEME_LABEL[themePreference]}（点击切换）`}
             aria-label="切换浅色 / 深色"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink2 hover:bg-line/70 hover:text-ink"
           >
             <ThemeIcon className="h-5 w-5" />
           </button>
@@ -155,7 +155,7 @@ export const SideNav: React.FC<SideNavProps> = ({
           onClick={() => setCollapsed(true)}
           title="收起导航"
           aria-label="收起导航"
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-ink2 hover:bg-line/70 hover:text-ink"
         >
           «
         </button>
@@ -170,7 +170,7 @@ export const SideNav: React.FC<SideNavProps> = ({
             onClick={() => onNavigate(item.key)}
             title={item.label}
             className={`flex h-10 items-center justify-between gap-2 rounded-lg px-3 text-left text-[15px] text-ink transition ${
-              active ? "bg-main-soft font-bold" : "hover:bg-sunk"
+              active ? "bg-main-soft font-bold" : "hover:bg-line/70"
             } ${item.key === "work" ? "pl-6" : ""}`}
           >
             <span className="truncate">{item.label}</span>
@@ -187,7 +187,7 @@ export const SideNav: React.FC<SideNavProps> = ({
         <button
           type="button"
           onClick={() => onThemeChange(NEXT_THEME[themePreference])}
-          className="flex h-9 items-center justify-between rounded-lg px-3 text-[13px] text-ink2 hover:bg-sunk hover:text-ink"
+          className="flex h-9 items-center justify-between rounded-lg px-3 text-[13px] text-ink2 hover:bg-line/70 hover:text-ink"
           title="切换浅色 / 深色"
         >
           <span>外观</span>

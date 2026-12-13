@@ -35,6 +35,8 @@ export interface BatchTimingInfo {
   speedSec: number | null;
   remainingSec: number | null;
   finishedCount: number;
+  /** Pages of this run that failed. */
+  failedCount: number;
   totalCount: number;
 }
 
@@ -81,6 +83,7 @@ export function useTranslationTask({
   const batchStartTimeRef = useRef<number | null>(null);
   const batchTotalCountRef = useRef<number>(0);
   const batchFinishedCountRef = useRef<number>(0);
+  const batchFailedRef = useRef<Set<string>>(new Set());
   // Completion receipts are intentionally separate from result-blob hydration.
   // A slow IndexedDB write must never make the visible job progress lag SSE.
   const completionTimesRef = useRef<number[]>([]);
@@ -159,6 +162,7 @@ export function useTranslationTask({
       speedSec,
       remainingSec: isTerminal ? 0 : remainingSec,
       finishedCount: finished,
+      failedCount: batchFailedRef.current.size,
       totalCount: total,
     });
   }, []);
@@ -271,6 +275,8 @@ export function useTranslationTask({
         if (event.phase === "failed" && event.pageId) {
           const message = friendlyTranslationError(event.error || "翻译失败");
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
+          batchFailedRef.current.add(event.pageId);
+          refreshBatchTiming();
           scheduleProjectStatsSync();
           return;
         }
@@ -443,6 +449,7 @@ export function useTranslationTask({
               const trackedFiles = loadedFiles.filter((f) => jobPageIds.has(f.id));
               batchStartTimeRef.current = Date.now();
               batchTotalCountRef.current = trackedFiles.length;
+              batchFailedRef.current = new Set();
               batchFinishedCountRef.current = trackedFiles.filter((f) =>
                 completedPageIdsRef.current.has(f.id)
               ).length;
@@ -516,6 +523,8 @@ export function useTranslationTask({
         if (event.phase === "failed" && event.pageId) {
           const message = friendlyTranslationError(event.error || "翻译失败");
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
+          batchFailedRef.current.add(event.pageId);
+          refreshBatchTiming();
           if (!isEngineRepositoryConfigured()) {
             void updateProjectPageDB(event.pageId, { status: "error", error: message })
               .catch((error) => console.error("Unable to persist failed page status:", error));
@@ -627,6 +636,7 @@ export function useTranslationTask({
     batchStartTimeRef.current = Date.now();
     batchTotalCountRef.current = selectedFiles.length;
     batchFinishedCountRef.current = 0;
+    batchFailedRef.current = new Set();
     completionTimesRef.current = [];
     completedPageIdsRef.current.clear();
     setBatchTiming({
@@ -634,6 +644,7 @@ export function useTranslationTask({
       speedSec: null,
       remainingSec: null,
       finishedCount: 0,
+      failedCount: 0,
       totalCount: selectedFiles.length,
     });
 
