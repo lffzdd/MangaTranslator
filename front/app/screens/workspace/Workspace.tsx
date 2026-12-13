@@ -24,6 +24,7 @@ import { ProofView } from "../proof/ProofView";
 import { ExportDialog } from "./ExportDialog";
 import type { ReadyBackend } from "@/api/client";
 import { pageKind, type PageKind } from "./pageKind";
+import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 
 type Filter = "all" | "run" | "fail" | "done" | "queue";
 
@@ -135,6 +136,9 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     [],
   );
   const appendInput = useRef<HTMLInputElement>(null);
+  const appendFolderInput = useRef<HTMLInputElement>(null);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const windowWidth = useWindowWidth();
 
   useEffect(() => {
@@ -441,12 +445,22 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
+      className="relative flex min-h-0 flex-1 flex-col"
+      onDragOver={(e) => {
+        if (!dragHasFiles(e) || jobActive) return;
         e.preventDefault();
-        const dropped = Array.from(e.dataTransfer?.files ?? []);
-        if (dropped.length > 0) void props.onAddVolumeInputs(dropped);
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(e) => {
+        if (!dragHasFiles(e) || jobActive) return;
+        e.preventDefault();
+        setDropping(false);
+        void filesFromDrop(e.dataTransfer).then((dropped) => {
+          if (dropped.length > 0) void props.onAddVolumeInputs(dropped);
+        });
       }}
     >
       {/* Work header */}
@@ -478,8 +492,52 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
               {project.title}
             </button>
           )}
-          <div className="truncate text-[13px] text-ink2">
-            {volumes.length > 1 ? `${volumes.length} 卷` : "单卷"} · {bookTotal} 页 · 导入于 {formatDate(project.createdAt)}
+          <div className="flex items-center gap-2 text-[13px] text-ink2">
+            <span className="truncate">
+              {volumes.length > 1 ? `${volumes.length} 卷` : "单卷"} · {bookTotal} 页 · 导入于 {formatDate(project.createdAt)}
+            </span>
+            <span className="relative flex-none">
+              <button
+                type="button"
+                disabled={jobActive}
+                aria-expanded={addMenuOpen}
+                onClick={() => setAddMenuOpen((open) => !open)}
+                onBlur={() => window.setTimeout(() => setAddMenuOpen(false), 150)}
+                title={jobActive ? "翻译进行中，结束后再添加卷" : "把下一卷加进这部作品"}
+                className="rounded px-1 font-bold text-main hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
+              >
+                ＋ 添加卷
+              </button>
+              {addMenuOpen && (
+                <span role="menu" className="absolute left-0 top-6 z-30 flex w-44 flex-col rounded-lg border border-line bg-panel py-1 text-sm text-ink shadow-lg">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      appendInput.current?.click();
+                    }}
+                    className="px-3 py-2 text-left hover:bg-sunk"
+                  >
+                    选择 EPUB、CBZ 或图片…
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      appendFolderInput.current?.click();
+                    }}
+                    className="px-3 py-2 text-left hover:bg-sunk"
+                  >
+                    选择图片文件夹…
+                  </button>
+                  <span className="px-3 pb-1.5 pt-1 text-xs leading-snug text-ink2">也可以直接拖进窗口。</span>
+                </span>
+              )}
+            </span>
           </div>
         </div>
         <div className="flex-1" />
@@ -565,6 +623,18 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             e.target.value = "";
           }}
         />
+        <input
+          ref={appendFolderInput}
+          type="file"
+          hidden
+          // @ts-expect-error webkitdirectory is not in the DOM typings
+          webkitdirectory=""
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            if (picked.length > 0) void props.onAddVolumeInputs(picked);
+            e.target.value = "";
+          }}
+        />
       {proofIndex !== null ? (
         <ProofView
           backend={backend}
@@ -591,10 +661,17 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-6 pt-[18px]">
           {/* Progress summary */}
           <div className="flex items-end gap-4">
-            <div className="flex flex-col gap-1">
-              <div className="text-sm text-ink2">
-                {activeVolume && volumes.length > 1 ? `${volumeLabel(activeVolume.name, activeIndex)} · ` : ""}
-                {stateText}
+            <div className="flex min-w-0 flex-col gap-1">
+              <div className="flex min-w-0 items-baseline gap-2 text-sm text-ink2">
+                <span className="flex-none">
+                  {activeVolume && volumes.length > 1 ? `${volumeLabel(activeVolume.name, activeIndex)} · ` : ""}
+                  {stateText}
+                </span>
+                {activeVolume && volumes.length > 1 && volumeLabel(activeVolume.name, activeIndex) !== activeVolume.name && (
+                  <span className="min-w-0 truncate text-xs text-ink2/80" title={activeVolume.name}>
+                    {activeVolume.name}
+                  </span>
+                )}
               </div>
               <div className="text-[26px] font-bold">
                 {counts.done}
@@ -812,6 +889,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         </div>
       )}
       </div>
+      {dropping && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-main bg-main-soft/90 text-lg font-bold text-ink">
+          松手，作为新卷加入「{project.title}」
+        </div>
+      )}
       {confirmRemove && (
         <RemoveDialog
           count={selectedIds.size}

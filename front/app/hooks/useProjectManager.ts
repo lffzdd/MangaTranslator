@@ -45,7 +45,15 @@ import {
 import { exportPages, exportProjectDirectly, revealFile } from "@/utils/exportUtils";
 import type { BackendState } from "@/utils/backend";
 
-import { importComicInputs, type ImportProgress } from "@/utils/comicArchive";
+import { importComicInputs, seriesKey, seriesName, type ImportProgress, type ImportResult } from "@/utils/comicArchive";
+
+export interface ImportPlan {
+  result: ImportResult;
+  /** Series name for a new work. */
+  title: string;
+  /** A work in the library with the same series name, if any. */
+  match: ComicProject | null;
+}
 import { removeProjectSettings } from "@/utils/projectSettings";
 
 
@@ -947,15 +955,14 @@ export function useProjectManager(
 
   const handleAddVolumeInputs = useCallback(
 
-    async (inputs: File[]) => {
-
-      if (!activeProjectId || !activeProject) return;
-
-
-
+    /** Adds volumes to a work: the open one, or the one named (from the library). */
+    async (source: File[] | ImportResult, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectId;
+      if (!projectId) return;
       try {
-
-        const result = await importComicInputs(inputs, (prog) => setImportProgress(prog));
+        const result = Array.isArray(source)
+          ? await importComicInputs(source, (prog) => setImportProgress(prog))
+          : source;
 
         if (!result.files.length) {
 
@@ -967,9 +974,9 @@ export function useProjectManager(
 
 
 
-        const existingVols = await loadVolumesByProjectDB(activeProjectId);
+        const existingVols = await loadVolumesByProjectDB(projectId);
 
-        const existingPages = await loadProjectPagesDB(activeProjectId, undefined, {
+        const existingPages = await loadProjectPagesDB(projectId, undefined, {
           includeThumbnails: false,
         });
 
@@ -997,7 +1004,7 @@ export function useProjectManager(
 
             id: volumeId,
 
-            projectId: activeProjectId,
+            projectId: projectId,
 
             name: group.name,
 
@@ -1025,7 +1032,7 @@ export function useProjectManager(
 
             id: p.id,
 
-            projectId: activeProjectId,
+            projectId: projectId,
 
             volumeId,
 
@@ -1059,7 +1066,7 @@ export function useProjectManager(
 
 
 
-        await syncProjectStatsDB(activeProjectId);
+        await syncProjectStatsDB(projectId);
 
 
 
@@ -1067,22 +1074,22 @@ export function useProjectManager(
 
         // is visible as a card and must be explicitly opened by the user.
 
-        await loadProjectHome(activeProjectId);
+        await loadProjectHome(projectId);
 
         const summary =
 
           addedVolumeNames.length === 1
 
-            ? `已将“${addedVolumeNames[0]}”作为新分卷加入，当前仅显示这一卷。`
+            ? `已把「${addedVolumeNames[0]}」作为新卷加入，在左侧卷列表里打开它。`
 
-            : `已加入 ${addedVolumeNames.length} 个新分卷，当前显示“${addedVolumeNames[0]}”。`;
+            : `已加入 ${addedVolumeNames.length} 个新卷，在左侧卷列表里打开它们。`;
 
         setImportNotice([summary, ...result.errors].join("；"));
 
       } catch (error) {
         console.error("导入分卷失败:", error);
         setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
-        void loadProjectHome(activeProjectId).catch(() => {});
+        void loadProjectHome(projectId).catch(() => {});
       } finally {
 
         setImportProgress(null);
@@ -1091,7 +1098,7 @@ export function useProjectManager(
 
     },
 
-    [activeProjectId, activeProject, loadProjectHome]
+    [activeProjectId, loadProjectHome]
 
   );
 
@@ -1144,29 +1151,47 @@ export function useProjectManager(
 
 
 
-  const handleDashboardImport = useCallback(
-
-    async (inputs: File[]) => {
-
+  /**
+   * Reads what is being imported and works out a title, and whether a work with the
+   * same series name is already in the library, so the caller can offer to add the
+   * new volumes to it instead of creating a second work.
+   */
+  const analyzeImport = useCallback(
+    async (inputs: File[]): Promise<ImportPlan | null> => {
       try {
-
         const result = await importComicInputs(inputs, (prog) => setImportProgress(prog));
-
         if (!result.files.length) {
-
-          setImportNotice(result.errors.length ? result.errors.join("；") : null);
-
-          return;
-
+          setImportNotice(result.errors.length ? result.errors.join("；") : "没有找到可以导入的图片、CBZ 或 EPUB。");
+          return null;
         }
+        const title = seriesName(result.rootFolder ?? result.groups[0].name);
+        const key = seriesKey(title);
+        const match = projects.find((project) => seriesKey(project.title) === key) ?? null;
+        return { result, title, match };
+      } catch (error) {
+        console.error("读取导入内容失败:", error);
+        setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      } finally {
+        setImportProgress(null);
+      }
+    },
+    [projects]
+  );
 
-
-
+  const handleDashboardImport = useCallback(
+    async (source: File[] | ImportResult, chosenTitle?: string) => {
+      try {
+        const result = Array.isArray(source)
+          ? await importComicInputs(source, (prog) => setImportProgress(prog))
+          : source;
+        if (!result.files.length) {
+          setImportNotice(result.errors.length ? result.errors.join("；") : null);
+          return;
+        }
         const projectId = crypto.randomUUID();
 
-        const firstGroupName = result.groups[0].name;
-
-        const title = result.groups.length === 1 ? firstGroupName : `${firstGroupName} 等多卷作品`;
+        const title = chosenTitle ?? seriesName(result.rootFolder ?? result.groups[0].name);
 
 
 
@@ -1391,6 +1416,7 @@ export function useProjectManager(
     handleDeleteVolume,
 
     handleDashboardImport,
+    analyzeImport,
 
     handleChangeOutputFormat,
 

@@ -1,5 +1,8 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ComicProject } from "@/types";
+import type { ImportPlan } from "@/hooks/useProjectManager";
+import type { ImportResult } from "@/utils/comicArchive";
+import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 import { Button } from "@/ui/Button";
 
 export interface LibraryProps {
@@ -11,7 +14,11 @@ export interface LibraryProps {
   notice: string | null;
   onDismissNotice: () => void;
   onOpenProject: (projectId: string) => void;
-  onImport: (files: File[]) => Promise<void>;
+  /** Reads an import and says whether it looks like more volumes of a work already here. */
+  onAnalyzeImport: (files: File[]) => Promise<ImportPlan | null>;
+  onCreateWork: (result: ImportResult, title: string) => Promise<void>;
+  /** Adds volumes to a work and opens it. */
+  onAddVolumes: (projectId: string, source: File[] | ImportResult) => Promise<void>;
   onRenameProject: (projectId: string, title: string) => void;
   onDeleteProject: (projectId: string) => void;
 }
@@ -40,8 +47,11 @@ const ProjectCard: React.FC<{
   onOpen: () => void;
   onRename: (title: string) => void;
   onDelete: () => void;
-}> = ({ project, runningState, onOpen, onRename, onDelete }) => {
+  onPickVolumes: (kind: "files" | "folder") => void;
+  onDropVolumes: (files: File[]) => void;
+}> = ({ project, runningState, onOpen, onRename, onDelete, onPickVolumes, onDropVolumes }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dropTarget, setDropTarget] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(project.title);
   const status = describe(project, runningState);
@@ -55,7 +65,33 @@ const ProjectCard: React.FC<{
   };
 
   return (
-    <div className="group relative flex flex-col gap-2.5 rounded-xl border border-line bg-panel p-3 text-ink transition hover:border-ink2">
+    <div
+      className={`group relative flex flex-col gap-2.5 rounded-xl border bg-panel p-3 text-ink transition hover:border-ink2 ${
+        dropTarget ? "border-main ring-2 ring-main" : "border-line"
+      }`}
+      onDragOver={(e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+        setDropTarget(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(false);
+      }}
+      onDrop={(e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setDropTarget(false);
+        void filesFromDrop(e.dataTransfer).then((files) => files.length > 0 && onDropVolumes(files));
+      }}
+    >
+      {dropTarget && (
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex aspect-[3/4] items-center justify-center rounded-lg bg-main/85 px-3 text-center text-sm font-bold text-on-main">
+          松手加入「{project.title}」作为新卷
+        </div>
+      )}
       <button type="button" onClick={onOpen} className="flex flex-col gap-2.5 text-left" aria-label={`打开 ${project.title}`}>
         <div
           className="flex aspect-[3/4] items-center justify-center overflow-hidden rounded-lg text-[#F6F3EC]"
@@ -108,7 +144,32 @@ const ProjectCard: React.FC<{
         ⋯
       </button>
       {menuOpen && (
-        <div role="menu" className="absolute right-5 top-14 z-10 flex w-32 flex-col rounded-lg border border-line bg-panel py-1 shadow-lg">
+        <div role="menu" className="absolute right-5 top-14 z-10 flex w-40 flex-col rounded-lg border border-line bg-panel py-1 shadow-lg">
+          <button
+            type="button"
+            role="menuitem"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setMenuOpen(false);
+              onPickVolumes("files");
+            }}
+            className="px-3 py-2 text-left text-sm hover:bg-sunk"
+          >
+            添加卷（文件）…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setMenuOpen(false);
+              onPickVolumes("folder");
+            }}
+            className="px-3 py-2 text-left text-sm hover:bg-sunk"
+          >
+            添加卷（文件夹）…
+          </button>
+          <div className="my-1 h-px bg-line" />
           <button
             type="button"
             role="menuitem"
@@ -148,7 +209,9 @@ export const Library: React.FC<LibraryProps> = ({
   notice,
   onDismissNotice,
   onOpenProject,
-  onImport,
+  onAnalyzeImport,
+  onCreateWork,
+  onAddVolumes,
   onRenameProject,
   onDeleteProject,
 }) => {
@@ -156,6 +219,12 @@ export const Library: React.FC<LibraryProps> = ({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  // "添加卷" from a card: which work the picked files go to.
+  const volumeFileInput = useRef<HTMLInputElement>(null);
+  const volumeFolderInput = useRef<HTMLInputElement>(null);
+  const volumeTarget = useRef<string | null>(null);
+  // An import that matches a work already in the library waits here for a choice.
+  const [pendingPlan, setPendingPlan] = useState<ImportPlan | null>(null);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -163,25 +232,41 @@ export const Library: React.FC<LibraryProps> = ({
     return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
   }, [projects, query]);
 
-  const take = (list: FileList | null) => {
+  const importFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const plan = await onAnalyzeImport(files);
+    if (!plan) return;
+    if (plan.match) setPendingPlan(plan);
+    else await onCreateWork(plan.result, plan.title);
+  };
+  const take = (list: FileList | null) => void importFiles(Array.from(list ?? []));
+  const pickVolumes = (projectId: string, kind: "files" | "folder") => {
+    volumeTarget.current = projectId;
+    (kind === "files" ? volumeFileInput : volumeFolderInput).current?.click();
+  };
+  const takeVolumes = (list: FileList | null) => {
     const files = Array.from(list ?? []);
-    if (files.length > 0) void onImport(files);
+    const target = volumeTarget.current;
+    volumeTarget.current = null;
+    if (target && files.length > 0) void onAddVolumes(target, files);
   };
 
   return (
     <div
       className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-8 py-7"
       onDragOver={(e) => {
+        if (!dragHasFiles(e)) return;
         e.preventDefault();
         setDragging(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={(e) => {
+        if (!dragHasFiles(e)) return;
         e.preventDefault();
         setDragging(false);
-        take(e.dataTransfer?.files ?? null);
+        void filesFromDrop(e.dataTransfer).then(importFiles);
       }}
     >
       <div className="flex items-center gap-3">
@@ -223,6 +308,28 @@ export const Library: React.FC<LibraryProps> = ({
             e.target.value = "";
           }}
         />
+        <input
+          ref={volumeFileInput}
+          type="file"
+          multiple
+          hidden
+          accept="image/png,image/jpeg,image/bmp,image/webp,.cbz,.zip,.epub"
+          onChange={(e) => {
+            takeVolumes(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={volumeFolderInput}
+          type="file"
+          hidden
+          // @ts-expect-error webkitdirectory is not in the DOM typings
+          webkitdirectory=""
+          onChange={(e) => {
+            takeVolumes(e.target.files);
+            e.target.value = "";
+          }}
+        />
       </div>
 
       {notice && (
@@ -239,7 +346,9 @@ export const Library: React.FC<LibraryProps> = ({
           dragging ? "border-main bg-main-soft text-ink" : "border-line text-ink2"
         }`}
       >
-        把 EPUB、CBZ 或图片文件夹拖到这里。一次拖入多卷会自动识别卷号并排序。
+        {dragging
+          ? "松手导入。和已有作品同名的，会问你要不要加进去。"
+          : "把 EPUB、CBZ 或图片文件夹拖到这里新建作品；拖到某部作品上，就作为新卷加入它。"}
       </div>
 
       {isLoading && projects.length === 0 ? (
@@ -266,10 +375,84 @@ export const Library: React.FC<LibraryProps> = ({
               onOpen={() => onOpenProject(project.id)}
               onRename={(title) => onRenameProject(project.id, title)}
               onDelete={() => onDeleteProject(project.id)}
+              onPickVolumes={(kind) => pickVolumes(project.id, kind)}
+              onDropVolumes={(files) => void onAddVolumes(project.id, files)}
             />
           ))}
         </div>
       )}
+
+      {pendingPlan?.match && (
+        <MergeDialog
+          plan={pendingPlan}
+          onAdd={() => {
+            const plan = pendingPlan;
+            setPendingPlan(null);
+            if (plan.match) void onAddVolumes(plan.match.id, plan.result);
+          }}
+          onCreate={() => {
+            const plan = pendingPlan;
+            setPendingPlan(null);
+            void onCreateWork(plan.result, plan.title);
+          }}
+          onCancel={() => setPendingPlan(null)}
+        />
+      )}
+    </div>
+  );
+};
+
+const MergeDialog: React.FC<{
+  plan: ImportPlan;
+  onAdd: () => void;
+  onCreate: () => void;
+  onCancel: () => void;
+}> = ({ plan, onAdd, onCreate, onCancel }) => {
+  const addRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    addRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onCancel();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  const { result, match } = plan;
+  const names = result.groups.map((group) => group.name);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onMouseDown={onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="merge-title"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="flex w-[460px] flex-col gap-3 rounded-2xl border border-line bg-panel p-6 text-ink shadow-2xl"
+      >
+        <h2 id="merge-title" className="m-0 text-lg font-bold">
+          加入「{match?.title}」？
+        </h2>
+        <div className="text-sm leading-relaxed text-ink2">
+          作品库里已经有「{match?.title}」。这次导入的
+          {names.length === 1 ? `「${names[0]}」` : ` ${names.length} 卷`}（共 {result.files.length} 页）看起来是同一部作品，
+          可以作为新卷加进去，会按卷号自动排好。
+        </div>
+        {names.length > 1 && (
+          <ul className="m-0 max-h-32 list-none overflow-y-auto rounded-lg bg-sunk px-3 py-2 text-[13px] text-ink2">
+            {names.map((name, index) => (
+              <li key={index} className="truncate">
+                {name}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="mt-2 flex justify-end gap-2">
+          <Button onClick={onCancel}>取消</Button>
+          <Button variant="outline" onClick={onCreate}>
+            新建一部作品
+          </Button>
+          <Button ref={addRef} variant="primary" onClick={onAdd}>
+            加入已有作品
+          </Button>
+        </div>
+      </div>
     </div>
   );
 };

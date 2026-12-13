@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 
-import { buildArchive, importComicInputs } from "./comicArchive";
+import { buildArchive, importComicInputs, seriesKey, seriesName } from "./comicArchive";
 
 function image(name: string, contents = name): File {
   return new File([contents], name, { type: "image/png" });
@@ -76,5 +76,40 @@ describe("comic archive import and export", () => {
     const entries = unzipSync(new Uint8Array(await output.blob.arrayBuffer()));
     expect(entries[format === "epub" ? "OEBPS/images/0001.png" : "images/0001.png"]).toBeDefined();
     expect(output.filename).toBe(`Book.${format}`);
+  });
+});
+
+describe("series folders and names", () => {
+  function inFolder(path: string): File {
+    const file = image(path.split("/").pop() as string);
+    Object.defineProperty(file, "webkitRelativePath", { value: path });
+    return file;
+  }
+
+  it("makes one volume per image folder and remembers the series folder", async () => {
+    const imported = await importComicInputs([
+      inFolder("海边的灯塔/Vol.1/001.png"),
+      inFolder("海边的灯塔/Vol.1/002.png"),
+      inFolder("海边的灯塔/Vol.2/001.png"),
+    ]);
+    expect(imported.groups.map((group) => group.name)).toEqual(["Vol.1", "Vol.2"]);
+    expect(imported.rootFolder).toBe("海边的灯塔");
+  });
+
+  it.each([
+    ["海边的灯塔 第2卷", "海边的灯塔"],
+    ["海边的灯塔 第１２卷 [汉化组]", "海边的灯塔"],
+    ["Lighthouse Vol.3", "Lighthouse"],
+    ["Lighthouse v03.cbz", "Lighthouse"],
+    ["Lighthouse - 04", "Lighthouse"],
+    ["魔王討伐したあと、目立ちたくないギルドマスター 4", "魔王討伐したあと、目立ちたくないギルドマスター"],
+    ["番外篇", "番外篇"],
+  ])("reads the series of %s", (name, series) => {
+    expect(seriesName(name)).toBe(series);
+  });
+
+  it("matches series loosely", () => {
+    expect(seriesKey("Lighthouse Vol.2")).toBe(seriesKey("lighthouse"));
+    expect(seriesKey("海边的灯塔")).not.toBe(seriesKey("海边的灯"));
   });
 });

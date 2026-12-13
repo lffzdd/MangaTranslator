@@ -103,6 +103,21 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [deleting, setDeleting] = useState<ProjectVolume | null>(null);
+  // Card beside the list with a volume's full original name, shown on hover.
+  const [hover, setHover] = useState<{ volumeId: string; top: number; left: number } | null>(null);
+  const hoverTimer = useRef(0);
+  const showHover = (volumeId: string, element: HTMLElement) => {
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => {
+      const box = element.getBoundingClientRect();
+      setHover({ volumeId, top: box.top, left: box.right + 8 });
+    }, 350);
+  };
+  const hideHover = () => {
+    window.clearTimeout(hoverTimer.current);
+    setHover(null);
+  };
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
   const [drag, setDrag] = useState<DragState | null>(null);
   // Order shown right after a drop, until the saved order comes back in props.
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
@@ -472,7 +487,12 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                   tabIndex={0}
                   aria-current={active ? "true" : undefined}
                   aria-disabled={!canSwitch || undefined}
-                  onPointerDown={(event) => startReorder(event, volume.id)}
+                  onPointerDown={(event) => {
+                    hideHover();
+                    startReorder(event, volume.id);
+                  }}
+                  onMouseEnter={(event) => !drag && !menu && showHover(volume.id, event.currentTarget)}
+                  onMouseLeave={hideHover}
                   onClick={() => !suppressClick.current && canSwitch && !active && onSelect(volume.id)}
                   onKeyDown={(event) => {
                     if ((event.key === "Enter" || event.key === " ") && canSwitch && !active) {
@@ -482,9 +502,9 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                   }}
                   onContextMenu={(event) => {
                     event.preventDefault();
+                    hideHover();
                     setMenu({ volumeId: volume.id, x: event.clientX, y: event.clientY });
                   }}
-                  title={canSwitch ? volume.name : `${volume.name}\n${LOCK_HINT}`}
                   className={`group my-0.5 flex items-start gap-1.5 rounded-[10px] py-2.5 pl-1.5 pr-2.5 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-main ${
                     active ? "bg-main-soft" : canSwitch ? `${locked ? "cursor-pointer" : ""} hover:bg-sunk` : "cursor-not-allowed opacity-60"
                   } ${
@@ -535,6 +555,29 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
           resizing ? "bg-main/40" : ""
         }`}
       />
+
+      {hover &&
+        !drag &&
+        !menu &&
+        (() => {
+          const index = volumes.findIndex((volume) => volume.id === hover.volumeId);
+          const volume = volumes[index];
+          if (!volume) return null;
+          const state = stateOf(volume);
+          const blocked = locked && volume.id !== activeVolumeId;
+          return (
+            <div
+              role="tooltip"
+              style={{ top: hover.top, left: hover.left }}
+              className="pointer-events-none fixed z-50 flex w-72 flex-col gap-1 rounded-lg border border-line bg-panel px-3 py-2.5 text-ink shadow-[0_8px_24px_rgba(0,0,0,.18)]"
+            >
+              <span className="text-xs text-ink2">原名</span>
+              <span className="break-all text-sm font-bold leading-snug">{volume.name}</span>
+              <span className={`text-[13px] ${state.tone}`}>{state.text}</span>
+              <span className="text-xs text-ink2">{blocked ? LOCK_HINT : "右键可以改名、移动或删除"}</span>
+            </div>
+          );
+        })()}
 
       {menu && menuVolume && (
         <div

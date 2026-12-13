@@ -10,6 +10,8 @@ export interface ImportResult {
   groups: ImportGroup[];
   files: QueuedFile[];
   errors: string[];
+  /** Name of the one folder everything came from (a picked or dropped series folder). */
+  rootFolder: string | null;
 }
 
 export interface ExportPage { name: string; blob: Blob; pageIndex: number }
@@ -20,7 +22,8 @@ const imageMime = (name: string) => IMAGE_MIME[name.split(".").pop()?.toLowerCas
 const isImagePath = (name: string) => IMAGE_RE.test(name) && !/(^|\/)__MACOSX\//.test(name);
 
 function group(name: string, kind: SourceKind): ImportGroup {
-  return { id: crypto.randomUUID(), name: stripExtension(name), kind };
+  // Folder names keep their dots ("Vol.1"); file names lose the extension.
+  return { id: crypto.randomUUID(), name: kind === "folder" ? name : stripExtension(name), kind };
 }
 
 function queuedFromFiles(
@@ -158,7 +161,8 @@ export async function importComicInputs(
     });
     const lower = file.name.toLowerCase();
     if (file.webkitRelativePath && isImagePath(file.webkitRelativePath)) {
-      const folder = file.webkitRelativePath.split("/")[0] || "图片目录";
+      // Each folder that holds images is one volume: "Series/Vol 1/001.jpg" → "Series/Vol 1".
+      const folder = file.webkitRelativePath.split("/").slice(0, -1).join("/") || "图片目录";
       folders.set(folder, [...(folders.get(folder) || []), file]);
     } else if (IMAGE_RE.test(lower)) {
       const target = group(file.name, "single");
@@ -177,7 +181,8 @@ export async function importComicInputs(
     }
   }
 
-  for (const [name, folderFiles] of folders) {
+  for (const [path, folderFiles] of folders) {
+    const name = path.split("/").pop() || path;
     onProgress?.({
       message: `正在处理目录: ${name} (${folderFiles.length} 张图片)...`,
       filename: name,
@@ -187,7 +192,29 @@ export async function importComicInputs(
     files.push(...queuedFromFiles(folderFiles, target, folderFiles.map((file) => file.webkitRelativePath)));
   }
 
-  return { groups, files, errors };
+  const tops = new Set(inputs.map((file) => (file.webkitRelativePath ? file.webkitRelativePath.split("/")[0] : "")));
+  const rootFolder = tops.size === 1 && !tops.has("") ? [...tops][0] : null;
+  return { groups, files, errors, rootFolder };
+}
+
+/**
+ * Series name behind a volume's name: "海边的灯塔 第2卷 [汉化]" → "海边的灯塔".
+ * Used to title new works and to spot a work that a new volume belongs to.
+ */
+export function seriesName(name: string): string {
+  let text = name.normalize("NFKC").replace(/\.(epub|cbz|zip)$/i, "");
+  text = text.replace(/[\[【(（][^\]】)）]*[\]】)）]/g, " ");
+  text = text.replace(/第\s*\d{1,4}\s*[卷巻册冊集部话話]/g, " ");
+  text = text.replace(/(?:^|[\s_\-.])(?:vol(?:ume)?|v)\.?\s*\d{1,4}\b/gi, " ");
+  text = text.replace(/\d{1,4}\s*[卷巻册冊]/g, " ");
+  text = text.replace(/[\s_\-.:：·]+\d{1,3}\s*$/, " ");
+  text = text.replace(/[\s_\-.:：·]+$/, "").replace(/^[\s_\-.:：·]+/, "").replace(/\s+/g, " ").trim();
+  return text || name.trim();
+}
+
+/** Loose key for comparing series names: case, width and punctuation do not matter. */
+export function seriesKey(name: string): string {
+  return seriesName(name).toLowerCase().replace(/[\s_\-.:：·・,，!！?？'"“”‘’]/g, "");
 }
 
 function xml(value: string) { return value.replace(/[<>&"']/g, (char) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[char] || char); }
