@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { ResizeEdge, useResizablePanel } from "./resizable";
 import {
   AdjustmentsHorizontalIcon,
@@ -15,11 +15,27 @@ import type { ThemePreference } from "./theme";
 
 export type NavTarget = "library" | "work" | "todo" | "lab" | "settings";
 
+/** A work listed under 作品库: the one being translated, the open one, the recently opened ones. */
+export interface NavWork {
+  id: string;
+  title: string;
+  /** Open in the workspace right now. */
+  active: boolean;
+  failed: number;
+  /** Set while it is being translated (or paused mid-run). */
+  progress: { done: number; total: number; paused: boolean } | null;
+}
+
 export interface SideNavProps {
   current: NavTarget;
-  /** Title of the open work; its entry only shows while one is open. */
-  workTitle: string | null;
-  failedCount: number;
+  works: NavWork[];
+  /** All works in the library, so a short list does not look like everything. */
+  totalWorks: number;
+  /** Failed pages across all works. */
+  todoCount: number;
+  onOpenWork: (id: string) => void;
+  onRemoveRecent: (id: string) => void;
+  onShowInLibrary: (id: string) => void;
   backend: BackendState;
   themePreference: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
@@ -53,8 +69,12 @@ const THEME_ICON: Record<ThemePreference, React.ComponentType<{ className?: stri
 
 export const SideNav: React.FC<SideNavProps> = ({
   current,
-  workTitle,
-  failedCount,
+  works,
+  totalWorks,
+  todoCount,
+  onOpenWork,
+  onRemoveRecent,
+  onShowInLibrary,
   backend,
   themePreference,
   onThemeChange,
@@ -73,12 +93,33 @@ export const SideNav: React.FC<SideNavProps> = ({
   const collapsed = panel.collapsed;
   const setCollapsed = panel.setCollapsed;
 
-  const items: { key: NavTarget; label: string; badge?: string }[] = [
-    { key: "library", label: "作品库" },
-    ...(workTitle ? [{ key: "work" as const, label: workTitle }] : []),
-    ...(workTitle && failedCount > 0 ? [{ key: "todo" as const, label: "待处理", badge: `${failedCount} 失败` }] : []),
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && close();
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+
+  const openWork = works.find((work) => work.active) ?? null;
+  const running = works.find((work) => work.progress && !work.progress.paused) ?? null;
+  const tail: { key: NavTarget; label: string; badge?: string }[] = [
+    ...(todoCount > 0 ? [{ key: "todo" as const, label: "待处理", badge: `${todoCount} 失败` }] : []),
     { key: "lab", label: "预设与实验" },
     { key: "settings", label: "翻译参数" },
+  ];
+  // Collapsed: no titles fit, so the open work keeps one icon of its own.
+  const items: { key: NavTarget; label: string; badge?: string }[] = [
+    { key: "library", label: "作品库" },
+    ...(openWork ? [{ key: "work" as const, label: openWork.title }] : []),
+    ...tail,
   ];
   const engine = engineLine(backend);
   const ThemeIcon = THEME_ICON[themePreference];
@@ -114,6 +155,9 @@ export const SideNav: React.FC<SideNavProps> = ({
             >
               <Icon className="h-5 w-5" />
               {item.badge && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" />}
+              {item.key === "library" && running && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 animate-pulse rounded-full bg-main" title={`「${running.title}」翻译中`} />
+              )}
             </button>
           );
         })}
@@ -160,28 +204,94 @@ export const SideNav: React.FC<SideNavProps> = ({
           «
         </button>
       </div>
-      {items.map((item) => {
-        const active = item.key === current;
-        return (
+      <NavRow
+        label="作品库"
+        active={current === "library"}
+        onClick={() => onNavigate("library")}
+        title={works.length < totalWorks ? `全部 ${totalWorks} 部作品；下面是最近打开的` : "全部作品"}
+        trailing={totalWorks > 0 && <span className="text-[13px] font-normal text-ink2">{totalWorks}</span>}
+      />
+      {works.length > 0 && (
+        <div className="flex flex-col gap-0.5 pb-1" role="list" aria-label="最近打开的作品">
+          {works.map((work) => {
+            const active = work.active && current === "work";
+            return (
+              <button
+                key={work.id}
+                type="button"
+                role="listitem"
+                aria-current={active ? "page" : undefined}
+                onClick={() => onOpenWork(work.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setMenu({ id: work.id, x: event.clientX, y: event.clientY });
+                }}
+                title={`${work.title}${work.progress ? ` · ${work.progress.paused ? "已暂停" : "翻译中"} ${work.progress.done}/${work.progress.total}` : ""}${work.failed ? ` · ${work.failed} 页失败` : ""}（右键更多）`}
+                className={`flex h-9 items-center gap-2 rounded-lg pl-6 pr-3 text-left text-sm transition ${
+                  active ? "bg-main-soft font-bold text-ink" : work.active ? "text-ink hover:bg-line/70" : "text-ink2 hover:bg-line/70 hover:text-ink"
+                }`}
+              >
+                <span className="min-w-0 flex-1 truncate">{work.title}</span>
+                {work.progress ? (
+                  <span className="flex shrink-0 items-center gap-1 text-xs font-normal tabular-nums text-ink2">
+                    <span className={`h-1.5 w-1.5 rounded-full ${work.progress.paused ? "bg-warn" : "animate-pulse bg-main"}`} />
+                    {work.progress.done}/{work.progress.total}
+                  </span>
+                ) : work.failed > 0 ? (
+                  <span className="shrink-0 text-xs font-bold text-accent-ink">{work.failed} 失败</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {tail.map((item) => (
+        <NavRow
+          key={item.key}
+          label={item.label}
+          active={item.key === current}
+          onClick={() => onNavigate(item.key)}
+          trailing={
+            item.badge && (
+              <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-xs font-bold text-accent-ink">{item.badge}</span>
+            )
+          }
+        />
+      ))}
+
+      {menu && (
+        <div
+          role="menu"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ left: menu.x, top: menu.y }}
+          className="fixed z-50 w-48 rounded-xl border border-line bg-panel p-1 text-sm text-ink shadow-xl"
+        >
           <button
-            key={item.key}
             type="button"
-            aria-current={active ? "page" : undefined}
-            onClick={() => onNavigate(item.key)}
-            title={item.label}
-            className={`flex h-10 items-center justify-between gap-2 rounded-lg px-3 text-left text-[15px] text-ink transition ${
-              active ? "bg-main-soft font-bold" : "hover:bg-line/70"
-            } ${item.key === "work" ? "pl-6" : ""}`}
+            role="menuitem"
+            className="flex w-full rounded-md px-3 py-2 text-left hover:bg-sunk"
+            onClick={() => {
+              setMenu(null);
+              onShowInLibrary(menu.id);
+            }}
           >
-            <span className="truncate">{item.label}</span>
-            {item.badge && (
-              <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-xs font-bold text-accent-ink">
-                {item.badge}
-              </span>
-            )}
+            在作品库中显示
           </button>
-        );
-      })}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={works.find((w) => w.id === menu.id)?.active || !!works.find((w) => w.id === menu.id)?.progress}
+            title="正在打开或翻译的作品会一直列在这里"
+            className="flex w-full rounded-md px-3 py-2 text-left hover:bg-sunk disabled:opacity-45 disabled:hover:bg-transparent"
+            onClick={() => {
+              setMenu(null);
+              onRemoveRecent(menu.id);
+            }}
+          >
+            从这里移除
+          </button>
+        </div>
+      )}
 
       <div className="mt-auto flex flex-col gap-2">
         <button
@@ -208,3 +318,24 @@ export const SideNav: React.FC<SideNavProps> = ({
     </nav>
   );
 };
+
+const NavRow: React.FC<{
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  title?: string;
+  trailing?: React.ReactNode;
+}> = ({ label, active, onClick, title, trailing }) => (
+  <button
+    type="button"
+    aria-current={active ? "page" : undefined}
+    onClick={onClick}
+    title={title ?? label}
+    className={`flex h-10 flex-none items-center justify-between gap-2 rounded-lg px-3 text-left text-[15px] text-ink transition ${
+      active ? "bg-main-soft font-bold" : "hover:bg-line/70"
+    }`}
+  >
+    <span className="truncate">{label}</span>
+    {trailing}
+  </button>
+);

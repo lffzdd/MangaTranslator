@@ -180,10 +180,17 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   }, [kinds]);
 
   // Drop a filter that no longer matches anything, e.g. after retrying all failures.
+  // Only when they emptied in this volume: while 待处理 is switching work or
+  // volume, the pages on screen briefly belong to another one.
+  const lastCounts = useRef<{ volume: string | null; fail: number; run: number }>({ volume: null, fail: 0, run: 0 });
   useEffect(() => {
-    if (filter === "fail" && counts.fail === 0) setFilter("all");
-    if (filter === "run" && counts.run + counts.pause === 0) setFilter("all");
-  }, [filter, counts.fail, counts.run, counts.pause]);
+    const run = counts.run + counts.pause;
+    const before = lastCounts.current;
+    const sameVolume = before.volume === activeVolumeId && !isLoadingPages;
+    if (sameVolume && filter === "fail" && before.fail > 0 && counts.fail === 0) setFilter("all");
+    if (sameVolume && filter === "run" && before.run > 0 && run === 0) setFilter("all");
+    if (!isLoadingPages) lastCounts.current = { volume: activeVolumeId, fail: counts.fail, run };
+  }, [filter, counts.fail, counts.run, counts.pause, isLoadingPages, activeVolumeId]);
 
   useEffect(() => {
     const valid = new Set(files.map((file) => file.id));

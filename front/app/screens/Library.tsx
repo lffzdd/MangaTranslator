@@ -6,6 +6,8 @@ import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 import { Button } from "@/ui/Button";
 
 export interface LibraryProps {
+  /** Scroll to this work's card and flash it (「在作品库中显示」 in the side nav). */
+  highlight?: { id: string; nonce: number } | null;
   projects: ComicProject[];
   isLoading: boolean;
   /** Project with a running or paused job, so its card can say so. */
@@ -52,7 +54,8 @@ const ProjectCard: React.FC<{
   onDelete: () => void;
   onPickVolumes: (kind: "files" | "folder") => void;
   onDropVolumes: (files: File[]) => void;
-}> = ({ project, runningState, onOpen, onRename, onDelete, onPickVolumes, onDropVolumes }) => {
+  flash?: boolean;
+}> = ({ project, runningState, onOpen, onRename, onDelete, onPickVolumes, onDropVolumes, flash }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -69,8 +72,9 @@ const ProjectCard: React.FC<{
 
   return (
     <div
+      data-project-id={project.id}
       className={`group relative flex flex-col gap-2.5 rounded-xl border bg-panel p-3 text-ink transition hover:border-ink2 ${
-        dropTarget ? "border-main ring-2 ring-main" : "border-line"
+        dropTarget || flash ? "border-main ring-2 ring-main" : "border-line"
       }`}
       onDragOver={(e) => {
         if (!dragHasFiles(e)) return;
@@ -205,6 +209,7 @@ const ProjectCard: React.FC<{
 };
 
 export const Library: React.FC<LibraryProps> = ({
+  highlight,
   projects,
   isLoading,
   runningProjectId,
@@ -228,6 +233,19 @@ export const Library: React.FC<LibraryProps> = ({
   const volumeFolderInput = useRef<HTMLInputElement>(null);
   const volumeTarget = useRef<string | null>(null);
   // An import that matches a work already in the library waits here for a choice.
+  const [flashId, setFlashId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!highlight) return;
+    const timer = window.setTimeout(() => {
+      document.querySelector(`[data-project-id="${highlight.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      setFlashId(highlight.id);
+    }, 80);
+    const clear = window.setTimeout(() => setFlashId(null), 1800);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clear);
+    };
+  }, [highlight]);
   const [pendingPlan, setPendingPlan] = useState<ImportPlan | null>(null);
   const [naming, setNaming] = useState(false);
 
@@ -385,6 +403,7 @@ export const Library: React.FC<LibraryProps> = ({
               onDelete={() => onDeleteProject(project.id)}
               onPickVolumes={(kind) => pickVolumes(project.id, kind)}
               onDropVolumes={(files) => void onAddVolumes(project.id, files)}
+              flash={flashId === project.id}
             />
           ))}
         </div>

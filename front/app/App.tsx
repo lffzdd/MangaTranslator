@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { SettingsDrawer, type SettingsIntent } from "@/screens/settings/SettingsDrawer";
 import { Onboarding } from "@/screens/onboarding/Onboarding";
 import { ImportHUD } from "@/components/ImportHUD";
@@ -23,6 +23,8 @@ import {
   configureEngineRepository,
 } from "@/utils/indexedDb";
 import type { ComicProject } from "@/types";
+import { loadRecentWorks, pickNavWorks, removeRecentWork, touchRecentWork } from "@/utils/recentWorks";
+import type { NavWork } from "@/ui/SideNav";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
 
 function isSameBackendState(a: BackendState, b: BackendState): boolean {
@@ -51,6 +53,10 @@ const AppContent: React.FC<AppContentProps> = ({
   const [activeTab, setActiveTab] = useState<"workspace" | "lab">("workspace");
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [pendingDelete, setPendingDelete] = useState<ComicProject | null>(null);
+  const [recentIds, setRecentIds] = useState<string[]>(loadRecentWorks);
+  const [libraryHighlight, setLibraryHighlight] = useState<{ id: string; nonce: number } | null>(null);
+  // 待处理 opened a work: open the volume that holds the failed pages.
+  const wantFailedVolumeRef = useRef(false);
   const [requestedFilter, setRequestedFilter] = useState<{ filter: "fail"; nonce: number } | null>(null);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [onboarding, setOnboarding] = useState<{ step: 1 | 2 | 3 } | null>(null);
@@ -205,12 +211,21 @@ const AppContent: React.FC<AppContentProps> = ({
   // first unfinished one, else the first.
   useEffect(() => {
     if (activeTab !== "workspace" || viewMode !== "project_home" || !activeProject || volumes.length === 0) return;
+    const wantFailed = wantFailedVolumeRef.current;
+    wantFailedVolumeRef.current = false;
     const preferred =
+      (wantFailed && volumes.find((v) => (v.failedCount ?? 0) > 0)) ||
       (runningVolumeIdForProject && volumes.find((v) => v.id === runningVolumeIdForProject)) ||
       volumes.find((v) => v.finishedCount < v.pageCount) ||
       volumes[0];
     void handleSelectVolume(preferred.id);
   }, [activeTab, viewMode, activeProject, volumes, runningVolumeIdForProject, handleSelectVolume]);
+
+  // Remember works in the order they were opened, for the side nav.
+  useEffect(() => {
+    if (viewMode === "dashboard" || !activeProject) return;
+    setRecentIds((ids) => touchRecentWork(ids, activeProject.id));
+  }, [viewMode, activeProject?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // First run: nothing in the library and the guide never finished or skipped.
   useEffect(() => {
@@ -261,11 +276,24 @@ const AppContent: React.FC<AppContentProps> = ({
         setActiveTab("workspace");
         setIsInspectorOpen(false);
         return;
-      case "todo":
+      case "todo": {
         setActiveTab("workspace");
         setIsInspectorOpen(false);
+        // The open work if it has failed pages, else the most recent one that does.
+        const failedOf = (project: ComicProject) =>
+          project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : project.failedCount ?? 0;
+        const order = [activeProject?.id, ...recentIds, ...projects.map((p) => p.id)];
+        const target = order.map((id) => projects.find((p) => p.id === id)).find((p) => p && failedOf(p) > 0);
+        if (target && (target.id !== activeProject?.id || viewMode === "dashboard")) {
+          wantFailedVolumeRef.current = true;
+          void loadProjectHome(target.id);
+        } else if (failedCount === 0) {
+          const other = volumes.find((v) => v.id !== activeVolumeId && (v.failedCount ?? 0) > 0);
+          if (other) void handleSelectVolume(other.id);
+        }
         setRequestedFilter({ filter: "fail", nonce: Date.now() });
         return;
+      }
       case "lab":
         setIsInspectorOpen(false);
         setActiveTab("lab");
@@ -312,6 +340,27 @@ const AppContent: React.FC<AppContentProps> = ({
         })()
       : null;
 
+  // Works listed under 作品库 in the side nav.
+  const runningProjectId = isProcessing || taskState === "paused" ? activeProjectIdInTask : null;
+  const navWorks: NavWork[] = pickNavWorks(projects, recentIds, {
+    runningId: runningProjectId,
+    openId: workOpen && activeProject ? activeProject.id : null,
+  }).map((project) => ({
+    id: project.id,
+    title: project.title,
+    active: workOpen && project.id === activeProject?.id,
+    failed: project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : project.failedCount ?? 0,
+    progress:
+      project.id === runningProjectId && taskInfo
+        ? { done: taskInfo.done, total: taskInfo.total, paused: taskState === "paused" }
+        : null,
+  }));
+  const todoCount = projects.reduce(
+    (sum, project) =>
+      sum + (project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : project.failedCount ?? 0),
+    0
+  );
+
   const inspectorPanel = isInspectorOpen ? (
     <SettingsDrawer
       backend={backend}
@@ -326,8 +375,24 @@ const AppContent: React.FC<AppContentProps> = ({
       <div className="flex min-h-0 flex-1">
         <SideNav
           current={navCurrent}
-          workTitle={activeProject && viewMode !== "dashboard" ? activeProject.title : null}
-          failedCount={workOpen || activeProject ? failedCount : 0}
+          works={navWorks}
+          totalWorks={projects.length}
+          todoCount={todoCount}
+          onOpenWork={(id) => {
+            setOnboarding(null);
+            if (workOpen && activeProject?.id === id) {
+              handleNavigate("work");
+              return;
+            }
+            setActiveTab("workspace");
+            setIsInspectorOpen(false);
+            void loadProjectHome(id);
+          }}
+          onRemoveRecent={(id) => setRecentIds((ids) => removeRecentWork(ids, id))}
+          onShowInLibrary={(id) => {
+            handleNavigate("library");
+            setLibraryHighlight({ id, nonce: Date.now() });
+          }}
           backend={backend}
           themePreference={themePreference}
           onThemeChange={setThemePreference}
@@ -395,6 +460,7 @@ const AppContent: React.FC<AppContentProps> = ({
             />
           ) : (
             <Library
+              highlight={libraryHighlight}
               projects={projects}
               isLoading={isLoadingProjects}
               runningProjectId={isProcessing || taskState === "paused" ? activeProjectIdInTask : null}
