@@ -10,6 +10,8 @@ export interface TaskBarProps {
     done: number;
     total: number;
     state: TaskState;
+    /** What the engine is doing now, e.g. 「第 12 页 背景修复」. */
+    step?: string | null;
   } | null;
   errorCount: number;
   isLogOpen: boolean;
@@ -51,14 +53,14 @@ export const TaskBar: React.FC<TaskBarProps> = ({
           type="button"
           onClick={onOpenTask}
           className="flex min-w-0 items-center gap-3 text-ink2 hover:text-ink"
-          title="回到正在翻译的作品"
+          title={`回到「${task.title}」`}
         >
           <span className="truncate">
-            后台任务：{task.title} · {task.done} / {task.total} · {STATE_LABEL[task.state]}
+            {task.title} · {task.done} / {task.total} · {task.step ?? STATE_LABEL[task.state]}
           </span>
           <span className="h-[5px] w-40 shrink-0 overflow-hidden rounded-full bg-sunk">
             <span
-              className={`block h-full rounded-full ${task.state === "paused" ? "bg-warn" : "bg-main"}`}
+              className={`block h-full rounded-full ${task.state === "paused" ? "bg-ok" : "bg-ok animate-pulse"}`}
               style={{ width: `${pct}%` }}
             />
           </span>

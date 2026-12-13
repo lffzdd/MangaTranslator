@@ -35,12 +35,13 @@ function tintFor(id: string): string {
 
 function describe(project: ComicProject, runningState: LibraryProps["runningState"]): { text: string; tone: string; bar: string } {
   const { pageCount, finishedCount } = project;
-  if (runningState === "running") return { text: `翻译中 · ${finishedCount} / ${pageCount}`, tone: "text-main", bar: "bg-main" };
-  if (runningState === "paused") return { text: `已暂停 · ${finishedCount} / ${pageCount}`, tone: "text-warn", bar: "bg-warn" };
-  if (pageCount === 0) return { text: "还没有页面", tone: "text-ink2", bar: "bg-main" };
+  // The bar always shows finished pages, in the same green as the progress map.
+  if (runningState === "running") return { text: `翻译中 · ${finishedCount} / ${pageCount}`, tone: "text-main", bar: "bg-ok animate-pulse" };
+  if (runningState === "paused") return { text: `已暂停 · ${finishedCount} / ${pageCount}`, tone: "text-warn", bar: "bg-ok" };
+  if (pageCount === 0) return { text: "还没有页面", tone: "text-ink2", bar: "bg-ok" };
   if (finishedCount >= pageCount) return { text: "已完成", tone: "text-ok", bar: "bg-ok" };
-  if (finishedCount === 0) return { text: "已导入，等待开始", tone: "text-ink2", bar: "bg-main" };
-  return { text: `进行到一半 · ${finishedCount} / ${pageCount}`, tone: "text-warn", bar: "bg-warn" };
+  if (finishedCount === 0) return { text: "已导入，等待开始", tone: "text-ink2", bar: "bg-ok" };
+  return { text: `进行到一半 · ${finishedCount} / ${pageCount}`, tone: "text-warn", bar: "bg-ok" };
 }
 
 const ProjectCard: React.FC<{

@@ -19,6 +19,7 @@ import { loadProjectPagesDB } from "@/utils/indexedDb";
 import { normalizePageStatus } from "@/utils/pageStatus";
 import { PageCard } from "./PageCard";
 import { ProgressMap, type MapRow } from "./ProgressMap";
+import { livePages, PIPELINE, stageCounts } from "./liveSteps";
 import { VolumeRail } from "./VolumeRail";
 import { ProofView } from "../proof/ProofView";
 import { ExportDialog } from "./ExportDialog";
@@ -50,6 +51,7 @@ export interface WorkspaceProps {
   onDismissNotice: () => void;
 
   onOpenSettings: () => void;
+  onBackToLibrary: () => void;
   onRemediationAction: (action: Exclude<ErrorRecoveryAction, null>) => void;
   onSelectVolume: (volumeId: string) => void;
   onAddVolumeInputs: (files: File[]) => Promise<void>;
@@ -364,6 +366,15 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const bookTotal = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? files.length : v.pageCount), 0);
   const bookDone = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? counts.done : v.finishedCount), 0);
   const isRunningHere = jobActive && runningVolumeId === activeVolumeId;
+  // What the engine is doing right now, so a run never looks like it is just waiting.
+  const live = useMemo(() => (isRunningHere ? livePages(files, fileStatuses) : []), [isRunningHere, files, fileStatuses]);
+  const liveStages = useMemo(() => stageCounts(live), [live]);
+  const download = live.find((page) => page.download)?.download ?? null;
+  // Until the first page of a run finishes, the engine is usually still loading models.
+  const doneAtStart = useRef<number | null>(null);
+  if (!isRunningHere) doneAtStart.current = null;
+  else if (doneAtStart.current === null) doneAtStart.current = counts.done;
+  const warmingUp = isRunningHere && !paused && doneAtStart.current !== null && counts.done === doneAtStart.current;
   const stateText = isRunningHere
     ? taskState === "canceling"
       ? "正在停止"
@@ -465,6 +476,16 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     >
       {/* Work header */}
       <div className="flex h-[72px] flex-none items-center gap-3 border-b border-line bg-panel px-6">
+        <button
+          type="button"
+          onClick={props.onBackToLibrary}
+          title="回到作品库"
+          className="-ml-2 flex h-9 flex-none items-center gap-1 rounded-lg px-2 text-sm text-ink2 hover:bg-sunk hover:text-ink"
+        >
+          <span className="text-lg leading-none">‹</span>
+          作品库
+        </button>
+        <span className="h-8 w-px flex-none bg-line" />
         <div className="flex min-w-0 flex-col gap-0.5">
           {renaming ? (
             <input
@@ -690,6 +711,47 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
               )}
             </div>
           </div>
+
+          {isRunningHere && !paused && taskState !== "canceling" && (
+            <div className="flex flex-col gap-2 rounded-xl border border-line bg-panel px-4 py-3 text-sm" aria-live="polite">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PIPELINE.map((stage, i) => {
+                  const n = liveStages[i];
+                  return (
+                    <React.Fragment key={stage.label}>
+                      {i > 0 && <span className="text-line">›</span>}
+                      <span
+                        className={`rounded-md px-2 py-0.5 ${
+                          n > 0 ? "bg-main-soft font-bold text-ink" : "text-ink2/70"
+                        }`}
+                      >
+                        {stage.label}
+                        {n > 0 && <span className="ml-1 font-normal text-ink2">{n} 页</span>}
+                      </span>
+                    </React.Fragment>
+                  );
+                })}
+                <span className="flex-1" />
+                <span className="text-ink2">排队 {counts.queue} 页</span>
+              </div>
+              <div className="flex min-w-0 items-center gap-2 text-ink2">
+                <span className="h-2 w-2 flex-none animate-pulse rounded-full bg-main" />
+                <span className="min-w-0 truncate">
+                  {download
+                    ? download
+                    : live.length > 0
+                    ? live.slice(0, 4).map((page) => `第 ${page.index + 1} 页 ${page.step}`).join(" · ") +
+                      (live.length > 4 ? ` 等 ${live.length} 页` : "")
+                    : "正在把页面交给引擎…"}
+                </span>
+              </div>
+              {warmingUp && !download && (
+                <div className="text-[13px] leading-relaxed text-ink2">
+                  引擎要先把检测、识别、修图模型载入内存，第一页通常要多等几十秒，之后会快很多。
+                </div>
+              )}
+            </div>
+          )}
 
           {files.length > 0 && <ProgressMap rows={mapRows} activeVolumeId={activeVolumeId} onPick={handleMapPick} idle={!isRunningHere} />}
 

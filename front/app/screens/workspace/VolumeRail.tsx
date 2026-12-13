@@ -528,7 +528,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                     <span className={`truncate text-[13px] ${state.tone}`}>{state.text}</span>
                     <span className="h-1 overflow-hidden rounded-full bg-sunk">
                       <span
-                        className={`block h-full rounded-full ${state.complete ? "bg-ok" : "bg-main"}`}
+                        className={`block h-full rounded-full bg-ok ${state.running && !runningPaused ? "animate-pulse" : ""}`}
                         style={{ width: `${state.pct}%` }}
                       />
                     </span>

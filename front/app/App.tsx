@@ -6,6 +6,7 @@ import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
 import { SideNav, type NavTarget } from "@/ui/SideNav";
 import { TaskBar } from "@/ui/TaskBar";
+import { livePages } from "@/screens/workspace/liveSteps";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { useTheme } from "@/ui/theme";
 import { Library } from "@/screens/Library";
@@ -279,7 +280,16 @@ const AppContent: React.FC<AppContentProps> = ({
   const taskDone = files.filter((f) => fileStatuses.get(f.id)?.status === "finished").length;
   const taskInfo =
     taskProject && (isProcessing || taskState === "paused")
-      ? { title: taskProject.title, done: taskDone, total: files.length, state: taskState }
+      ? (() => {
+          const live = livePages(files, fileStatuses);
+          const step =
+            taskState !== "running"
+              ? null
+              : live.length === 0
+              ? null
+              : live[0].download ?? `第 ${live[0].index + 1} 页 ${live[0].step}${live.length > 1 ? ` 等 ${live.length} 页` : ""}`;
+          return { title: taskProject.title, done: taskDone, total: files.length, state: taskState, step };
+        })()
       : null;
 
   const inspectorPanel = isInspectorOpen ? (
@@ -345,6 +355,7 @@ const AppContent: React.FC<AppContentProps> = ({
               notice={importNotice}
               onDismissNotice={() => setImportNotice(null)}
               onOpenSettings={() => setIsInspectorOpen(true)}
+              onBackToLibrary={() => handleNavigate("library")}
               onRemediationAction={handleRemediationAction}
               onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
               onAddVolumeInputs={handleAddVolumeInputs}
