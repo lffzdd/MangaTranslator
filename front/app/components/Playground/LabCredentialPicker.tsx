@@ -91,11 +91,11 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <label className="text-[11px] text-slate-600 font-medium">本次试跑使用的 API Key：</label>
+        <label className="text-xs text-ink font-medium">本次试跑使用的 API Key：</label>
         <button
           type="button"
           onClick={() => setReloadToken((token) => token + 1)}
-          className="text-[10px] text-indigo-600 hover:text-indigo-800 font-medium"
+          className="text-[11px] text-main hover:text-main font-medium"
         >
           重新读取
         </button>
@@ -113,7 +113,7 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
           }
           void mount(profile);
         }}
-        className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:opacity-60"
+        className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink disabled:opacity-60"
       >
         <option value="">
           {isLoading ? "正在读取钥匙串…" : profiles.length === 0 ? "该引擎暂无已保存的 Key" : "（未选择 Key）"}
@@ -126,18 +126,18 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
       </select>
 
       {value && selectedId ? (
-        <div className="flex items-center gap-1.5 text-[10px] text-emerald-700">
+        <div className="flex items-center gap-1.5 text-[11px] text-ok">
           <Icon icon="carbon:checkmark-filled" className="w-3 h-3 shrink-0" />
           <span className="truncate">已挂载 {value.label}（仅本次试跑）</span>
         </div>
       ) : (
-        <div className="text-[10px] text-slate-500">
+        <div className="text-[11px] text-ink2">
           实验室凭据独立于主界面，不会改动当前项目设置。
           {profiles.length === 0 && !isLoading ? "请先在「翻译参数」里为这个服务添加 Key。" : ""}
         </div>
       )}
 
-      {notice && <div className="text-[10px] text-rose-600">挂载失败: {notice}</div>}
+      {notice && <div className="text-[11px] text-accent-ink">挂载失败: {notice}</div>}
     </div>
   );
 };

@@ -441,29 +441,29 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
   };
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-slate-50 select-none">
+    <div className="flex-1 flex overflow-hidden bg-sunk select-none">
       {/* Left Tuning & Setup Sidebar */}
-      <div className="w-80 border-r border-slate-200 bg-white flex flex-col shrink-0 overflow-hidden">
-        <div className="p-4 border-b border-slate-200/80 bg-slate-50/60 shrink-0">
-          <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-            <Icon icon="carbon:meter-alt" className="w-4 h-4 text-indigo-600" />
+      <div className="w-[340px] border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden">
+        <div className="p-4 border-b border-line/80 bg-sunk/60 shrink-0">
+          <h2 className="text-sm font-bold text-ink flex items-center gap-1.5">
+            <Icon icon="carbon:meter-alt" className="w-4 h-4 text-main" />
             批量并发与吞吐基准跑分
           </h2>
-          <p className="text-xs text-slate-600 mt-0.5">测试多页（10~100+页）压力吞吐，摸清硬件极限</p>
+          <p className="text-[13px] text-ink mt-0.5">测试多页（10~100+页）压力吞吐，摸清硬件极限</p>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto">
         {/* 1. Project & Scale Preset */}
-        <div className="p-4 border-b border-slate-200/80 space-y-3">
-          <div className="text-xs font-semibold text-slate-700">1. 评测样本集规模</div>
+        <div className="p-4 border-b border-line/80 space-y-3">
+          <div className="text-[13px] font-semibold text-ink">1. 评测样本集规模</div>
 
           <div>
-            <label className="text-[11px] text-slate-600 font-medium block mb-1">测试目标项目：</label>
+            <label className="text-xs text-ink font-medium block mb-1">测试目标项目：</label>
             <select
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
               disabled={isRunning}
-              className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden"
+              className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden"
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -477,7 +477,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                 onChange={(e) => setSelectedVolumeId(e.target.value)}
                 disabled={isRunning}
                 aria-label="限定分卷样本"
-                className="w-full mt-1.5 text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden"
+                className="w-full mt-1.5 text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden"
               >
                 <option value="">全书合并 ({projects.find((p) => p.id === selectedProjectId)?.pageCount || 0} 页)</option>
                 {projectVolumes.map((vol, idx) => (
@@ -490,10 +490,10 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
           </div>
 
           <div>
-            <label className="text-[11px] text-slate-600 font-medium block mb-1.5">
+            <label className="text-xs text-ink font-medium block mb-1.5">
               测试页数跨度（共 {allPages.length} 页）：
             </label>
-            <div className="grid grid-cols-3 gap-1.5 text-xs">
+            <div className="grid grid-cols-3 gap-1.5 text-[13px]">
               {(["5", "20", "50", "100", "all"] as const).map((preset) => (
                 <button
                   key={preset}
@@ -502,8 +502,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                   onClick={() => setSamplePreset(preset)}
                   className={`py-1.5 px-2 rounded-lg font-medium border text-center transition ${
                     samplePreset === preset
-                      ? "bg-indigo-50 border-indigo-500 text-indigo-700 font-bold"
-                      : "border-slate-200 hover:bg-slate-50 text-slate-700"
+                      ? "bg-main-soft border-main text-main font-bold"
+                      : "border-line hover:bg-sunk text-ink"
                   }`}
                 >
                   {preset === "all" ? "全卷" : `前 ${preset} 页`}
@@ -515,8 +515,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                 onClick={() => setSamplePreset("custom")}
                 className={`py-1.5 px-2 rounded-lg font-medium border text-center transition ${
                   samplePreset === "custom"
-                    ? "bg-indigo-50 border-indigo-500 text-indigo-700 font-bold"
-                    : "border-slate-200 hover:bg-slate-50 text-slate-700"
+                    ? "bg-main-soft border-main text-main font-bold"
+                    : "border-line hover:bg-sunk text-ink"
                 }`}
               >
                 自定义
@@ -531,7 +531,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                   value={customRange}
                   onChange={(e) => setCustomRange(e.target.value)}
                   disabled={isRunning}
-                  className="w-full text-xs px-2.5 py-1 rounded-lg border border-slate-200 bg-white"
+                  className="w-full text-[13px] px-2.5 py-1 rounded-lg border border-line bg-panel"
                 />
               </div>
             )}
@@ -540,23 +540,23 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
 
         {/* 2. Hardware & Concurrency Settings */}
         <div className="p-4 space-y-4">
-          <div className="text-xs font-semibold text-slate-700">2. 并发与显存配置</div>
+          <div className="text-[13px] font-semibold text-ink">2. 并发与显存配置</div>
 
           {/* Concurrency Selector */}
           <div>
-            <div className="flex justify-between text-[11px] text-slate-600 font-medium mb-1.5">
-              <span>流水线并发度 (Concurrency)：</span>
-              <span className="font-mono font-bold text-indigo-600">
+            <div className="flex justify-between text-xs text-ink font-medium mb-1.5">
+              <span>同时处理页数</span>
+              <span className="font-mono font-bold text-main">
                 {vramProfile === "low" ? (
                   <>
                     1 个并发
-                    <span className="ml-1 text-[10px] text-amber-700 font-sans font-medium">(低显存锁定)</span>
+                    <span className="ml-1 text-[11px] text-warn font-sans font-medium">(低显存锁定)</span>
                   </>
                 ) : (
                   <>
                     {maxConcurrency} 个并发
-                    {maxConcurrency === RECOMMENDED_CONCURRENCY && <span className="ml-1 text-[10px] text-amber-600 font-sans font-medium">(推荐)</span>}
-                    {maxConcurrency === MAX_CONCURRENCY && <span className="ml-1 text-[10px] text-purple-600 font-sans font-medium">(极速)</span>}
+                    {maxConcurrency === RECOMMENDED_CONCURRENCY && <span className="ml-1 text-[11px] text-warn font-sans font-medium">(推荐)</span>}
+                    {maxConcurrency === MAX_CONCURRENCY && <span className="ml-1 text-[11px] text-main font-sans font-medium">(极速)</span>}
                   </>
                 )}
               </span>
@@ -569,27 +569,27 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
               disabled={isRunning || vramProfile === "low"}
               value={vramProfile === "low" ? 1 : maxConcurrency}
               onChange={(e) => setMaxConcurrency(parseInt(e.target.value, 10))}
-              className="w-full accent-indigo-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full accent-main h-1.5 bg-line rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             />
-            <div className="flex justify-between text-[10px] text-slate-400 mt-0.5 font-mono">
+            <div className="flex justify-between text-[11px] text-ink2 mt-0.5 font-mono">
               <span>{MIN_PIPELINE_VALUE} (串行)</span>
               <span>{DEFAULT_CONCURRENCY} (默认)</span>
-              <span className="text-indigo-600 font-semibold">{RECOMMENDED_CONCURRENCY} (推荐)</span>
+              <span className="text-main font-semibold">{RECOMMENDED_CONCURRENCY} (推荐)</span>
               <span>{MAX_CONCURRENCY} (极速)</span>
             </div>
-            <p className="text-[10px] text-slate-600 mt-1.5">
+            <p className="text-[11px] text-ink mt-1.5">
               翻译并发 {pipelineLimits.concurrency}，在途窗口 {pipelineLimits.inFlight} 页，GPU 批 {pipelineLimits.batchSize}。提高并发主要用于重叠云端翻译等待；在途页会同时持有全分辨率图像拷贝。
             </p>
           </div>
 
           {/* VRAM Profile */}
           <div>
-            <label className="text-[11px] text-slate-600 font-medium block mb-1">显存模式 (VRAM Profile)：</label>
+            <label className="text-xs text-ink font-medium block mb-1">显存模式</label>
             <select
               value={vramProfile}
               onChange={(e) => setVramProfile(e.target.value as typeof vramProfile)}
               disabled={isRunning}
-              className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+              className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink"
             >
               <option value="auto">Auto (正常模式 / 充分利用缓存)</option>
               <option value="high">High (极速并发 / 不限制 GPU 批处理)</option>
@@ -598,11 +598,11 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
           </div>
 
           {/* Trial-scoped engine, model and credential */}
-          <div className="space-y-3 pt-1 border-t border-slate-200/80">
-            <div className="text-xs font-semibold text-slate-700 pt-2">3. 跑分所用翻译引擎</div>
+          <div className="space-y-3 pt-1 border-t border-line/80">
+            <div className="text-[13px] font-semibold text-ink pt-2">3. 跑分所用翻译引擎</div>
 
             <div>
-              <label className="text-[11px] text-slate-600 font-medium block mb-1">翻译引擎（仅本次跑分）：</label>
+              <label className="text-xs text-ink font-medium block mb-1">翻译引擎（仅本次跑分）：</label>
               <select
                 value={trialTranslator}
                 disabled={isRunning || pipelineMode !== "translate"}
@@ -614,7 +614,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                     getAvailableModels(next).models.includes(current) ? current : ""
                   );
                 }}
-                className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:opacity-60"
+                className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink disabled:opacity-60"
               >
                 {cloudTranslators.map((key) => (
                   <option key={key} value={key} disabled={unsupportedCredentialTranslators.includes(key)}>
@@ -626,7 +626,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
                 <option value="none">{getTranslatorLabel("none")}</option>
               </select>
               {pipelineMode !== "translate" ? (
-                <p className="text-[10px] text-amber-700 mt-1">
+                <p className="text-[11px] text-warn mt-1">
                   当前全局流水线模式为 {pipelineMode}，跑分不会调用翻译引擎，引擎与 Key 选择仅在 translate 模式下生效。
                 </p>
               ) : null}
@@ -644,12 +644,12 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
 
             {pipelineMode === "translate" && trialModels.length > 0 ? (
               <div>
-                <label className="text-[11px] text-slate-600 font-medium block mb-1">模型（仅本次跑分）：</label>
+                <label className="text-xs text-ink font-medium block mb-1">模型（仅本次跑分）：</label>
                 <select
                   value={trialModel}
                   disabled={isRunning}
                   onChange={(e) => setTrialModel(e.target.value)}
-                  className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+                  className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink"
                 >
                   <option value="">使用引擎默认模型</option>
                   {trialModels.map((model) => (
@@ -664,19 +664,19 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
 
           {/* System Hardware Detection Info Card */}
           {systemInfo && (
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1 text-slate-600 font-mono">
-              <div className="font-sans font-bold text-slate-800 flex items-center gap-1">
-                <Icon icon="carbon:chip" className="w-3.5 h-3.5 text-indigo-600" />
+            <div className="p-3 bg-sunk rounded-xl border border-line text-[13px] space-y-1 text-ink font-mono">
+              <div className="font-sans font-bold text-ink flex items-center gap-1">
+                <Icon icon="carbon:chip" className="w-3.5 h-3.5 text-main" />
                 检测到的本地硬件：
               </div>
-              <div className="text-[11px]">
-                • GPU: {String(systemInfo.cudaDeviceName || "纯 CPU 模式")}
+              <div className="text-xs">
+                • 显卡：{String(systemInfo.cudaDeviceName || (systemInfo.mpsAvailable ? "Apple 芯片（Metal）" : "无，使用 CPU"))}
               </div>
               {systemInfo.vramTotalFormatted ? (
-                <div className="text-[11px]">• 显存: {String(systemInfo.vramTotalFormatted)}</div>
+                <div className="text-xs">• 显存：{String(systemInfo.vramTotalFormatted)}</div>
               ) : null}
-              <div className="text-[11px]">
-                • CUDA: {systemInfo.cudaAvailable ? "已启用 (加速)" : "不可用"}
+              <div className="text-xs">
+                • 加速：{systemInfo.cudaAvailable ? "CUDA" : systemInfo.mpsAvailable ? "Metal" : "无"}
               </div>
             </div>
           )}
@@ -684,12 +684,12 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
         </div>
 
         {/* Start / Stop Benchmark Action (pinned outside scroll container) */}
-        <div className="shrink-0 p-3.5 bg-slate-50 border-t border-slate-200/80 space-y-2">
+        <div className="shrink-0 p-3.5 bg-sunk border-t border-line/80 space-y-2">
           {isRunning ? (
             <button
               type="button"
               onClick={handleStopBenchmark}
-              className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-98 text-white font-semibold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+              className="w-full py-2.5 bg-accent hover:bg-accent/90 active:scale-98 text-white font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-2"
             >
               <Icon icon="carbon:stop-filled" className="w-4 h-4" />
               终止基准评测
@@ -699,14 +699,14 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
               type="button"
               onClick={handleStartBenchmark}
               disabled={targetPages.length === 0 || backend.status !== "ready" || !trialReadiness.canStart}
-              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+              className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-on-main font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-2"
             >
-              <Icon icon="carbon:rocket" className="w-4 h-4 text-amber-300" />
+              <Icon icon="carbon:rocket" className="w-4 h-4 text-warn/70" />
               开始跑分 ({targetPages.length} 页样本)
             </button>
           )}
           {!trialReadiness.canStart && trialReadiness.blockedReason && (
-            <div className="text-[11px] text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-200/80">
+            <div className="text-xs text-warn bg-warn-soft p-2 rounded-lg border border-warn/30">
               {trialReadiness.blockedReason}
             </div>
           )}
@@ -718,20 +718,20 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
         {/* Top Header & AI Trigger Bar */}
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+            <h1 className="text-lg font-bold text-ink flex items-center gap-2">
               基准性能与吞吐看板
               {isRunning && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] bg-amber-100 text-amber-800 font-mono font-medium animate-pulse">
+                <span className="px-2 py-0.5 rounded-full text-xs bg-warn-soft text-warn font-mono font-medium animate-pulse">
                   正在持续压测中…
                 </span>
               )}
               {benchmarkCompleted && !isRunning && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-100 text-emerald-800 font-mono font-medium">
+                <span className="px-2 py-0.5 rounded-full text-xs bg-ok-soft text-ok font-mono font-medium">
                   基准测试已完成
                 </span>
               )}
             </h1>
-            <p className="text-xs text-slate-600 mt-0.5">
+            <p className="text-[13px] text-ink mt-0.5">
               测试集共 {totalTargetCount || targetPages.length} 页 | 处理并发: {pipelineLimits.concurrency} | 在途窗口: {pipelineLimits.inFlight} | GPU 批处理: {pipelineLimits.batchSize} | 模式: {vramProfile}
             </p>
           </div>
@@ -741,37 +741,37 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
             type="button"
             onClick={handleRequestDiagnosis}
             disabled={pageDurations.length === 0 || isRunning}
-            className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1.5"
+            className="px-4 py-2 bg-main hover:bg-main/90 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed text-on-main text-[13px] font-bold rounded-xl shadow-xs transition flex items-center gap-1.5"
           >
             <Icon icon="carbon:ai-status-complete" className="w-4 h-4" />
-            🤖 呼叫 AI 调优专家生成诊断报告
+            呼叫 AI 调优专家生成诊断报告
           </button>
         </div>
 
         {/* Progress Bar while running */}
         {isRunning && (
-          <div className="p-4 bg-white rounded-2xl border border-indigo-200 shadow-xs space-y-2">
-            <div className="flex justify-between text-xs font-semibold text-slate-700">
+          <div className="p-4 bg-panel rounded-2xl border border-main/30 shadow-xs space-y-2">
+            <div className="flex justify-between text-[13px] font-semibold text-ink">
               <span className="flex items-center gap-1.5">
-                <Icon icon="carbon:progress-bar-round" className="w-4 h-4 animate-spin text-indigo-600" />
+                <Icon icon="carbon:progress-bar-round" className="w-4 h-4 animate-spin text-main" />
                 已完成: {completedCount} / {totalTargetCount}
               </span>
-              <span className="font-mono text-indigo-600">
+              <span className="font-mono text-main">
                 已进入流水线: {startedCount} / {totalTargetCount}（窗口 {pipelineLimits.inFlight}）· {benchmarkElapsedSec} 秒
               </span>
             </div>
             {completedCount === 0 && startedCount > 0 && (
-              <p className="text-[11px] text-amber-700">
+              <p className="text-xs text-warn">
                 首批 {startedCount} 页已在运行；首个页面完成全流程前，完成数会保持 0。当前阶段：{PIPELINE_PHASE_LABELS[activePhase || ""] || "准备中"}
               </p>
             )}
-            <div className="relative w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+            <div className="relative w-full h-2.5 bg-sunk rounded-full overflow-hidden border border-line">
               <div
-                className="absolute inset-y-0 left-0 bg-indigo-200 transition-all duration-300"
+                className="absolute inset-y-0 left-0 bg-main/30 transition-all duration-300"
                 style={{ width: `${totalTargetCount > 0 ? (startedCount / totalTargetCount) * 100 : 0}%` }}
               />
               <div
-                className="relative h-full bg-indigo-600 transition-all duration-300"
+                className="relative h-full bg-main transition-all duration-300"
                 style={{
                   width: `${totalTargetCount > 0 ? (completedCount / totalTargetCount) * 100 : 0}%`,
                 }}
@@ -783,93 +783,93 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
         {/* Core KPI Stat Cards */}
         <div className="grid grid-cols-4 gap-4">
           {/* Card 1: PPM */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-slate-600 text-xs font-medium flex items-center justify-between">
+          <div className="bg-panel p-4 rounded-2xl border border-line shadow-xs flex flex-col justify-between">
+            <div className="text-ink text-[13px] font-medium flex items-center justify-between">
               <span>吞吐处理速度</span>
-              <Icon icon="carbon:speedometer" className="w-4 h-4 text-indigo-600" />
+              <Icon icon="carbon:speedometer" className="w-4 h-4 text-main" />
             </div>
             <div className="my-2">
-              <div className="text-2xl font-black text-slate-900 font-mono tracking-tight">
+              <div className="text-2xl font-black text-ink font-mono tracking-tight">
                 {currentPpm > 0 ? currentPpm : "--"}
-                <span className="text-xs font-normal text-slate-600 ml-1">PPM (页/分)</span>
+                <span className="text-[13px] font-normal text-ink ml-1">PPM (页/分)</span>
               </div>
             </div>
-            <div className="text-[11px] text-slate-600">
+            <div className="text-xs text-ink">
               {currentPpm > 30 ? "⚡ 极速级吞吐体验" : currentPpm > 15 ? "🟢 良好稳定速度" : "常规处理速度"}
             </div>
           </div>
 
           {/* Card 2: Output Pace & Latency */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-slate-600 text-xs font-medium flex items-center justify-between">
+          <div className="bg-panel p-4 rounded-2xl border border-line shadow-xs flex flex-col justify-between">
+            <div className="text-ink text-[13px] font-medium flex items-center justify-between">
               <span>等效产出节拍</span>
-              <Icon icon="carbon:time" className="w-4 h-4 text-amber-600" />
+              <Icon icon="carbon:time" className="w-4 h-4 text-warn" />
             </div>
             <div className="my-2">
-              <div className="text-2xl font-black text-slate-900 font-mono tracking-tight">
+              <div className="text-2xl font-black text-ink font-mono tracking-tight">
                 {equivalentPaceSec > 0 ? equivalentPaceSec : "--"}
-                <span className="text-xs font-normal text-slate-600 ml-1">秒 / 页</span>
+                <span className="text-[13px] font-normal text-ink ml-1">秒 / 页</span>
               </div>
             </div>
-            <div className="text-[11px] text-slate-500 flex items-center justify-between">
+            <div className="text-xs text-ink2 flex items-center justify-between">
               <span>单页周转留存:</span>
-              <span className="font-mono font-medium text-slate-700">
+              <span className="font-mono font-medium text-ink">
                 {avgPageMs > 0 ? `${(avgPageMs / 1000).toFixed(1)}s (含排队)` : "--"}
               </span>
             </div>
           </div>
 
           {/* Card 3: Bottleneck Attribution */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-slate-600 text-xs font-medium flex items-center justify-between">
+          <div className="bg-panel p-4 rounded-2xl border border-line shadow-xs flex flex-col justify-between">
+            <div className="text-ink text-[13px] font-medium flex items-center justify-between">
               <span>最大耗时瓶颈</span>
-              <Icon icon="carbon:warning" className="w-4 h-4 text-rose-500" />
+              <Icon icon="carbon:warning" className="w-4 h-4 text-accent-ink" />
             </div>
             <div className="my-2">
-              <div className="text-base font-bold text-slate-900 truncate">
+              <div className="text-base font-bold text-ink truncate">
                 {topBottleneck ? topBottleneck.phase : "等待数据…"}
               </div>
-              <div className="text-xs text-rose-600 font-mono font-semibold mt-0.5">
+              <div className="text-[13px] text-accent-ink font-mono font-semibold mt-0.5">
                 {topBottleneck ? `占总耗时 ${topBottleneck.pct}% (${topBottleneck.ms}ms)` : ""}
               </div>
             </div>
-            <div className="text-[11px] text-slate-600">
+            <div className="text-xs text-ink">
               调优此环节可获得最大边际收益
             </div>
           </div>
 
           {/* Card 4: Stability & Error rate */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between">
-            <div className="text-slate-600 text-xs font-medium flex items-center justify-between">
+          <div className="bg-panel p-4 rounded-2xl border border-line shadow-xs flex flex-col justify-between">
+            <div className="text-ink text-[13px] font-medium flex items-center justify-between">
               <span>运行稳定性</span>
-              <Icon icon="carbon:security" className="w-4 h-4 text-emerald-600" />
+              <Icon icon="carbon:security" className="w-4 h-4 text-ok" />
             </div>
             <div className="my-2">
-              <div className="text-2xl font-black text-emerald-600 font-mono tracking-tight">
+              <div className="text-2xl font-black text-ok font-mono tracking-tight">
                 {totalTargetCount > 0
                   ? `${Math.round(((completedCount) / Math.max(completedCount + failedCount, 1)) * 100)}%`
                   : "100%"}
               </div>
             </div>
-            <div className="text-[11px] text-slate-600">
+            <div className="text-xs text-ink">
               {failedCount === 0 ? "🟢 零异常，未发生 OOM 崩溃" : `⚠️ ${failedCount} 页异常`}
             </div>
           </div>
         </div>
 
         {/* Phase Breakdown Stacked Chart Card */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="bg-panel p-6 rounded-2xl border border-line shadow-xs space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                各阶段耗时分布堆叠图（Phase Breakdown）
+              <h3 className="text-sm font-bold text-ink">
+                各阶段耗时
               </h3>
-              <p className="text-xs text-slate-600 mt-0.5">
+              <p className="text-[13px] text-ink mt-0.5">
                 展示各阶段实际执行耗时；排队等待会单独统计，不再混入模型耗时。
               </p>
             </div>
             {avgPageMs > 0 && (
-              <span className="text-xs font-mono font-semibold text-slate-700">
+              <span className="text-[13px] font-mono font-semibold text-ink">
                 流水线单页周转: {avgPageMs} ms
               </span>
             )}
@@ -881,7 +881,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
             showLegend={true}
           />
           {avgQueueMs > 0 && (
-            <p className="text-xs text-amber-700 font-medium">
+            <p className="text-[13px] text-warn font-medium">
               平均阶段排队等待: {Math.round(avgQueueMs)} ms（已从上方执行耗时中剥离）
             </p>
           )}
@@ -889,11 +889,11 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({
 
         {/* Concurrency and VRAM mode are machine-wide, not per project */}
         {benchmarkCompleted && (
-          <div className="p-4 bg-gradient-to-r from-indigo-50 to-slate-50 border border-indigo-200 rounded-2xl">
-            <div className="text-xs font-bold text-indigo-900">
+          <div className="p-4 bg-gradient-to-r from-main-soft to-sunk border border-main/30 rounded-2xl">
+            <div className="text-[13px] font-bold text-main">
               当前并发 ({pipelineLimits.concurrency}) 与显存模式 ({vramProfile}) 已验证完毕
             </div>
-            <div className="text-xs text-indigo-700 mt-0.5">
+            <div className="text-[13px] text-main mt-0.5">
               这两项是本机的全局硬件设置，已对所有项目生效，无需再同步。
             </div>
           </div>

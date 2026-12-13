@@ -357,30 +357,30 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   const compareSnapshot = snapshots.find((s) => s.id === compareSnapshotId) || null;
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-slate-50 select-none">
+    <div className="flex-1 flex overflow-hidden bg-sunk select-none">
       {/* Left Control & Tuning Panel */}
-      <div className="w-80 border-r border-slate-200 bg-white flex flex-col shrink-0 overflow-hidden">
-        <div className="p-4 border-b border-slate-200/80 bg-slate-50/60 shrink-0">
-          <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-            <Icon icon="carbon:color-palette" className="w-4 h-4 text-indigo-600" />
+      <div className="w-[340px] border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden">
+        <div className="p-4 border-b border-line/80 bg-sunk/60 shrink-0">
+          <h2 className="text-sm font-bold text-ink flex items-center gap-1.5">
+            <Icon icon="carbon:color-palette" className="w-4 h-4 text-main" />
             单页质感精调试验
           </h2>
-          <p className="text-xs text-slate-600 mt-0.5">微调参数并试跑，即时比对前后画面与耗时</p>
+          <p className="text-[13px] text-ink mt-0.5">微调参数并试跑，即时比对前后画面与耗时</p>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Source Image Selector */}
-        <div className="p-3.5 border-b border-slate-200/80 space-y-2.5">
-          <div className="text-xs font-semibold text-slate-700">1. 测试图片源</div>
+        <div className="p-3.5 border-b border-line/80 space-y-2.5">
+          <div className="text-[13px] font-semibold text-ink">1. 测试图片源</div>
 
           {projects.length > 0 && (
             <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-600 font-medium">从已有项目中选取：</label>
+              <label className="text-xs text-ink font-medium">从已有项目中选取：</label>
               <select
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
                 aria-label="选择项目"
-                className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
               >
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -394,7 +394,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                   value={selectedVolumeId}
                   onChange={(e) => setSelectedVolumeId(e.target.value)}
                   aria-label="选择分卷"
-                  className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                  className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
                 >
                   {projectVolumes.map((vol, idx) => (
                     <option key={vol.id} value={vol.id}>
@@ -405,13 +405,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               )}
 
               {isLoadingPages ? (
-                <div className="text-[11px] text-slate-500 px-1 py-1">正在加载页面列表…</div>
+                <div className="text-xs text-ink2 px-1 py-1">正在加载页面列表…</div>
               ) : projectPages.length > 0 ? (
                 <select
                   value={selectedPageId}
                   onChange={(e) => handlePickProjectPage(e.target.value)}
                   aria-label="选择测试画页"
-                  className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                  className="w-full text-[13px] px-2.5 py-1.5 rounded-lg border border-line bg-panel text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
                 >
                   {projectPages.map((p, idx) => (
                     <option key={p.id} value={p.id}>
@@ -420,7 +420,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                   ))}
                 </select>
               ) : (
-                <div className="text-[11px] text-slate-400 px-1 py-0.5">当前项目/分卷暂无图片页</div>
+                <div className="text-xs text-ink2 px-1 py-0.5">当前项目/分卷暂无图片页</div>
               )}
             </div>
           )}
@@ -429,7 +429,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           <div
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDrop}
-            className="border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl p-3 text-center transition cursor-pointer bg-slate-50/50 hover:bg-indigo-50/20 relative"
+            className="border-2 border-dashed border-line hover:border-main rounded-xl p-3 text-center transition cursor-pointer bg-sunk/50 hover:bg-main-soft/20 relative"
           >
             <input
               type="file"
@@ -437,10 +437,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               onChange={handleFileInput}
               className="absolute inset-0 opacity-0 cursor-pointer"
             />
-            <Icon icon="carbon:cloud-upload" className="w-5 h-5 mx-auto text-slate-400 mb-1" />
-            <div className="text-xs text-slate-600">
+            <Icon icon="carbon:cloud-upload" className="w-5 h-5 mx-auto text-ink2 mb-1" />
+            <div className="text-[13px] text-ink">
               {sourceFile ? (
-                <span className="font-semibold text-indigo-700 truncate block">{sourceFileName}</span>
+                <span className="font-semibold text-main truncate block">{sourceFileName}</span>
               ) : (
                 <span>拖拽或点击上传本地单张测试图</span>
               )}
@@ -450,14 +450,14 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
         {/* Rapid Tuning Knobs */}
         <div className="p-3.5 space-y-2.5">
-          <div className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+          <div className="text-[13px] font-semibold text-ink flex items-center justify-between">
             <span>2. 本次试跑参数微调</span>
-            <span className="text-[11px] text-slate-600 font-normal">即时生效</span>
+            <span className="text-xs text-ink font-normal">即时生效</span>
           </div>
 
           {/* Translator Selector (trial-scoped) */}
           <div>
-            <label className="text-[11px] text-slate-600 font-medium block mb-1">翻译引擎（仅本次试跑）：</label>
+            <label className="text-xs text-ink font-medium block mb-1">翻译引擎（仅本次试跑）：</label>
             <select
               value={trialTranslator}
               disabled={pipelineMode !== "translate"}
@@ -470,7 +470,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                   getAvailableModels(next).models.includes(current) ? current : ""
                 );
               }}
-              className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:opacity-60"
+              className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink disabled:opacity-60"
             >
               {cloudTranslators.map((key) => (
                 <option
@@ -486,7 +486,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               <option value="none">{getTranslatorLabel("none")}</option>
             </select>
             {pipelineMode !== "translate" ? (
-              <p className="text-[10px] text-amber-700 mt-1">
+              <p className="text-[11px] text-warn mt-1">
                 当前全局流水线模式为 {pipelineMode}，试跑不会调用翻译引擎，引擎与 Key 选择仅在 translate 模式下生效。
               </p>
             ) : null}
@@ -504,11 +504,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
           {pipelineMode === "translate" && trialModels.length > 0 ? (
             <div>
-              <label className="text-[11px] text-slate-600 font-medium block mb-1">模型（仅本次试跑）：</label>
+              <label className="text-xs text-ink font-medium block mb-1">模型（仅本次试跑）：</label>
               <select
                 value={trialModel}
                 onChange={(e) => setTrialModel(e.target.value)}
-                className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+                className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink"
               >
                 <option value="">使用引擎默认模型</option>
                 {trialModels.map((model) => (
@@ -522,11 +522,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
           {/* Inpainter & Mask */}
           <div>
-            <label className="text-[11px] text-slate-600 font-medium block mb-1">修图模型 (Inpainter)：</label>
+            <label className="text-xs text-ink font-medium block mb-1">修图模型</label>
             <select
               value={inpainter}
               onChange={(e) => setInpainter(e.target.value)}
-              className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+              className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink"
             >
               <option value="lama_mpe">LaMa MPE (推荐二次元)</option>
               <option value="lama_large">LaMa Large (高精细)</option>
@@ -536,9 +536,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
           {/* Mask Dilation Slider */}
           <div>
-            <div className="flex justify-between text-[11px] text-slate-600 font-medium mb-1">
-              <span>掩码边缘扩张 (Dilation)：</span>
-              <span className="font-mono text-indigo-600">{maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset} px</span>
+            <div className="flex justify-between text-xs text-ink font-medium mb-1">
+              <span>遮罩外扩</span>
+              <span className="font-mono text-main">{maskDilationOffset > 0 ? `+${maskDilationOffset}` : maskDilationOffset} px</span>
             </div>
             <input
               type="range"
@@ -547,9 +547,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               step="1"
               value={maskDilationOffset}
               onChange={(e) => setMaskDilationOffset(parseInt(e.target.value, 10))}
-              className="w-full accent-indigo-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+              className="w-full accent-main h-1.5 bg-line rounded-lg cursor-pointer"
             />
-            <div className="flex justify-between text-[10px] text-slate-600 mt-0.5">
+            <div className="flex justify-between text-[11px] text-ink mt-0.5">
               <span>收缩 (保留线稿)</span>
               <span>扩张 (防黑边残留)</span>
             </div>
@@ -557,11 +557,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
           {/* Direction */}
           <div>
-            <label className="text-[11px] text-slate-600 font-medium block mb-1">排版方向：</label>
+            <label className="text-xs text-ink font-medium block mb-1">排版方向：</label>
             <select
               value={renderTextDirection}
               onChange={(e) => setRenderTextDirection(e.target.value)}
-              className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800"
+              className="w-full text-[13px] px-2 py-1.5 rounded-lg border border-line bg-panel text-ink"
             >
               <option value="auto">自动判定 (跟随气泡形态)</option>
               <option value="horizontal">强制横排 (现代漫画习惯)</option>
@@ -572,12 +572,12 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         {/* Bottom Run Action Button (pinned outside scroll container so it never covers controls) */}
-        <div className="shrink-0 p-3.5 bg-slate-50 border-t border-slate-200/80 space-y-2">
+        <div className="shrink-0 p-3.5 bg-sunk border-t border-line/80 space-y-2">
           <button
             type="button"
             onClick={handleRunTrial}
             disabled={!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart}
-            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
+            className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-on-main font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
           >
             {isRunning ? (
               <>
@@ -586,20 +586,20 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </>
             ) : (
               <>
-                <Icon icon="carbon:flash-filled" className="w-4 h-4 text-amber-300" />
-                立即试跑本页 (Run Trial)
+                <Icon icon="carbon:flash-filled" className="w-4 h-4 text-warn/70" />
+                试跑这一页
               </>
             )}
           </button>
 
           {!trialReadiness.canStart && trialReadiness.blockedReason && (
-            <div className="text-[11px] text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-200/80">
+            <div className="text-xs text-warn bg-warn-soft p-2 rounded-lg border border-warn/30">
               {trialReadiness.blockedReason}
             </div>
           )}
 
           {runError && (
-            <div className="text-[11px] text-rose-600 bg-rose-50 p-2 rounded-lg border border-rose-200/80">
+            <div className="text-xs text-accent-ink bg-accent-soft p-2 rounded-lg border border-accent/30">
               试跑失败: {runError}
             </div>
           )}
@@ -609,15 +609,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       {/* Center Stage & Comparison Canvas */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Top Control Bar for Comparison */}
-        <div className="min-h-12 border-b border-slate-200 bg-white px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
-          <div className="flex items-center gap-2 text-xs shrink-0 whitespace-nowrap">
-            <span className="font-semibold text-slate-800 whitespace-nowrap">比对模式：</span>
-            <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0">
+        <div className="min-h-12 border-b border-line bg-panel px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
+          <div className="flex items-center gap-2 text-[13px] shrink-0 whitespace-nowrap">
+            <span className="font-semibold text-ink whitespace-nowrap">比对模式：</span>
+            <div className="flex bg-sunk p-0.5 rounded-lg border border-line/80 shrink-0">
               <button
                 type="button"
                 onClick={() => setCompareMode("slider")}
                 className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
-                  compareMode === "slider" ? "bg-white shadow-xs text-indigo-700" : "text-slate-600 hover:text-slate-900"
+                  compareMode === "slider" ? "bg-panel shadow-xs text-main" : "text-ink2 hover:text-ink"
                 }`}
               >
                 <Icon icon="carbon:split-screen" className="w-3.5 h-3.5 shrink-0" />
@@ -627,7 +627,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 type="button"
                 onClick={() => setCompareMode("split")}
                 className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
-                  compareMode === "split" ? "bg-white shadow-xs text-indigo-700" : "text-slate-600 hover:text-slate-900"
+                  compareMode === "split" ? "bg-panel shadow-xs text-main" : "text-ink2 hover:text-ink"
                 }`}
               >
                 <Icon icon="carbon:column" className="w-3.5 h-3.5 shrink-0" />
@@ -638,13 +638,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
           {/* Compare Targets Dropdown */}
           {snapshots.length > 0 && (
-            <div className="flex items-center gap-2 text-xs min-w-0 flex-wrap">
+            <div className="flex items-center gap-2 text-[13px] min-w-0 flex-wrap">
               <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-600">视图：</span>
+                <span className="text-ink">视图：</span>
                 <select
                   value={activeSnapshotId || ""}
                   onChange={(e) => setActiveSnapshotId(e.target.value)}
-                  className="max-w-[155px] truncate text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
+                  className="max-w-[155px] truncate text-[13px] px-2 py-1 rounded-lg border border-line bg-panel text-ink font-medium"
                 >
                   {snapshots.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -655,11 +655,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="text-slate-600">基准：</span>
+                <span className="text-ink">基准：</span>
                 <select
                   value={compareSnapshotId || "original"}
                   onChange={(e) => setCompareSnapshotId(e.target.value === "original" ? null : e.target.value)}
-                  className="max-w-[155px] truncate text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
+                  className="max-w-[155px] truncate text-[13px] px-2 py-1 rounded-lg border border-line bg-panel text-ink font-medium"
                 >
                   <option value="original">原始原图 (Original)</option>
                   {snapshots
@@ -676,28 +676,28 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         {/* Main Canvas Viewport */}
-        <div className="flex-1 min-h-0 overflow-hidden p-4 flex items-center justify-center bg-slate-100/70 relative">
+        <div className="flex-1 min-h-0 overflow-hidden p-4 flex items-center justify-center bg-sunk/70 relative">
           {!sourcePreviewUrl ? (
-            <div className="text-center text-slate-400 space-y-2">
-              <Icon icon="carbon:image" className="w-12 h-12 mx-auto text-slate-300" />
-              <p className="text-xs">请在左侧选择或拖入一张漫画测试图</p>
+            <div className="text-center text-ink2 space-y-2">
+              <Icon icon="carbon:image" className="w-12 h-12 mx-auto text-ink2" />
+              <p className="text-[13px]">请在左侧选择或拖入一张漫画测试图</p>
             </div>
           ) : !activeSnapshot ? (
             /* Only original loaded, waiting for first trial */
             <div className="max-h-full max-w-full flex flex-col items-center justify-center gap-2.5">
-              <div className="relative shadow-lg rounded-lg overflow-hidden border border-slate-300 bg-white">
+              <div className="relative shadow-lg rounded-lg overflow-hidden border border-line bg-panel">
                 <img
                   src={sourcePreviewUrl}
                   alt="Original"
                   className="max-h-[calc(100vh-245px)] max-w-full object-contain block select-none"
                 />
               </div>
-              <p className="text-xs text-slate-600 shrink-0">原图已加载，点击左侧「立即试跑本页」开始评测</p>
+              <p className="text-[13px] text-ink shrink-0">原图已加载，点击左侧「试跑这一页」开始评测</p>
             </div>
           ) : compareMode === "slider" ? (
             /* Slider / Curtain Mode */
             <div
-              className="relative shadow-2xl rounded-lg overflow-hidden border border-slate-300 bg-white select-none"
+              className="relative shadow-2xl rounded-lg overflow-hidden border border-line bg-panel select-none"
               onMouseMove={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
@@ -725,19 +725,19 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
               {/* Slider Divider Line */}
               <div
-                className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.6)] cursor-ew-resize pointer-events-none"
+                className="absolute top-0 bottom-0 w-0.5 bg-panel shadow-[0_0_8px_rgba(0,0,0,0.6)] cursor-ew-resize pointer-events-none"
                 style={{ left: `${sliderPosition}%` }}
               >
-                <div className="w-7 h-7 -ml-3.5 top-1/2 -translate-y-1/2 absolute bg-white text-slate-700 rounded-full shadow-lg border border-slate-300 flex items-center justify-center text-xs font-bold">
+                <div className="w-7 h-7 -ml-3.5 top-1/2 -translate-y-1/2 absolute bg-panel text-ink rounded-full shadow-lg border border-line flex items-center justify-center text-[13px] font-bold">
                   <Icon icon="carbon:arrows-horizontal" className="w-4 h-4" />
                 </div>
               </div>
 
               {/* Badges */}
-              <div className="absolute top-2.5 left-2.5 px-2 py-1 bg-slate-900/75 backdrop-blur-xs text-white text-[11px] font-medium rounded-md">
+              <div className="absolute top-2.5 left-2.5 px-2 py-1 bg-black/70 backdrop-blur-xs text-white text-xs font-medium rounded-md">
                 {compareSnapshot ? compareSnapshot.label : "原始原图"}
               </div>
-              <div className="absolute top-2.5 right-2.5 px-2 py-1 bg-indigo-700/80 backdrop-blur-xs text-white text-[11px] font-medium rounded-md">
+              <div className="absolute top-2.5 right-2.5 px-2 py-1 bg-main/90 backdrop-blur-xs text-on-main text-xs font-medium rounded-md">
                 {activeSnapshot.label} ({activeSnapshot.totalDurationMs}ms)
               </div>
             </div>
@@ -745,10 +745,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             /* Side-by-Side Dual View */
             <div className="flex gap-4 max-h-full max-w-full items-center justify-center">
               <div className="flex flex-col items-center gap-1.5 min-w-0">
-                <span className="text-xs font-semibold text-slate-600 shrink-0">
+                <span className="text-[13px] font-semibold text-ink shrink-0">
                   {compareSnapshot ? compareSnapshot.label : "原始原图"}
                 </span>
-                <div className="relative shadow-md rounded-lg overflow-hidden border border-slate-300 bg-white">
+                <div className="relative shadow-md rounded-lg overflow-hidden border border-line bg-panel">
                   <img
                     src={compareSnapshot ? compareSnapshot.resultUrl : sourcePreviewUrl}
                     alt="Compare Base"
@@ -758,10 +758,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </div>
 
               <div className="flex flex-col items-center gap-1.5 min-w-0">
-                <span className="text-xs font-semibold text-indigo-700 shrink-0">
+                <span className="text-[13px] font-semibold text-main shrink-0">
                   {activeSnapshot.label} ({activeSnapshot.totalDurationMs}ms)
                 </span>
-                <div className="relative shadow-md rounded-lg overflow-hidden border border-indigo-300 bg-white">
+                <div className="relative shadow-md rounded-lg overflow-hidden border border-main bg-panel">
                   <img
                     src={activeSnapshot.resultUrl}
                     alt="Active Snapshot"
@@ -775,16 +775,16 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
         {/* Bottom Phase Breakdown Strip */}
         {activeSnapshot && (
-          <div className="min-h-[84px] border-t border-slate-200 bg-white px-5 py-2.5 flex flex-col justify-center shrink-0">
-            <div className="flex items-center justify-between gap-3 text-xs font-medium text-slate-700 mb-1.5">
+          <div className="min-h-[84px] border-t border-line bg-panel px-5 py-2.5 flex flex-col justify-center shrink-0">
+            <div className="flex items-center justify-between gap-3 text-[13px] font-medium text-ink mb-1.5">
               <span className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="w-2 h-2 rounded-full bg-indigo-600" />
+                <span className="w-2 h-2 rounded-full bg-main" />
                 <strong>{activeSnapshot.label}</strong> 耗时拆解:
-                <span className="font-mono text-indigo-700 font-bold ml-1">
+                <span className="font-mono text-main font-bold ml-1">
                   {activeSnapshot.totalDurationMs} ms ({(activeSnapshot.totalDurationMs / 1000).toFixed(2)}s)
                 </span>
               </span>
-              <span className="text-[11px] text-slate-600 truncate" title={activeSnapshot.configSummary}>
+              <span className="text-xs text-ink truncate" title={activeSnapshot.configSummary}>
                 {activeSnapshot.configSummary}
               </span>
             </div>
@@ -798,17 +798,17 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       </div>
 
       {/* Right Session Snapshots History */}
-      <div className="w-72 border-l border-slate-200 bg-white flex flex-col shrink-0">
-        <div className="p-3.5 border-b border-slate-200/80 bg-slate-50 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-            <Icon icon="carbon:time" className="w-4 h-4 text-slate-500" />
+      <div className="w-72 border-l border-line bg-panel flex flex-col shrink-0">
+        <div className="p-3.5 border-b border-line/80 bg-sunk flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-[13px] font-bold text-ink">
+            <Icon icon="carbon:time" className="w-4 h-4 text-ink2" />
             本次试跑快照 ({snapshots.length})
           </div>
           {snapshots.length > 0 && (
             <button
               type="button"
               onClick={() => setSnapshots([])}
-              className="text-[11px] text-slate-600 hover:text-rose-600 transition"
+              className="text-xs text-ink hover:text-accent-ink transition"
             >
               清空
             </button>
@@ -817,7 +817,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
         <div className="p-3 overflow-y-auto space-y-2.5 flex-1">
           {snapshots.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400">暂无试跑历史快照</div>
+            <div className="py-12 text-center text-[13px] text-ink2">暂无试跑历史快照</div>
           ) : (
             snapshots.map((snap) => {
               const isSelected = snap.id === activeSnapshotId;
@@ -827,18 +827,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                   onClick={() => setActiveSnapshotId(snap.id)}
                   className={`p-3 rounded-xl border transition cursor-pointer flex flex-col gap-1.5 ${
                     isSelected
-                      ? "border-indigo-500 bg-indigo-50/40 shadow-xs ring-1 ring-indigo-500"
-                      : "border-slate-200 hover:border-slate-300 bg-white"
+                      ? "border-main bg-main-soft/40 shadow-xs ring-1 ring-main"
+                      : "border-line hover:border-line bg-panel"
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-slate-800 truncate">{snap.label}</span>
-                    <span className="font-mono text-[11px] font-semibold text-indigo-600">
+                  <div className="flex items-center justify-between text-[13px]">
+                    <span className="font-bold text-ink truncate">{snap.label}</span>
+                    <span className="font-mono text-xs font-semibold text-main">
                       {snap.totalDurationMs}ms
                     </span>
                   </div>
 
-                  <div className="text-[11px] text-slate-600 truncate">{snap.configSummary}</div>
+                  <div className="text-xs text-ink truncate">{snap.configSummary}</div>
 
                   <PhaseTimingBar
                     phaseBreakdown={snap.phaseBreakdown}
@@ -854,7 +854,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         {/* Keep a trial's parameters as a preset for any project */}
         {activeSnapshot && (
           <form
-            className="p-3 bg-slate-50 border-t border-slate-200 space-y-1.5"
+            className="p-3 bg-sunk border-t border-line space-y-1.5"
             onSubmit={(event) => {
               event.preventDefault();
               const name = presetName.trim();
@@ -882,18 +882,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 placeholder="预设名称，如：热血漫 · LaMa +20"
-                className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                className="flex-1 min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-[13px] text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
               />
               <button
                 type="submit"
                 disabled={!presetName.trim()}
-                className="shrink-0 px-3 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-xs transition flex items-center gap-1"
+                className="shrink-0 px-3 py-1.5 bg-main hover:bg-main/90 disabled:opacity-50 text-on-main rounded-lg text-[13px] font-semibold shadow-xs transition flex items-center gap-1"
               >
                 <Icon icon="carbon:bookmark-add" className="w-3.5 h-3.5" />
                 存为预设
               </button>
             </div>
-            <p className="text-[10px] text-slate-500 leading-relaxed">
+            <p className="text-[11px] text-ink2 leading-relaxed">
               {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在项目参数面板顶部的预设列表里选用。"}
             </p>
           </form>

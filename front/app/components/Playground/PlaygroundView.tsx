@@ -19,6 +19,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   const [subTab, setSubTab] = useState<"single" | "batch">("single");
   const [systemInfo, setSystemInfo] = useState<{
     cudaAvailable?: boolean;
+    mpsAvailable?: boolean;
     cudaDeviceName?: string | null;
     vramTotalFormatted?: string | null;
   } | null>(null);
@@ -36,22 +37,22 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   }, [backend]);
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-slate-100 select-none">
+    <div className="flex-1 flex flex-col overflow-hidden bg-sunk select-none">
       {/* Sub Header for Playground */}
-      <div className="h-11 bg-white border-b border-slate-200 px-4 flex items-center justify-between shrink-0">
+      <div className="h-12 bg-panel border-b border-line px-5 flex items-center justify-between shrink-0">
         {/* Sub Tab Switcher */}
-        <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/60 text-xs">
+        <div className="flex items-center bg-sunk p-0.5 rounded-lg border border-line/60 text-[13px]">
           <button
             type="button"
             onClick={() => setSubTab("single")}
             className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition font-semibold ${
               subTab === "single"
-                ? "bg-white text-indigo-700 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
+                ? "bg-panel text-main shadow-xs"
+                : "text-ink2 hover:text-ink"
             }`}
           >
             <Icon icon="carbon:color-palette" className="w-3.5 h-3.5" />
-            单页质感精调 (A/B 对比)
+            单页对比
           </button>
 
           <button
@@ -59,31 +60,31 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             onClick={() => setSubTab("batch")}
             className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition font-semibold ${
               subTab === "batch"
-                ? "bg-white text-indigo-700 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
+                ? "bg-panel text-main shadow-xs"
+                : "text-ink2 hover:text-ink"
             }`}
           >
             <Icon icon="carbon:meter-alt" className="w-3.5 h-3.5" />
-            多页并发与吞吐跑分 (Benchmark)
+            多页跑分
           </button>
         </div>
 
         {/* System Hardware Status Tag */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-2 text-[13px]">
           {systemInfo ? (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-full text-slate-700 font-mono text-[11px]">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-sunk border border-line rounded-full text-ink font-mono text-xs">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  systemInfo.cudaAvailable ? "bg-emerald-500 shadow-xs" : "bg-amber-400"
+                  systemInfo.cudaAvailable || systemInfo.mpsAvailable ? "bg-ok" : "bg-warn"
                 }`}
               />
               <span>
-                {systemInfo.cudaDeviceName || "CPU 推理模式"}
+                {systemInfo.cudaDeviceName || (systemInfo.mpsAvailable ? "Apple 芯片（Metal）" : "CPU 模式")}
                 {systemInfo.vramTotalFormatted ? ` (${systemInfo.vramTotalFormatted})` : ""}
               </span>
             </div>
           ) : (
-            <div className="text-[11px] text-slate-400">正在检查硬件环境…</div>
+            <div className="text-xs text-ink2">正在检查硬件环境…</div>
           )}
         </div>
       </div>
