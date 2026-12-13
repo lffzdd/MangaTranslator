@@ -21,3 +21,14 @@ documented.
 `src-tauri/windows/wix/main.wxs` is derived from the Tauri CLI 2.11.4 WiX
 template and modified to emit multiple external cabinets for the bundled CUDA
 runtime. Tauri is available under the Apache-2.0 or MIT license.
+
+## Pepper&Carrot sample page
+
+The images in `front/public/pipeline-sample/` are made from page 5 of
+Pepper&Carrot episode 6, "The Potion Contest", by David Revoy
+(https://www.peppercarrot.com), licensed under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/). Japanese translation by
+guruguru; the Chinese text in `scripts/pipeline_sample/translations.json` is the
+official Chinese translation by Ran Zhuang, under the same licence. The images
+were changed: text erased, Chinese text set in its place, and scaled down, by
+`scripts/build_pipeline_sample.py`.
