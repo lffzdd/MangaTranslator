@@ -1,18 +1,17 @@
-import React, { useState, useEffect, useCallback } from "react";
-import { Header } from "@/components/Header";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { OptionsPanel, type InspectorIntent } from "@/components/OptionsPanel";
-import { ProjectDashboard } from "@/components/ProjectDashboard";
-import { ProjectHome } from "@/components/ProjectHome";
-import { ProjectWorkspace } from "@/components/ProjectWorkspace";
-import { LegacyResultsPanel } from "@/components/ResultGallery/LegacyResultsPanel";
-import { GalleryReaderModal } from "@/components/ResultGallery/GalleryReaderModal";
-import { buildArchivedBooks, type ArchivedPage } from "@/components/ResultGallery/types";
 import { CompareModal } from "@/components/CompareModal";
 import { ImportHUD } from "@/components/ImportHUD";
 import { LiveLogDrawer } from "@/components/LiveLogDrawer";
-import { StatusBar } from "@/components/StatusBar";
-import { ProjectSettingsSummary } from "@/components/ProjectSettingsSummary";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
+import { SideNav, type NavTarget } from "@/ui/SideNav";
+import { TaskBar } from "@/ui/TaskBar";
+import { ConfirmDialog } from "@/ui/ConfirmDialog";
+import { useTheme } from "@/ui/theme";
+import { Library } from "@/screens/Library";
+import { Workspace } from "@/screens/workspace/Workspace";
+import { summarizeSettings } from "@/utils/projectSettings";
+import { pageBucket } from "@/utils/pageStatus";
 import { PlaygroundView } from "@/components/Playground/PlaygroundView";
 import { SettingsProvider, useSettings } from "@/context/SettingsContext";
 import { useProjectManager } from "@/hooks/useProjectManager";
@@ -20,15 +19,11 @@ import { useTranslationTask } from "@/hooks/useTranslationTask";
 import { useProjectScopedSettings } from "@/hooks/useProjectScopedSettings";
 import { connectBackend, openStandaloneLogsWindow, fetchLogs, type BackendState } from "@/utils/backend";
 import {
-  loadFinishedImages,
-  clearFinishedImages,
-} from "@/utils/localStorage";
-import {
   configureEngineRepository,
   loadProjectPageOriginalBlobDB,
   loadProjectPageResultBlobDB,
 } from "@/utils/indexedDb";
-import { type FinishedImage, type QueuedFile, type ComicProject, type LogEntry, processingStatuses } from "@/types";
+import { type QueuedFile, type ComicProject, processingStatuses } from "@/types";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
 
 function isSameBackendState(a: BackendState, b: BackendState): boolean {
@@ -53,7 +48,9 @@ const AppContent: React.FC<AppContentProps> = ({
 }) => {
   // Navigation & View Mode
   const [activeTab, setActiveTab] = useState<"workspace" | "lab">("workspace");
-  const [projectReader, setProjectReader] = useState<{ title: string; pages: ArchivedPage[] } | null>(null);
+  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
+  const [pendingDelete, setPendingDelete] = useState<ComicProject | null>(null);
+  const [requestedFilter, setRequestedFilter] = useState<{ filter: "fail"; nonce: number } | null>(null);
   // Settings are chosen once per project, so the panel starts folded away and
   // remembers whether the user keeps it open.
   const [isInspectorOpen, setIsInspectorOpenState] = useState<boolean>(() => {
@@ -77,9 +74,6 @@ const AppContent: React.FC<AppContentProps> = ({
   const [inspectorIntent, setInspectorIntent] = useState<InspectorIntent | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
-  const [latestLog, setLatestLog] = useState<LogEntry | null>(null);
-  const [latestUnseenError, setLatestUnseenError] = useState<LogEntry | null>(null);
-  const [totalLogsCount, setTotalLogsCount] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
   // Errors at or before this timestamp were dismissed and stop alarming the
   // status bar. Opening the log dock also counts as having seen them.
@@ -96,15 +90,8 @@ const AppContent: React.FC<AppContentProps> = ({
     const pollLogs = async () => {
       const list = await fetchLogs(backend);
       if (!isMounted || list.length === 0) return;
-      const nextCount = list.length;
-      const nonErrors = list.filter((l) => l.level !== "ERROR");
-      const nextLatest = nonErrors[nonErrors.length - 1] || null;
       const unseenErrors = list.filter((l) => l.level === "ERROR" && l.timestamp > errorsSeenAt);
-      const nextError = unseenErrors[unseenErrors.length - 1] || null;
       latestTimestampRef.current = list[list.length - 1]?.timestamp ?? 0;
-      setTotalLogsCount((prev) => (prev === nextCount ? prev : nextCount));
-      setLatestLog((prev) => (prev?.id === nextLatest?.id ? prev : nextLatest));
-      setLatestUnseenError((prev) => (prev?.id === nextError?.id ? prev : nextError));
       setErrorCount((prev) => (prev === unseenErrors.length ? prev : unseenErrors.length));
     };
     void pollLogs();
@@ -114,7 +101,6 @@ const AppContent: React.FC<AppContentProps> = ({
 
   const dismissErrors = useCallback(() => {
     setErrorsSeenAt(latestTimestampRef.current);
-    setLatestUnseenError(null);
     setErrorCount(0);
   }, []);
 
@@ -132,21 +118,8 @@ const AppContent: React.FC<AppContentProps> = ({
     setVramProfile,
     translator,
     credentialFor,
+    currentSettings,
   } = useSettings();
-
-  // Archive History
-  const [finishedImages, setFinishedImages] = useState<FinishedImage[]>([]);
-
-  useEffect(() => {
-    loadFinishedImages().then((imgs) => {
-      if (Array.isArray(imgs)) setFinishedImages(imgs);
-    });
-  }, []);
-
-  const clearGallery = async () => {
-    setFinishedImages([]);
-    await clearFinishedImages();
-  };
 
   // Compare Lightbox Modal State
   const [compareState, setCompareState] = useState<{
@@ -192,9 +165,7 @@ const AppContent: React.FC<AppContentProps> = ({
       );
       void projectManager.refreshVolumeStats(updatedProj.id).catch(() => {});
     },
-    onFinishedImageAdded: (img: FinishedImage) => {
-      setFinishedImages((prev) => [img, ...prev]);
-    },
+    onFinishedImageAdded: () => {},
   });
 
   // Project & Volume Manager Hook
@@ -252,17 +223,9 @@ const AppContent: React.FC<AppContentProps> = ({
     [setVramProfile, setImportNotice]
   );
 
-  const openProjectReader = useCallback(async (project: ComicProject) => {
-    const [book] = await buildArchivedBooks([project], []);
-    if (!book) {
-      setImportNotice("这部作品还没有可阅读的已翻译页面。");
-      return;
-    }
-    setProjectReader({ title: book.title, pages: book.volumes.flatMap((volume) => volume.pages) });
-  }, [setImportNotice]);
-
+  // A paused job still owns its volume: it resumes there.
   const runningVolumeIdForProject =
-    isProcessing && activeProject && activeProjectIdInTask === activeProject.id
+    (isProcessing || taskState === "paused") && activeProject && activeProjectIdInTask === activeProject.id
       ? activeVolumeIdInTask
       : null;
 
@@ -364,19 +327,64 @@ const AppContent: React.FC<AppContentProps> = ({
     };
   }, [compareId, compareLiveStatusKey, compareLiveStatus?.result]);
 
+  // A work opens straight into a volume: the one being translated, else the
+  // first unfinished one, else the first.
+  useEffect(() => {
+    if (activeTab !== "workspace" || viewMode !== "project_home" || !activeProject || volumes.length === 0) return;
+    const preferred =
+      (runningVolumeIdForProject && volumes.find((v) => v.id === runningVolumeIdForProject)) ||
+      volumes.find((v) => v.finishedCount < v.pageCount) ||
+      volumes[0];
+    void handleSelectVolume(preferred.id);
+  }, [activeTab, viewMode, activeProject, volumes, runningVolumeIdForProject, handleSelectVolume]);
+
+  const failedCount = useMemo(() => {
+    let n = 0;
+    for (const file of files) if (pageBucket(fileStatuses.get(file.id)?.status) === "error") n++;
+    return n;
+  }, [files, fileStatuses]);
+
   if (isStandalone) {
     return <StandaloneLogsView backend={backend} />;
   }
 
-  const settingsSummary = (
-    <ProjectSettingsSummary
-      isEditing={isInspectorOpen}
-      onEdit={() => setIsInspectorOpen((open) => !open)}
-    />
-  );
+  const workOpen = activeTab === "workspace" && viewMode !== "dashboard" && !!activeProject;
+  const navCurrent: NavTarget =
+    activeTab === "lab" ? "lab" : isInspectorOpen ? "settings" : workOpen ? "work" : "library";
 
-  // Right panel with the open project's parameters, shared by the project
-  // page and the volume page.
+  const handleNavigate = (target: NavTarget) => {
+    switch (target) {
+      case "library":
+        setActiveTab("workspace");
+        setIsInspectorOpen(false);
+        void handleBackToDashboard();
+        return;
+      case "work":
+        setActiveTab("workspace");
+        setIsInspectorOpen(false);
+        return;
+      case "todo":
+        setActiveTab("workspace");
+        setRequestedFilter({ filter: "fail", nonce: Date.now() });
+        return;
+      case "lab":
+        setIsInspectorOpen(false);
+        setActiveTab("lab");
+        return;
+      case "settings":
+        if (activeTab === "lab") setActiveTab("workspace");
+        setIsInspectorOpen((open) => !open);
+        return;
+    }
+  };
+
+  const taskProject = activeProjectIdInTask ? projects.find((p) => p.id === activeProjectIdInTask) : null;
+  const taskDone = files.filter((f) => fileStatuses.get(f.id)?.status === "finished").length;
+  const taskInfo =
+    taskProject && (isProcessing || taskState === "paused")
+      ? { title: taskProject.title, done: taskDone, total: files.length, state: taskState }
+      : null;
+
   const inspectorPanel = isInspectorOpen ? (
     <OptionsPanel
       backend={backend.status === "ready" ? backend : null}
@@ -386,143 +394,88 @@ const AppContent: React.FC<AppContentProps> = ({
   ) : null;
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-100">
-      {/* Top Application Header */}
-      <Header
-        activeTab={activeTab}
-        setActiveTab={(tab) => {
-          // Clicking 书架 while already on it goes back to the shelf itself.
-          if (tab === "workspace" && activeTab === "workspace" && viewMode !== "dashboard") {
-            void handleBackToDashboard();
-          }
-          setActiveTab(tab);
-        }}
-        workspaceCount={projects.length}
-        isInspectorOpen={isInspectorOpen}
-        setIsInspectorOpen={setIsInspectorOpen}
-        backend={backend}
-        showInspectorToggle={
-          activeTab === "workspace" &&
-          viewMode !== "dashboard" &&
-          !!activeProject
-        }
-      />
+    <div className="flex h-screen w-screen select-none flex-col overflow-hidden bg-bg text-ink">
+      <div className="flex min-h-0 flex-1">
+        <SideNav
+          current={navCurrent}
+          workTitle={activeProject && viewMode !== "dashboard" ? activeProject.title : null}
+          failedCount={workOpen || activeProject ? failedCount : 0}
+          backend={backend}
+          themePreference={themePreference}
+          onThemeChange={setThemePreference}
+          onNavigate={handleNavigate}
+        />
 
-      {/* Main Studio Body */}
-      <div className="flex-1 flex overflow-hidden">
-        {activeTab === "workspace" ? (
-          viewMode === "dashboard" || !activeProject ? (
-            /* 1. Projects Dashboard (Home / Bookshelf) */
-            <ProjectDashboard
-              projects={projects}
-              isLoading={isLoadingProjects}
-              onOpenProject={(id) => void loadProjectHome(id)}
-              onCreateProject={handleCreateProject}
-              onDeleteProject={handleDeleteProject}
-              onRenameProject={handleRenameProject}
-              footer={<LegacyResultsPanel finishedImages={finishedImages} onClear={() => void clearGallery()} />}
-              onImportInputs={handleDashboardImport}
+        <main className="relative flex min-w-0 flex-1 flex-col">
+          {backend.status === "error" && (
+            <div role="alert" className="flex items-center gap-3 bg-accent-soft px-6 py-2.5 text-sm text-accent-ink">
+              <span className="flex-1">{backend.message}</span>
+              <button
+                type="button"
+                onClick={async () => setBackend(await connectBackend())}
+                className="rounded-lg border border-accent-ink px-3 py-1 font-bold"
+              >
+                重新连接
+              </button>
+            </div>
+          )}
+          {activeTab === "lab" ? (
+            <PlaygroundView backend={backend} projects={projects} activeProjectId={activeProject?.id || null} />
+          ) : workOpen ? (
+            <Workspace
+              project={activeProject!}
+              volumes={volumes}
+              activeVolumeId={activeVolumeId}
+              files={files}
+              fileStatuses={fileStatuses}
+              isLoadingPages={isLoadingPages || (viewMode === "project_home" && volumes.length > 0)}
+              batchTiming={batchTiming}
+              taskState={activeProjectIdInTask === activeProject!.id ? taskState : "idle"}
+              isProcessing={isProcessing}
+              runningVolumeId={runningVolumeIdForProject}
+              canStartTranslation={translationReadiness.canStart}
+              startBlockedReason={translationReadiness.blockedReason ?? null}
+              settingsSummary={summarizeSettings(currentSettings)}
+              requestedFilter={requestedFilter}
               notice={importNotice}
               onDismissNotice={() => setImportNotice(null)}
+              onOpenSettings={() => setIsInspectorOpen(true)}
+              onRemediationAction={handleRemediationAction}
+              onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
+              onAddVolumeInputs={handleAddVolumeInputs}
+              onRenameProject={(title) => void handleRenameProject(activeProject!.id, title)}
+              onChangeOutputFormat={handleChangeOutputFormat}
+              onExport={(scope, format) =>
+                void handleExportProject(activeProject!, scope === "volume" ? activeVolumeId || undefined : undefined, format)
+              }
+              onStart={(targets) => void start(targets)}
+              onPause={pause}
+              onResume={resume}
+              onCancel={cancel}
+              onRetryFailed={retryFailed}
+              onRecoverInterrupted={recoverInterrupted}
+              onOpenPage={(file) => handleOpenCompare(file, null)}
+              onRemovePage={(id) => void removeFile(id)}
             />
-          ) : viewMode === "project_home" ? (
-            <div className="flex-1 flex overflow-hidden">
-              <ProjectHome
-                project={activeProject}
-                volumes={volumes}
-                volumeSortMode={activeProject.volumeSortMode ?? "auto"}
-                runningVolumeId={runningVolumeIdForProject}
-                onBackToDashboard={handleBackToDashboard}
-                onDeleteProject={() => handleDeleteProject(activeProject.id)}
-                onOpenVolume={(volumeId) => void handleSelectVolume(volumeId)}
-                onAddVolumeInputs={handleAddVolumeInputs}
-                onDeleteVolume={handleDeleteVolume}
-                onRenameProject={(title) => void handleRenameProject(activeProject.id, title)}
-                onRenameVolume={handleRenameVolume}
-                onSetVolumeSortMode={handleSetVolumeSortMode}
-                onMoveVolume={handleMoveVolume}
-                onChangeOutputFormat={handleChangeOutputFormat}
-                onExportProject={(format) => void handleExportProject(activeProject, undefined, format)}
-                onOpenReader={() => void openProjectReader(activeProject)}
-                importNotice={importNotice}
-                onDismissImportNotice={() => setImportNotice(null)}
-                settingsSummary={settingsSummary}
-              />
-              {inspectorPanel}
-            </div>
           ) : (
-            /* 2. Project Studio Workspace (Active Manga Project) */
-            <div className="flex-1 flex overflow-hidden">
-              <div className="flex-1 min-w-0 flex flex-col">
-                {backend.status === "error" && (
-                  <div
-                    role="alert"
-                    className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
-                  >
-                    <span>{backend.message}</span>
-                    <button
-                      type="button"
-                      onClick={async () => setBackend(await connectBackend())}
-                      className="shrink-0 rounded-md border border-red-300 bg-white px-2 py-1 font-semibold hover:bg-red-100"
-                    >
-                      重新检测
-                    </button>
-                  </div>
-                )}
-                <ProjectWorkspace
-                  project={activeProject}
-                  volumes={volumes}
-                  activeVolumeId={activeVolumeId}
-                  files={files}
-                  fileStatuses={fileStatuses}
-                  isLoadingPages={isLoadingPages}
-                  batchTiming={batchTiming}
-                  taskState={taskState}
-                  isProcessing={isProcessing}
-                  isProcessingAllFinished={isProcessingAllFinished}
-                  isCanceling={taskState === "canceling"}
-                  canStartTranslation={translationReadiness.canStart}
-                  startBlockedReason={translationReadiness.blockedReason}
-                  isInspectorOpen={isInspectorOpen}
-                  onOpenInspector={() => setIsInspectorOpen(true)}
-                  onRemediationAction={handleRemediationAction}
-                  onBackToProject={() => void loadProjectHome(activeProject.id)}
-                  onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
-                  onAddVolumeInputs={handleAddVolumeInputs}
-                  onRenameProject={(title) => void handleRenameProject(activeProject.id, title)}
-                  onChangeOutputFormat={handleChangeOutputFormat}
-                  handleSubmit={start}
-                  handlePause={pause}
-                  handleResume={resume}
-                  handleCancel={cancel}
-                  handleRetryFailed={retryFailed}
-                  handleRecoverInterrupted={recoverInterrupted}
-                  handleOpenCompare={handleOpenCompare}
-                  handleExportCurrent={(format) =>
-                    void handleExportProject(activeProject, activeVolumeId || undefined, format)
-                  }
-                  handleRemoveFile={removeFile}
-                  handleTestSinglePage={testSinglePage}
-                  importNotice={importNotice}
-                  onDismissImportNotice={() => setImportNotice(null)}
-                  settingsSummary={settingsSummary}
-                />
-              </div>
+            <Library
+              projects={projects}
+              isLoading={isLoadingProjects}
+              runningProjectId={isProcessing || taskState === "paused" ? activeProjectIdInTask : null}
+              runningState={taskState === "paused" ? "paused" : isProcessing ? "running" : null}
+              notice={importNotice}
+              onDismissNotice={() => setImportNotice(null)}
+              onOpenProject={(id) => void loadProjectHome(id)}
+              onImport={handleDashboardImport}
+              onRenameProject={(id, title) => void handleRenameProject(id, title)}
+              onDeleteProject={(id) => setPendingDelete(projects.find((p) => p.id === id) ?? null)}
+            />
+          )}
+        </main>
 
-              {inspectorPanel}
-            </div>
-          )
-        ) : activeTab === "lab" ? (
-          /* 3. Playground & Benchmark Lab */
-          <PlaygroundView
-            backend={backend}
-            projects={projects}
-            activeProjectId={activeProject?.id || null}
-          />
-        ) : null}
+        {activeTab !== "lab" && inspectorPanel}
       </div>
 
-      {/* Compare Lightbox Modal */}
       {compareState && (() => {
         const liveFileStatus = compareState.id ? fileStatuses.get(compareState.id) : undefined;
         const liveResult = liveFileStatus?.result || compareState.resultBlob || null;
@@ -562,18 +515,23 @@ const AppContent: React.FC<AppContentProps> = ({
         );
       })()}
 
-      {projectReader && (
-        <GalleryReaderModal
-          bookTitle={projectReader.title}
-          pages={projectReader.pages}
-          onClose={() => setProjectReader(null)}
+      {pendingDelete && (
+        <ConfirmDialog
+          title={`删除「${pendingDelete.title}」？`}
+          body={`会删除这部作品的 ${pendingDelete.pageCount} 页原图和译图，删除后不能恢复。`}
+          confirmLabel="删除"
+          danger
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => {
+            const id = pendingDelete.id;
+            setPendingDelete(null);
+            void handleDeleteProject(id);
+          }}
         />
       )}
 
-      {/* Global Import Progress HUD */}
       <ImportHUD progress={importProgress} />
 
-      {/* Embedded Terminal Dock (Flex Child, pushes canvas up) */}
       <LiveLogDrawer
         isOpen={isLogDrawerOpen}
         onClose={() => setIsLogDrawerOpen(false)}
@@ -583,16 +541,20 @@ const AppContent: React.FC<AppContentProps> = ({
         onOpenStandalone={() => void openStandaloneLogsWindow()}
       />
 
-      {/* Permanent 26px Status Bar */}
-      <StatusBar
+      <TaskBar
         backend={backend}
-        latestLog={latestLog}
-        latestError={latestUnseenError}
-        totalLogsCount={totalLogsCount}
+        task={taskInfo}
         errorCount={errorCount}
-        isDockOpen={isLogDrawerOpen}
-        onToggleDock={toggleLogDock}
+        isLogOpen={isLogDrawerOpen}
+        onToggleLog={toggleLogDock}
         onDismissErrors={dismissErrors}
+        onOpenTask={() => {
+          if (!activeProjectIdInTask) return;
+          setActiveTab("workspace");
+          if (viewMode === "dashboard" || activeProject?.id !== activeProjectIdInTask) {
+            void loadProjectHome(activeProjectIdInTask);
+          }
+        }}
       />
     </div>
   );

@@ -1,0 +1,850 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ComicProject,
+  FileStatus,
+  OutputFormat,
+  ProjectVolume,
+  QueuedFile,
+  StatusKey,
+  TaskState,
+} from "@/types";
+import type { BatchTimingInfo } from "@/hooks/useTranslationTask";
+import { Button, Chip } from "@/ui/Button";
+import { ConfirmDialog } from "@/ui/ConfirmDialog";
+import { formatDate, formatEta } from "@/ui/format";
+import { volumeLabel } from "@/utils/volumeLabel";
+import { computeShiftRangeSelection, resolveTargetFiles } from "@/utils/workspaceSelection";
+import { summarizeBatchErrors, type ErrorRecoveryAction } from "@/utils/errorMessages";
+import { loadProjectPagesDB } from "@/utils/indexedDb";
+import { normalizePageStatus } from "@/utils/pageStatus";
+import { PageCard } from "./PageCard";
+import { ProgressMap, type MapRow } from "./ProgressMap";
+import { VolumeRail } from "./VolumeRail";
+import { pageKind, type PageKind } from "./pageKind";
+
+type Filter = "all" | "run" | "fail" | "done" | "queue";
+
+export interface WorkspaceProps {
+  project: ComicProject;
+  volumes: ProjectVolume[];
+  activeVolumeId: string | null;
+  files: QueuedFile[];
+  fileStatuses: Map<string, FileStatus>;
+  isLoadingPages: boolean;
+  batchTiming: BatchTimingInfo | null;
+  taskState: TaskState;
+  isProcessing: boolean;
+  /** Volume of this project that the current job belongs to. */
+  runningVolumeId: string | null;
+  canStartTranslation: boolean;
+  startBlockedReason: string | null;
+  settingsSummary: string;
+  /** Asked from outside, e.g. the 待处理 entry in the side bar. */
+  requestedFilter: { filter: Filter; nonce: number } | null;
+  notice: string | null;
+  onDismissNotice: () => void;
+
+  onOpenSettings: () => void;
+  onRemediationAction: (action: Exclude<ErrorRecoveryAction, null>) => void;
+  onSelectVolume: (volumeId: string) => void;
+  onAddVolumeInputs: (files: File[]) => Promise<void>;
+  onRenameProject: (title: string) => void;
+  onChangeOutputFormat: (format: OutputFormat) => void;
+  onExport: (scope: "volume" | "project", format: OutputFormat) => void;
+  onStart: (files: QueuedFile[]) => void;
+  onPause: () => void;
+  onResume: () => void;
+  onCancel: () => void;
+  onRetryFailed: () => void;
+  onRecoverInterrupted: () => void;
+  onOpenPage: (file: QueuedFile) => void;
+  onRemovePage: (fileId: string) => void;
+}
+
+const GRID_GAP = 12;
+const MIN_CARD = 128;
+
+/** Short form of the engine's "can't start" reason for the header pill. */
+function blockedLabel(reason: string | null): string {
+  if (!reason) return "参数未完成";
+  if (reason.includes("API Key") || reason.includes("密钥")) return "选择 API Key";
+  if (reason.includes("模型")) return "选择翻译模型";
+  if (reason.includes("暂不支持")) return "换一个翻译服务";
+  return "参数未完成";
+}
+const CARD_CHROME = 62; // padding, status line and page number under the 3:4 thumbnail
+
+export const Workspace: React.FC<WorkspaceProps> = (props) => {
+  const {
+    project,
+    volumes,
+    activeVolumeId,
+    files,
+    fileStatuses,
+    isLoadingPages,
+    batchTiming,
+    taskState,
+    isProcessing,
+    runningVolumeId,
+    canStartTranslation,
+    startBlockedReason,
+    settingsSummary,
+    requestedFilter,
+    notice,
+    onDismissNotice,
+  } = props;
+
+  const paused = taskState === "paused";
+  // isProcessing is false while paused, but the job still owns its volume.
+  const jobActive = isProcessing || paused || taskState === "canceling";
+  const [filter, setFilter] = useState<Filter>("all");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const lastSelectedRef = useRef<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(project.title);
+  const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const appendInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (requestedFilter) setFilter(requestedFilter.filter);
+  }, [requestedFilter]);
+
+  // A new volume or project starts clean.
+  useEffect(() => {
+    setFilter((current) => (requestedFilter && current === requestedFilter.filter ? current : "all"));
+    setSelectedIds(new Set());
+    lastSelectedRef.current = null;
+    setErrorDetailsOpen(false);
+    gridRef.current?.scrollTo({ top: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, activeVolumeId]);
+
+  useEffect(() => setTitleDraft(project.title), [project.title]);
+
+  const kinds = useMemo(
+    () => files.map((file) => pageKind(fileStatuses.get(file.id)?.status, paused)),
+    [files, fileStatuses, paused],
+  );
+
+  const counts = useMemo(() => {
+    const c: Record<PageKind, number> = { done: 0, run: 0, pause: 0, fail: 0, queue: 0 };
+    for (const kind of kinds) c[kind]++;
+    return c;
+  }, [kinds]);
+
+  // Drop a filter that no longer matches anything, e.g. after retrying all failures.
+  useEffect(() => {
+    if (filter === "fail" && counts.fail === 0) setFilter("all");
+    if (filter === "run" && counts.run + counts.pause === 0) setFilter("all");
+  }, [filter, counts.fail, counts.run, counts.pause]);
+
+  useEffect(() => {
+    const valid = new Set(files.map((file) => file.id));
+    setSelectedIds((previous) => {
+      const next = new Set([...previous].filter((id) => valid.has(id)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [files]);
+
+  const visible = useMemo(() => {
+    const out: { file: QueuedFile; index: number; kind: PageKind }[] = [];
+    files.forEach((file, index) => {
+      const kind = kinds[index];
+      const keep =
+        filter === "all" ||
+        (filter === "run" && (kind === "run" || kind === "pause")) ||
+        (filter === "fail" && kind === "fail") ||
+        (filter === "done" && kind === "done") ||
+        (filter === "queue" && kind === "queue");
+      if (keep) out.push({ file, index, kind });
+    });
+    return out;
+  }, [files, kinds, filter]);
+
+  // ---- Progress map: the open volume is live, the others come from the engine.
+  const [otherKinds, setOtherKinds] = useState<Map<string, PageKind[]>>(new Map());
+  const volumeCountsKey = volumes.map((v) => `${v.id}:${v.finishedCount}/${v.pageCount}`).join("|");
+  useEffect(() => {
+    if (volumes.length <= 1) {
+      setOtherKinds(new Map());
+      return;
+    }
+    let cancelled = false;
+    void loadProjectPagesDB(project.id, undefined, { includeThumbnails: false })
+      .then((pages) => {
+        if (cancelled) return;
+        const byVolume = new Map<string, { index: number; status: StatusKey }[]>();
+        for (const page of pages) {
+          const list = byVolume.get(page.volumeId) ?? [];
+          list.push({ index: page.pageIndex, status: normalizePageStatus(page.status) });
+          byVolume.set(page.volumeId, list);
+        }
+        const next = new Map<string, PageKind[]>();
+        for (const [volumeId, list] of byVolume) {
+          list.sort((a, b) => a.index - b.index);
+          next.set(volumeId, list.map((item) => pageKind(item.status, false)));
+        }
+        setOtherKinds(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, volumes.length, volumeCountsKey]);
+
+  const mapRows: MapRow[] = useMemo(() => {
+    if (volumes.length <= 1) {
+      return [{ volumeId: activeVolumeId ?? "only", label: "全部", kinds }];
+    }
+    return volumes.map((volume, index) => ({
+      volumeId: volume.id,
+      label: volumeLabel(volume.name, index),
+      kinds:
+        volume.id === activeVolumeId
+          ? kinds
+          : otherKinds.get(volume.id) ??
+            Array.from({ length: volume.pageCount }, (_, i) => (i < volume.finishedCount ? "done" : "queue")),
+    }));
+  }, [volumes, activeVolumeId, kinds, otherKinds]);
+
+  // ---- Virtualized grid
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [gridBox, setGridBox] = useState({ width: 1000, height: 800, top: 0 });
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setGridBox((box) => ({ ...box, width: entry.contentRect.width, height: entry.contentRect.height })),
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const columns = Math.max(2, Math.floor((gridBox.width + GRID_GAP) / (MIN_CARD + GRID_GAP)));
+  const cardWidth = (gridBox.width - (columns - 1) * GRID_GAP) / columns;
+  const rowHeight = (cardWidth - 16) * (4 / 3) + CARD_CHROME + GRID_GAP;
+  const totalRows = Math.ceil(visible.length / columns);
+  const firstRow = Math.max(0, Math.floor(gridBox.top / rowHeight) - 2);
+  const lastRow = Math.min(totalRows - 1, Math.ceil((gridBox.top + gridBox.height) / rowHeight) + 2);
+  const windowed = visible.length > 60;
+  const slice = windowed ? visible.slice(firstRow * columns, (lastRow + 1) * columns) : visible;
+
+  const scrollToPage = useCallback(
+    (fileId: string) => {
+      const position = visible.findIndex((item) => item.file.id === fileId);
+      if (position < 0 || !gridRef.current) return;
+      const row = Math.floor(position / columns);
+      gridRef.current.scrollTo({ top: Math.max(0, row * rowHeight - 40), behavior: "smooth" });
+      setHighlightId(fileId);
+      window.setTimeout(() => setHighlightId((id) => (id === fileId ? null : id)), 1800);
+    },
+    [visible, columns, rowHeight],
+  );
+
+  const pendingJump = useRef<number | null>(null);
+  const handleMapPick = (volumeId: string, pageIndex: number) => {
+    if (volumeId === activeVolumeId || volumes.length <= 1) {
+      const file = files[pageIndex];
+      if (!file) return;
+      if (!visible.some((item) => item.file.id === file.id)) {
+        setFilter("all");
+        pendingJump.current = pageIndex;
+        return;
+      }
+      scrollToPage(file.id);
+      return;
+    }
+    if (jobActive) return;
+    pendingJump.current = pageIndex;
+    props.onSelectVolume(volumeId);
+  };
+  // Finish a jump once the filter or volume change has landed.
+  useEffect(() => {
+    const index = pendingJump.current;
+    if (index == null || isLoadingPages) return;
+    const file = files[index];
+    if (!file || !visible.some((item) => item.file.id === file.id)) return;
+    pendingJump.current = null;
+    scrollToPage(file.id);
+  }, [files, visible, isLoadingPages, scrollToPage]);
+
+  // ---- Selection
+  const toggleSelect = useCallback(
+    (fileId: string, event: React.MouseEvent) => {
+      // Read the anchor now: the updater below runs later, after it moved.
+      const anchor = lastSelectedRef.current;
+      const shift = event.shiftKey;
+      setSelectedIds((previous) => {
+        if (shift) {
+          return computeShiftRangeSelection(
+            visible.map((item) => item.file.id),
+            anchor,
+            fileId,
+            previous,
+          );
+        }
+        const next = new Set(previous);
+        if (next.has(fileId)) next.delete(fileId);
+        else next.add(fileId);
+        return next;
+      });
+      lastSelectedRef.current = fileId;
+    },
+    [visible],
+  );
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    lastSelectedRef.current = null;
+  };
+
+  const targets = resolveTargetFiles(files, selectedIds, fileStatuses);
+
+  // ---- Errors
+  const failed = useMemo(
+    () =>
+      files
+        .map((file, index) => ({ file, index, status: fileStatuses.get(file.id) }))
+        .filter((_, i) => kinds[i] === "fail"),
+    [files, fileStatuses, kinds],
+  );
+  const errorSummary = useMemo(() => summarizeBatchErrors(failed.map((item) => item.status?.error)), [failed]);
+
+  // ---- Header numbers
+  const activeIndex = volumes.findIndex((v) => v.id === activeVolumeId);
+  const activeVolume = activeIndex >= 0 ? volumes[activeIndex] : null;
+  const bookTotal = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? files.length : v.pageCount), 0);
+  const bookDone = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? counts.done : v.finishedCount), 0);
+  const isRunningHere = jobActive && runningVolumeId === activeVolumeId;
+  const stateText = isRunningHere
+    ? taskState === "canceling"
+      ? "正在停止"
+      : paused
+      ? "已暂停"
+      : "翻译中"
+    : taskState === "interrupted"
+    ? "上次中断"
+    : counts.done === files.length && files.length > 0
+    ? "已完成"
+    : counts.done > 0
+    ? "未完成"
+    : "未开始";
+  const eta = isRunningHere && !paused ? formatEta(batchTiming?.remainingSec) : null;
+  const speed = isRunningHere && batchTiming?.speedSec != null ? `${batchTiming.speedSec.toFixed(1)} 秒/页` : null;
+
+  const commitTitle = () => {
+    const next = titleDraft.trim();
+    if (next && next !== project.title) props.onRenameProject(next);
+    setRenaming(false);
+  };
+
+  // ---- Run button
+  let runButton: React.ReactNode = null;
+  if (isRunningHere && taskState === "running") {
+    runButton = (
+      <Button onClick={props.onPause} title="平稳暂停，已完成的页都保留">
+        暂停
+      </Button>
+    );
+  } else if (isRunningHere && paused) {
+    runButton = (
+      <>
+        <Button variant="quiet" onClick={props.onCancel} title="结束本次任务。已完成的页保留，停在中途的页回到未翻译">
+          结束任务
+        </Button>
+        <Button onClick={props.onResume} disabled={!canStartTranslation} title={startBlockedReason ?? undefined}>
+          继续
+        </Button>
+      </>
+    );
+  } else if (isRunningHere && taskState === "canceling") {
+    runButton = <Button disabled>正在停止…</Button>;
+  } else if (jobActive) {
+    runButton = (
+      <Button disabled title="另一卷正在翻译，完成或暂停后再开始这一卷">
+        另一卷翻译中
+      </Button>
+    );
+  } else if (files.length > 0) {
+    const label =
+      selectedIds.size > 0
+        ? `翻译已选 ${targets.length} 页`
+        : counts.done === files.length
+        ? "全部重翻"
+        : counts.done > 0
+        ? `继续翻译 ${targets.length} 页`
+        : `开始翻译 ${targets.length} 页`;
+    runButton = (
+      <Button
+        onClick={() => props.onStart(targets)}
+        disabled={!canStartTranslation}
+        title={startBlockedReason ?? undefined}
+      >
+        {label}
+      </Button>
+    );
+  }
+
+  type FilterDef = { key: Filter; label: string; count: number; tone?: "accent" };
+  const filterDefs: FilterDef[] = [
+    { key: "all", label: "全部", count: files.length },
+    { key: "run", label: paused ? "停在中途" : "处理中", count: counts.run + counts.pause },
+    { key: "fail", label: "失败", count: counts.fail, tone: "accent" },
+    { key: "done", label: "已完成", count: counts.done },
+    { key: "queue", label: isRunningHere ? "排队" : "未翻译", count: counts.queue },
+  ];
+  const filters = filterDefs.filter((f) => f.key === "all" || f.count > 0 || f.key === filter);
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const dropped = Array.from(e.dataTransfer?.files ?? []);
+        if (dropped.length > 0) void props.onAddVolumeInputs(dropped);
+      }}
+    >
+      {/* Work header */}
+      <div className="flex h-[72px] flex-none items-center gap-3 border-b border-line bg-panel px-6">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {renaming ? (
+            <input
+              autoFocus
+              aria-label="作品名"
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitTitle();
+                if (e.key === "Escape") {
+                  setTitleDraft(project.title);
+                  setRenaming(false);
+                }
+              }}
+              className="h-9 rounded-md border border-main bg-bg px-2 font-serif text-[22px] font-bold text-ink outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setRenaming(true)}
+              title="点击改名"
+              className="truncate text-left font-serif text-[22px] font-bold hover:text-main"
+            >
+              {project.title}
+            </button>
+          )}
+          <div className="truncate text-[13px] text-ink2">
+            {volumes.length > 1 ? `${volumes.length} 卷` : "单卷"} · {bookTotal} 页 · 导入于 {formatDate(project.createdAt)}
+          </div>
+        </div>
+        <div className="flex-1" />
+        <button
+          type="button"
+          onClick={props.onOpenSettings}
+          title={canStartTranslation ? "修改这部作品的翻译参数" : startBlockedReason ?? undefined}
+          className={`h-[38px] min-w-0 max-w-[38%] truncate rounded-full border px-3.5 text-sm ${
+            canStartTranslation ? "border-line bg-bg text-ink hover:border-ink2" : "border-warn bg-warn-soft text-ink"
+          }`}
+        >
+          {canStartTranslation ? settingsSummary : `需要设置：${blockedLabel(startBlockedReason)}`}
+        </button>
+        {runButton}
+        <Button variant="ghost" disabled title="校对界面在下一阶段接入">
+          校对
+        </Button>
+        <div className="relative">
+          <Button
+            variant="primary"
+            disabled={counts.done === 0 && bookDone === 0}
+            aria-expanded={exportOpen}
+            onClick={() => setExportOpen((open) => !open)}
+          >
+            导出
+          </Button>
+          {exportOpen && (
+            <ExportPopover
+              format={project.outputFormat}
+              hasVolumes={volumes.length > 1}
+              volumeName={activeVolume ? volumeLabel(activeVolume.name, activeIndex) : null}
+              volumeDone={counts.done}
+              volumeTotal={files.length}
+              bookDone={bookDone}
+              bookTotal={bookTotal}
+              onChangeFormat={props.onChangeOutputFormat}
+              onExport={(scope) => {
+                setExportOpen(false);
+                props.onExport(scope, project.outputFormat);
+              }}
+              onClose={() => setExportOpen(false)}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1">
+        {volumes.length > 1 && (
+          <VolumeRail
+            volumes={volumes}
+            activeVolumeId={activeVolumeId}
+            activeStats={{ finished: counts.done, total: files.length }}
+            runningVolumeId={jobActive ? runningVolumeId : null}
+            runningPaused={paused}
+            locked={jobActive}
+            onSelect={props.onSelectVolume}
+            onAppend={() => appendInput.current?.click()}
+          />
+        )}
+        <input
+          ref={appendInput}
+          type="file"
+          multiple
+          hidden
+          accept="image/png,image/jpeg,image/bmp,image/webp,.cbz,.zip,.epub"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            if (picked.length > 0) void props.onAddVolumeInputs(picked);
+            e.target.value = "";
+          }}
+        />
+
+        <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-6 pt-[18px]">
+          {/* Progress summary */}
+          <div className="flex items-end gap-4">
+            <div className="flex flex-col gap-1">
+              <div className="text-sm text-ink2">
+                {activeVolume && volumes.length > 1 ? `${volumeLabel(activeVolume.name, activeIndex)} · ` : ""}
+                {stateText}
+              </div>
+              <div className="text-[26px] font-bold">
+                {counts.done}
+                <span className="text-base font-normal text-ink2"> / {files.length} 页完成</span>
+              </div>
+            </div>
+            <div className="flex-1" />
+            <div className="text-right text-sm leading-relaxed text-ink2">
+              {eta ? `剩余${eta}` : speed ?? (isRunningHere && !paused ? "正在估算剩余时间" : "")}
+              {(eta || speed) && speed && eta ? ` · ${speed}` : ""}
+              {volumes.length > 1 && (
+                <>
+                  <br />
+                  全书 {bookDone} / {bookTotal}
+                </>
+              )}
+            </div>
+          </div>
+
+          {files.length > 0 && <ProgressMap rows={mapRows} activeVolumeId={activeVolumeId} onPick={handleMapPick} idle={!isRunningHere} />}
+
+          {taskState === "interrupted" && !jobActive && counts.done < files.length && (
+            <Banner
+              tone="warn"
+              title="上次翻译中途被中断"
+              body={`已完成的 ${counts.done} 页都保存好了，可以从停下的地方接着翻。`}
+              actions={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={props.onRecoverInterrupted}
+                  disabled={!canStartTranslation}
+                  title={startBlockedReason ?? undefined}
+                >
+                  继续剩下的 {files.length - counts.done} 页
+                </Button>
+              }
+            />
+          )}
+
+          {counts.fail > 0 && (
+            <Banner
+              tone="accent"
+              title={`${counts.fail} 页翻译失败${
+                errorSummary && errorSummary.primary.category !== "unknown" ? `：${errorSummary.primary.title}` : ""
+              }`}
+              body={
+                <>
+                  {errorSummary && errorSummary.primary.category !== "unknown"
+                    ? `${errorSummary.primary.message} ${errorSummary.primary.hint}`
+                    : "其他页不受影响。可以重试失败页，或展开看原始报错。"}{" "}
+                  <button
+                    type="button"
+                    onClick={() => setErrorDetailsOpen((open) => !open)}
+                    className="text-ink2 underline-offset-2 hover:underline"
+                    aria-expanded={errorDetailsOpen}
+                  >
+                    {errorDetailsOpen ? "收起原始报错 ▴" : "原始报错 ▸"}
+                  </button>
+                </>
+              }
+              actions={
+                <>
+                  {errorSummary?.primary.action && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="!border-accent-ink !bg-transparent !text-accent-ink"
+                      onClick={() => props.onRemediationAction(errorSummary.primary.action!)}
+                    >
+                      {errorSummary.primary.actionLabel ?? "去修复"}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={props.onRetryFailed}
+                    disabled={jobActive || !canStartTranslation}
+                    title={startBlockedReason ?? undefined}
+                  >
+                    重试失败页
+                  </Button>
+                </>
+              }
+            >
+              {errorDetailsOpen && (
+                <ul className="mt-2 flex max-h-40 select-text flex-col gap-1 overflow-y-auto">
+                  {failed.map(({ file, index, status }) => (
+                    <li key={file.id} className="flex items-center gap-2 text-[13px]">
+                      <button
+                        type="button"
+                        onClick={() => scrollToPage(file.id)}
+                        className="shrink-0 font-bold text-ink hover:underline"
+                      >
+                        第 {index + 1} 页
+                      </button>
+                      <span className="truncate font-mono text-ink2" title={status?.error ?? undefined}>
+                        {status?.error || "请求中断"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Banner>
+          )}
+
+          {notice && (
+            <Banner
+              tone="warn"
+              title={notice}
+              actions={
+                <button type="button" onClick={onDismissNotice} aria-label="关闭提示" className="px-1 text-ink2 hover:text-ink">
+                  ✕
+                </button>
+              }
+            />
+          )}
+
+          {/* Filters and selection */}
+          {files.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              {filters.map((f) => (
+                <Chip key={f.key} active={filter === f.key} onClick={() => setFilter(f.key)} tone={f.tone}>
+                  {f.label} {f.count}
+                </Chip>
+              ))}
+              <div className="flex-1" />
+              {selectedIds.size > 0 ? (
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="font-bold">已选 {selectedIds.size} 页</span>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      props.onStart(files.filter((file) => selectedIds.has(file.id)));
+                      clearSelection();
+                    }}
+                    disabled={jobActive || !canStartTranslation}
+                    title={startBlockedReason ?? undefined}
+                  >
+                    重翻
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="!text-accent-ink"
+                    disabled={jobActive}
+                    onClick={() => setConfirmRemove(true)}
+                  >
+                    移除
+                  </Button>
+                  <Button size="sm" variant="quiet" onClick={clearSelection}>
+                    取消
+                  </Button>
+                </div>
+              ) : (
+                <span className="text-[13px] text-ink2">按住 Shift 或 ⌘ 点页面可多选</span>
+              )}
+            </div>
+          )}
+
+          {/* Grid */}
+          <div
+            ref={gridRef}
+            onScroll={(e) => {
+              const top = e.currentTarget.scrollTop;
+              setGridBox((box) => (Math.abs(box.top - top) < rowHeight / 3 ? box : { ...box, top }));
+            }}
+            className="min-h-0 flex-1 overflow-y-auto pb-4"
+          >
+            {isLoadingPages && files.length === 0 ? (
+              <div className="py-16 text-center text-ink2">正在读取页面…</div>
+            ) : files.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => appendInput.current?.click()}
+                className="flex w-full flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed border-line px-6 py-16 text-center text-ink2 hover:border-main"
+              >
+                <span className="text-base font-bold text-ink">这一卷还没有页面</span>
+                <span className="text-sm">点这里选择文件，或把 EPUB、CBZ、图片文件夹拖进来，会作为新卷加入这部作品。</span>
+              </button>
+            ) : visible.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 py-16 text-ink2">
+                <span>这个筛选下没有页面</span>
+                <Button size="sm" onClick={() => setFilter("all")}>
+                  显示全部
+                </Button>
+              </div>
+            ) : (
+              <div
+                className="grid"
+                style={{
+                  gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                  gap: GRID_GAP,
+                  paddingTop: windowed ? firstRow * rowHeight : 0,
+                  paddingBottom: windowed ? Math.max(0, (totalRows - 1 - lastRow) * rowHeight) : 0,
+                }}
+              >
+                {slice.map(({ file, index, kind }) => (
+                  <PageCard
+                    key={file.id}
+                    file={file}
+                    index={index}
+                    status={fileStatuses.get(file.id)}
+                    kind={kind}
+                    idle={!isRunningHere}
+                    selected={selectedIds.has(file.id)}
+                    highlighted={highlightId === file.id}
+                    onOpen={props.onOpenPage}
+                    onToggleSelect={toggleSelect}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      {confirmRemove && (
+        <RemoveDialog
+          count={selectedIds.size}
+          onCancel={() => setConfirmRemove(false)}
+          onConfirm={() => {
+            setConfirmRemove(false);
+            for (const id of selectedIds) props.onRemovePage(id);
+            clearSelection();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+const RemoveDialog: React.FC<{ count: number; onConfirm: () => void; onCancel: () => void }> = ({
+  count,
+  onConfirm,
+  onCancel,
+}) => (
+  <ConfirmDialog
+    title={`从这一卷移除 ${count} 页？`}
+    body="会删除这些页的原图和译图，移除后不能恢复。"
+    confirmLabel="移除"
+    danger
+    onConfirm={onConfirm}
+    onCancel={onCancel}
+  />
+);
+
+const Banner: React.FC<{
+  tone: "accent" | "warn";
+  title: React.ReactNode;
+  body?: React.ReactNode;
+  actions?: React.ReactNode;
+  children?: React.ReactNode;
+}> = ({ tone, title, body, actions, children }) => (
+  <div role={tone === "accent" ? "alert" : "status"} className={`rounded-xl px-4 py-3 ${tone === "accent" ? "bg-accent-soft" : "bg-warn-soft"}`}>
+    <div className="flex items-start gap-3.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className={`text-[15px] font-bold ${tone === "accent" ? "text-accent-ink" : "text-ink"}`}>{title}</div>
+        {body && <div className="select-text text-sm leading-relaxed text-ink">{body}</div>}
+      </div>
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+    </div>
+    {children}
+  </div>
+);
+
+const FORMATS: { value: OutputFormat; label: string; hint: string }[] = [
+  { value: "cbz", label: "CBZ", hint: "漫画阅读器通用" },
+  { value: "epub", label: "EPUB", hint: "电子书阅读器" },
+  { value: "zip", label: "ZIP", hint: "纯图片" },
+];
+
+const ExportPopover: React.FC<{
+  format: OutputFormat;
+  hasVolumes: boolean;
+  volumeName: string | null;
+  volumeDone: number;
+  volumeTotal: number;
+  bookDone: number;
+  bookTotal: number;
+  onChangeFormat: (format: OutputFormat) => void;
+  onExport: (scope: "volume" | "project") => void;
+  onClose: () => void;
+}> = ({ format, hasVolumes, volumeName, volumeDone, volumeTotal, bookDone, bookTotal, onChangeFormat, onExport, onClose }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onDown = (event: PointerEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) onClose();
+    };
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label="导出"
+      className="absolute right-0 top-12 z-20 flex w-80 flex-col gap-3 rounded-xl border border-line bg-panel p-4 text-ink shadow-xl"
+    >
+      <div className="text-sm font-bold text-ink2">格式</div>
+      <div className="flex gap-2">
+        {FORMATS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={format === option.value}
+            onClick={() => onChangeFormat(option.value)}
+            className={`flex flex-1 flex-col items-start rounded-[10px] px-3 py-2 text-left ${
+              format === option.value ? "border-2 border-main bg-main-soft" : "border border-line"
+            }`}
+          >
+            <span className="text-sm font-bold">{option.label}</span>
+            <span className="text-xs text-ink2">{option.hint}</span>
+          </button>
+        ))}
+      </div>
+      {hasVolumes && volumeName && (
+        <Button onClick={() => onExport("volume")} disabled={volumeDone === 0}>
+          导出{volumeName}（{volumeDone} / {volumeTotal} 页已完成）
+        </Button>
+      )}
+      <Button variant="primary" onClick={() => onExport("project")} disabled={bookDone === 0}>
+        导出整部作品（{bookDone} / {bookTotal} 页）
+      </Button>
+      {bookDone < bookTotal && <div className="text-[13px] leading-relaxed text-ink2">只打包已完成的页，没翻完的页这次不会放进去。</div>}
+    </div>
+  );
+};
