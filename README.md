@@ -14,7 +14,7 @@ The component boundaries and versioned API contract are documented in
 
 ## Status
 
-Version `0.3.0-dev` is an architecture transition release. The supported
+Version `0.3.0` is an architecture transition release. The supported
 product surface is the desktop application; the legacy upstream web UI, remote
 executor API, and CLI are not compatibility targets.
 
