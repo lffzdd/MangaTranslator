@@ -6,9 +6,10 @@ import { RulesManagerModal } from "@/components/RulesManagerModal";
 import type { KeyProvider } from "@/components/KeyManagerModal/types";
 import type { PipelineMode, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
 import { backendHeaders, listKeyProfiles, type BackendState } from "@/utils/backend";
-import { addUserPreset, loadUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
+import { addUserPreset, deleteUserPreset, loadUserPresets, updateUserPreset, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
 import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 import { Button } from "@/ui/Button";
+import { Select } from "@/ui/Select";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { BUILTIN_PRESETS, presetMatchesSettings } from "./presets";
@@ -307,6 +308,30 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                   {allPresets.map((preset) => {
                     const active = matchingPreset?.id === preset.id;
                     const mine = !BUILTIN_PRESETS.includes(preset);
+                    if (mine) {
+                      return (
+                        <UserPresetChip
+                          key={preset.id}
+                          preset={preset}
+                          active={active}
+                          onPick={() => pickPreset(preset)}
+                          onRename={(name) => {
+                            updateUserPreset(preset.id, { name });
+                            setFlash(`已改名为「${name}」`);
+                          }}
+                          onOverwrite={() => {
+                            updateUserPreset(preset.id, { settings: { ...draft } });
+                            setBasePresetId(preset.id);
+                            setFlash(`已用当前设置覆盖「${preset.name}」`);
+                          }}
+                          onDelete={() => {
+                            deleteUserPreset(preset.id);
+                            if (basePresetId === preset.id) setBasePresetId(BUILTIN_PRESETS[0].id);
+                            setFlash(`已删除预设「${preset.name}」`);
+                          }}
+                        />
+                      );
+                    }
                     return (
                       <button
                         key={preset.id}
@@ -358,17 +383,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                       </label>
                       <label className="flex flex-1 flex-col gap-1.5">
                         <span className="text-[13px] text-ink2">译文</span>
-                        <select
+                        <Select
+                          aria-label="译文语言"
                           value={draft.targetLanguage}
-                          onChange={(e) => update("targetLanguage", e.target.value)}
-                          className="h-[42px] rounded-[10px] border border-line bg-bg px-3 text-[15px] text-ink"
-                        >
-                          {languageOptions.map((o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(next) => update("targetLanguage", next)}
+                          options={languageOptions.map((o) => ({ value: o.value, label: o.label }))}
+                          className="bg-bg"
+                        />
                       </label>
                     </div>
                   </Section>
@@ -614,19 +635,18 @@ const AdvancedRow: React.FC<AdvancedRowProps> = ({
           : control.options;
       const current = value === undefined || value === null ? "" : String(value);
       input = (
-        <select
-          id={id}
-          value={current}
-          onChange={(e) => onChange(control.numeric ? Number(e.target.value) : e.target.value)}
-          className={`${field} w-[200px]`}
-        >
-          {!options.some((o) => o.value === current) && <option value={current}>{current || "（未设置）"}</option>}
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+        <div className="w-[200px]">
+          <Select
+            id={id}
+            size="sm"
+            aria-label={row.label}
+            value={current}
+            placeholder="（未设置）"
+            onChange={(next) => onChange(control.numeric ? Number(next) : next)}
+            options={options.map((o) => ({ value: String(o.value), label: o.label }))}
+            className="bg-bg"
+          />
+        </div>
       );
       break;
     }
@@ -752,6 +772,148 @@ const AdvancedRow: React.FC<AdvancedRowProps> = ({
         </div>
       </div>
       {input}
+    </div>
+  );
+};
+
+/** A preset you saved: pick it, or use ⋯ to rename, overwrite with the current settings, or delete it. */
+const UserPresetChip: React.FC<{
+  preset: PresetProfile;
+  active: boolean;
+  onPick: () => void;
+  onRename: (name: string) => void;
+  onOverwrite: () => void;
+  onDelete: () => void;
+}> = ({ preset, active, onPick, onRename, onOverwrite, onDelete }) => {
+  const [menu, setMenu] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setMenu(false);
+        setConfirmDelete(false);
+      }
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menu]);
+
+  if (renaming !== null) {
+    const finish = () => {
+      const name = renaming.trim();
+      if (name && name !== preset.name) onRename(name);
+      setRenaming(null);
+    };
+    return (
+      <input
+        autoFocus
+        value={renaming}
+        aria-label="预设新名字"
+        onChange={(e) => setRenaming(e.target.value)}
+        onBlur={finish}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") finish();
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setRenaming(null);
+          }
+        }}
+        className="h-9 w-40 rounded-full border border-main bg-bg px-3.5 text-sm text-ink outline-none"
+      />
+    );
+  }
+
+  const item = "flex w-full items-center rounded-md px-3 py-2 text-left text-sm hover:bg-sunk";
+  return (
+    <div
+      ref={rootRef}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && menu) {
+          e.stopPropagation();
+          setMenu(false);
+          setConfirmDelete(false);
+        }
+      }}
+    >
+      <div
+        className={`flex items-center rounded-full text-sm ${
+          active ? "bg-main font-bold text-on-main" : "border border-dashed border-line text-ink hover:border-main"
+        }`}
+      >
+        <button type="button" onClick={onPick} title={preset.description} className="py-2 pl-3.5 pr-1.5">
+          我的：{preset.name}
+        </button>
+        <button
+          type="button"
+          onClick={() => setMenu((open) => !open)}
+          aria-label={`管理预设「${preset.name}」`}
+          aria-expanded={menu}
+          title="改名、覆盖或删除"
+          className={`mr-1 flex h-6 w-6 items-center justify-center rounded-full ${active ? "hover:bg-white/15" : "text-ink2 hover:bg-sunk hover:text-ink"}`}
+        >
+          ⋯
+        </button>
+      </div>
+      {menu && (
+        <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-56 rounded-xl border border-line bg-panel p-1 shadow-lg">
+          {confirmDelete ? (
+            <div className="flex flex-col gap-2 p-2">
+              <span className="text-sm text-ink">删除预设「{preset.name}」？删除后不能恢复，已用它设置过的作品不受影响。</span>
+              <div className="flex justify-end gap-2">
+                <Button size="sm" onClick={() => setConfirmDelete(false)}>
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  autoFocus
+                  onClick={() => {
+                    setMenu(false);
+                    setConfirmDelete(false);
+                    onDelete();
+                  }}
+                >
+                  删除
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                onClick={() => {
+                  setMenu(false);
+                  setRenaming(preset.name);
+                }}
+              >
+                改名…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                title="把现在抽屉里的参数存进这个预设"
+                onClick={() => {
+                  setMenu(false);
+                  onOverwrite();
+                }}
+              >
+                用当前设置覆盖
+              </button>
+              <button type="button" role="menuitem" className={`${item} text-accent-ink`} onClick={() => setConfirmDelete(true)}>
+                删除…
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 };

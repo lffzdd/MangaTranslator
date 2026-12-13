@@ -39,3 +39,12 @@ export function addUserPreset(
   saveUserPresets([preset, ...loadUserPresets()]);
   return preset;
 }
+
+/** Changes one saved preset (name or settings) in place. */
+export function updateUserPreset(id: string, change: Partial<Pick<PresetProfile, "name" | "settings">>): void {
+  saveUserPresets(loadUserPresets().map((preset) => (preset.id === id ? { ...preset, ...change } : preset)));
+}
+
+export function deleteUserPreset(id: string): void {
+  saveUserPresets(loadUserPresets().filter((preset) => preset.id !== id));
+}
