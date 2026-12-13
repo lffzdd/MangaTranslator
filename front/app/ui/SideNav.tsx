@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
+import { ResizeEdge, useResizablePanel } from "./resizable";
 import {
   AdjustmentsHorizontalIcon,
   BeakerIcon,
@@ -36,7 +37,6 @@ function engineLine(backend: BackendState): { label: string; dot: string; detail
   return { label: "引擎未就绪", dot: "bg-accent", detail: backend.message };
 }
 
-const NAV_KEY = "manga_studio_nav_collapsed";
 
 const ITEM_ICON: Record<NavTarget, React.ComponentType<{ className?: string }>> = {
   library: BookOpenIcon,
@@ -61,21 +61,17 @@ export const SideNav: React.FC<SideNavProps> = ({
   onNavigate,
   onOpenEngine,
 }) => {
-  // Folds to a strip of icons, to give the page more room.
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(NAV_KEY) === "1";
-    } catch {
-      return false;
-    }
+  // Drag the edge to widen it for long work titles; drag it narrow, or press «, to fold it to icons.
+  const panel = useResizablePanel({
+    storageKey: "manga_studio_nav",
+    defaultWidth: 220,
+    min: 180,
+    max: 320,
+    edge: "right",
+    collapseBelow: 130,
   });
-  useEffect(() => {
-    try {
-      localStorage.setItem(NAV_KEY, collapsed ? "1" : "0");
-    } catch {
-      /* not remembered */
-    }
-  }, [collapsed]);
+  const collapsed = panel.collapsed;
+  const setCollapsed = panel.setCollapsed;
 
   const items: { key: NavTarget; label: string; badge?: string }[] = [
     { key: "library", label: "作品库" },
@@ -89,7 +85,9 @@ export const SideNav: React.FC<SideNavProps> = ({
 
   if (collapsed) {
     return (
-      <nav aria-label="主导航" className="flex w-[60px] flex-none flex-col items-center gap-1 border-r border-line bg-side py-5">
+      <nav aria-label="主导航" className="relative flex w-[60px] flex-none flex-col items-center gap-1 border-r border-line bg-side py-5">
+        {/* Dragging the edge out opens the nav again. */}
+        <ResizeEdge {...panel.edgeProps} label="拖出导航" />
         <button
           type="button"
           onClick={() => setCollapsed(false)}
@@ -144,7 +142,12 @@ export const SideNav: React.FC<SideNavProps> = ({
   }
 
   return (
-    <nav aria-label="主导航" className="flex w-[220px] flex-none flex-col gap-1 border-r border-line bg-side px-3 py-5">
+    <nav
+      aria-label="主导航"
+      style={{ width: panel.width }}
+      className={`relative flex flex-none flex-col gap-1 border-r border-line bg-side px-3 py-5 ${panel.resizing ? "select-none" : ""}`}
+    >
+      <ResizeEdge {...panel.edgeProps} label="调整导航宽度" />
       <div className="flex items-center justify-between px-3 pb-4">
         <span className="font-serif text-[22px] font-bold text-main">漫译</span>
         <button

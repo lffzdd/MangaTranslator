@@ -133,6 +133,9 @@ export const ProofView: React.FC<ProofViewProps> = ({
   const busy = kind === "run" || kind === "pause";
 
   const [view, setView] = useState<"result" | "original">("result");
+  // Held Space shows the original for a moment; releasing it goes back.
+  const [peek, setPeek] = useState(false);
+  const shownView = peek ? "original" : view;
   const [resultBlob, setResultBlob] = useState<Blob | null>(null);
   const [originalBlob, setOriginalBlob] = useState<Blob | null>(null);
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -175,7 +178,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend, statusKey]);
 
-  const shownBlob = view === "result" && finished ? resultBlob : originalBlob;
+  const shownBlob = shownView === "result" && finished ? resultBlob : originalBlob;
   const imageUrl = useObjectUrl(shownBlob);
 
   const doc = load.state === "ready" ? load.doc : null;
@@ -284,7 +287,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
   // ---- Keyboard: J/K or arrows to turn pages, Esc to close, ⌘S / ⌘Enter to apply.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const typing = (event.target as HTMLElement | null)?.closest("input, textarea, select");
+      const typing = event.target instanceof Element && event.target.closest("input, textarea, select");
       if ((event.metaKey || event.ctrlKey) && (event.key === "s" || event.key === "Enter")) {
         event.preventDefault();
         if (editable && (doc?.needsRender || (selected && draft !== selected.translation))) void applyRender();
@@ -299,6 +302,19 @@ export const ProofView: React.FC<ProofViewProps> = ({
         return;
       }
       if (typing) return;
+      if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        if (finished && !event.repeat) setPeek(true);
+        return;
+      }
+      if ((event.key === "o" || event.key === "O") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (finished) {
+          event.preventDefault();
+          setPeek(false);
+          setView((current) => (current === "result" ? "original" : "result"));
+        }
+        return;
+      }
       if (event.key === "j" || event.key === "ArrowRight" || event.key === "ArrowDown") {
         event.preventDefault();
         void go(1);
@@ -310,9 +326,17 @@ export const ProofView: React.FC<ProofViewProps> = ({
         void selectRegion(regions[0].id);
       }
     };
+    const onKeyUp = (event: KeyboardEvent) => event.key === " " && setPeek(false);
+    const onBlur = () => setPeek(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [go, onBack, applyRender, selectRegion, selectedId, regions, editable, doc?.needsRender, selected, draft]);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [go, onBack, applyRender, selectRegion, selectedId, regions, editable, doc?.needsRender, selected, draft, finished]);
 
   // Keep the current page visible in the strip.
   const stripRef = useRef<HTMLDivElement>(null);
@@ -324,25 +348,20 @@ export const ProofView: React.FC<ProofViewProps> = ({
     edge: "left",
     collapseBelow: 200,
   });
-  const [stripShown, setStripShown] = useState(() => {
-    try {
-      return localStorage.getItem("manga_studio_proof_strip") !== "hidden";
-    } catch {
-      return true;
-    }
+  // Thumbnail strip: its own « collapses it, its edge resizes it (bigger thumbnails).
+  const strip = useResizablePanel({
+    storageKey: "manga_studio_proof_strip",
+    defaultWidth: 92,
+    min: 72,
+    max: 220,
+    edge: "right",
+    collapseBelow: 56,
   });
-  useEffect(() => {
-    try {
-      localStorage.setItem("manga_studio_proof_strip", stripShown ? "shown" : "hidden");
-    } catch {
-      /* not remembered */
-    }
-  }, [stripShown]);
   useEffect(() => {
     stripRef.current
       ?.querySelector<HTMLElement>(`[data-strip-index="${index}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [index]);
+  }, [index, strip.collapsed]);
 
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -414,29 +433,16 @@ export const ProofView: React.FC<ProofViewProps> = ({
             ›
           </Button>
           <div className="flex-1" />
-          <Button
-            size="sm"
-            variant="quiet"
-            aria-pressed={stripShown}
-            onClick={() => setStripShown((shown) => !shown)}
-            title={stripShown ? "收起左侧缩略图" : "显示左侧缩略图"}
-          >
-            缩略图
-          </Button>
-          {bubblePanel.collapsed && (
-            <Button size="sm" variant="quiet" onClick={() => bubblePanel.setCollapsed(false)} title="展开右侧气泡栏">
-              气泡栏
-            </Button>
-          )}
           {finished && (
             <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label="显示">
               {(["result", "original"] as const).map((value) => (
                 <button
                   key={value}
                   type="button"
-                  aria-pressed={view === value}
+                  aria-pressed={shownView === value}
+                  title={value === "result" ? "看译后（O 键切换）" : "看原图（按住空格临时看，O 键切换）"}
                   onClick={() => setView(value)}
-                  className={`h-8 px-3.5 text-sm ${view === value ? "bg-main font-bold text-on-main" : "bg-panel text-ink"}`}
+                  className={`h-8 px-3.5 text-sm ${shownView === value ? "bg-main font-bold text-on-main" : "bg-panel text-ink"}`}
                 >
                   {value === "result" ? "译后" : "原图"}
                 </button>
@@ -455,11 +461,38 @@ export const ProofView: React.FC<ProofViewProps> = ({
 
         <div className="flex min-h-0 flex-1">
           {/* Thumbnail strip */}
+          {strip.collapsed ? (
+            <button
+              type="button"
+              onClick={() => strip.setCollapsed(false)}
+              title="展开页面缩略图"
+              aria-label="展开页面缩略图"
+              className="flex w-8 flex-none flex-col items-center gap-2 border-r border-line py-3 text-ink2 hover:bg-sunk hover:text-ink"
+            >
+              <span>»</span>
+              <span className="text-xs [writing-mode:vertical-rl]">
+                第 {index + 1} / {files.length} 页
+              </span>
+            </button>
+          ) : (
           <div
-            ref={stripRef}
-            hidden={!stripShown}
-            className="flex w-[92px] flex-none flex-col gap-2.5 overflow-y-auto border-r border-line px-2.5 py-3"
+            style={{ width: strip.width }}
+            className={`relative flex flex-none flex-col border-r border-line ${strip.resizing ? "select-none" : ""}`}
           >
+            <ResizeEdge {...strip.edgeProps} label="调整缩略图宽度" />
+            <div className="flex flex-none items-center justify-between py-1.5 pl-2.5 pr-1 text-xs text-ink2">
+              <span>页面</span>
+              <button
+                type="button"
+                onClick={() => strip.setCollapsed(true)}
+                title="收起页面缩略图"
+                aria-label="收起页面缩略图"
+                className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-sunk hover:text-ink"
+              >
+                «
+              </button>
+            </div>
+          <div ref={stripRef} className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-2.5 pb-3">
             {files.map((item, i) => (
               <StripItem
                 key={item.id}
@@ -475,9 +508,16 @@ export const ProofView: React.FC<ProofViewProps> = ({
               />
             ))}
           </div>
+          </div>
+          )}
 
           {/* Stage */}
           <div ref={stageRef} className="relative min-w-0 flex-1 overflow-hidden bg-sunk" onMouseDown={(e) => e.target === e.currentTarget && void selectRegion(null)}>
+            {peek && finished && (
+              <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full bg-ink/80 px-3.5 py-1.5 text-[13px] font-bold text-bg shadow">
+                原图 · 松开空格回到译后
+              </div>
+            )}
             {imageUrl ? (
               <div
                 className="absolute bg-paper shadow-[0_2px_14px_rgba(0,0,0,.18)]"
@@ -485,7 +525,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
               >
                 <img
                   src={imageUrl}
-                  alt={`第 ${index + 1} 页${view === "result" ? "译后" : "原图"}`}
+                  alt={`第 ${index + 1} 页${shownView === "result" ? "译后" : "原图"}`}
                   draggable={false}
                   onLoad={(e) => setImageSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
                   className="h-full w-full"
@@ -704,7 +744,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
               ? "正在重排…"
               : "应用修改，只重排本页"}
           </Button>
-          <div className="text-center text-[13px] text-ink2">J / K 翻页 · Enter 编辑 · ⌘S 应用</div>
+          <div className="text-center text-[13px] text-ink2">J/K 翻页 · 空格看原图 · Enter 编辑 · ⌘S 应用</div>
         </div>
       </aside>
       )}
