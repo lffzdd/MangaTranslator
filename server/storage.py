@@ -294,7 +294,8 @@ class Storage:
             SELECT p.*,
                    (SELECT COUNT(*) FROM volumes v WHERE v.project_id=p.id) AS volume_count,
                    (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id) AS page_count,
-                   (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id AND pg.status='finished') AS finished_count
+                   (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id AND pg.status='finished') AS finished_count,
+                   (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id AND pg.status LIKE 'error%') AS failed_count
             FROM projects p ORDER BY p.updated_at DESC
             """
         )
@@ -306,7 +307,8 @@ class Storage:
             SELECT p.*,
                    (SELECT COUNT(*) FROM volumes v WHERE v.project_id=p.id) AS volume_count,
                    (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id) AS page_count,
-                   (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id AND pg.status='finished') AS finished_count
+                   (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id AND pg.status='finished') AS finished_count,
+                   (SELECT COUNT(*) FROM pages pg WHERE pg.project_id=p.id AND pg.status LIKE 'error%') AS failed_count
             FROM projects p WHERE p.id = ?
             """,
             (project_id,),
@@ -323,6 +325,7 @@ class Storage:
             "status": row["status"], "createdAt": row["created_at"],
             "updatedAt": row["updated_at"], "volumeCount": row["volume_count"],
             "pageCount": row["page_count"], "finishedCount": row["finished_count"] or 0,
+            "failedCount": row["failed_count"] or 0,
             "coverThumbnailUrl": row["cover_thumbnail_url"],
             "coverThumbnailVersion": row["cover_thumbnail_version"],
             "volumeSortMode": row["volume_sort_mode"],
@@ -378,7 +381,8 @@ class Storage:
         rows = self._query(
             """
             SELECT v.*, COUNT(pg.id) page_count,
-                   SUM(CASE WHEN pg.status = 'finished' THEN 1 ELSE 0 END) finished_count
+                   SUM(CASE WHEN pg.status = 'finished' THEN 1 ELSE 0 END) finished_count,
+                   SUM(CASE WHEN pg.status LIKE 'error%' THEN 1 ELSE 0 END) failed_count
             FROM volumes v LEFT JOIN pages pg ON pg.volume_id = v.id
             WHERE v.id = ? GROUP BY v.id
             """,
@@ -390,6 +394,7 @@ class Storage:
         return {"id": row["id"], "projectId": row["project_id"], "name": row["name"],
                 "sourceKind": row["source_kind"], "order": row["sort_order"],
                 "pageCount": row["page_count"], "finishedCount": row["finished_count"] or 0,
+                "failedCount": row["failed_count"] or 0,
                 "coverThumbnailUrl": row["cover_thumbnail_url"],
                 "coverThumbnailVersion": row["cover_thumbnail_version"],
                 "createdAt": row["created_at"], "updatedAt": row["updated_at"]}

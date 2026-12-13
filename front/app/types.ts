@@ -170,6 +170,8 @@ export interface ComicProject {
   volumeCount: number;
   pageCount: number;
   finishedCount: number;
+  /** Pages whose translation failed; from the engine, absent in the browser-only store. */
+  failedCount?: number;
   coverThumbnailUrl?: string;
   coverThumbnailVersion?: number;
   status: "idle" | "translating" | "paused" | "completed" | "error";
@@ -186,6 +188,8 @@ export interface ProjectVolume {
   order: number;
   pageCount: number;
   finishedCount: number;
+  /** Pages whose translation failed; from the engine. */
+  failedCount?: number;
   createdAt: number;
   updatedAt: number;
 }
