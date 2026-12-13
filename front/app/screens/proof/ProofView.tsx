@@ -11,6 +11,7 @@ import {
   type TextRegion,
 } from "@/api/client";
 import { Button } from "@/ui/Button";
+import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { usePageThumb } from "@/ui/usePageThumb";
 import { pageKind, KIND_BG } from "../workspace/pageKind";
 
@@ -315,6 +316,28 @@ export const ProofView: React.FC<ProofViewProps> = ({
 
   // Keep the current page visible in the strip.
   const stripRef = useRef<HTMLDivElement>(null);
+  const bubblePanel = useResizablePanel({
+    storageKey: "manga_studio_proof_panel",
+    defaultWidth: 340,
+    min: 280,
+    max: 600,
+    edge: "left",
+    collapseBelow: 200,
+  });
+  const [stripShown, setStripShown] = useState(() => {
+    try {
+      return localStorage.getItem("manga_studio_proof_strip") !== "hidden";
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("manga_studio_proof_strip", stripShown ? "shown" : "hidden");
+    } catch {
+      /* not remembered */
+    }
+  }, [stripShown]);
   useEffect(() => {
     stripRef.current
       ?.querySelector<HTMLElement>(`[data-strip-index="${index}"]`)
@@ -391,6 +414,20 @@ export const ProofView: React.FC<ProofViewProps> = ({
             ›
           </Button>
           <div className="flex-1" />
+          <Button
+            size="sm"
+            variant="quiet"
+            aria-pressed={stripShown}
+            onClick={() => setStripShown((shown) => !shown)}
+            title={stripShown ? "收起左侧缩略图" : "显示左侧缩略图"}
+          >
+            缩略图
+          </Button>
+          {bubblePanel.collapsed && (
+            <Button size="sm" variant="quiet" onClick={() => bubblePanel.setCollapsed(false)} title="展开右侧气泡栏">
+              气泡栏
+            </Button>
+          )}
           {finished && (
             <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label="显示">
               {(["result", "original"] as const).map((value) => (
@@ -418,7 +455,11 @@ export const ProofView: React.FC<ProofViewProps> = ({
 
         <div className="flex min-h-0 flex-1">
           {/* Thumbnail strip */}
-          <div ref={stripRef} className="flex w-[92px] flex-none flex-col gap-2.5 overflow-y-auto border-r border-line px-2.5 py-3">
+          <div
+            ref={stripRef}
+            hidden={!stripShown}
+            className="flex w-[92px] flex-none flex-col gap-2.5 overflow-y-auto border-r border-line px-2.5 py-3"
+          >
             {files.map((item, i) => (
               <StripItem
                 key={item.id}
@@ -577,10 +618,36 @@ export const ProofView: React.FC<ProofViewProps> = ({
       </div>
 
       {/* Bubble list */}
-      <aside className="flex w-[340px] flex-none flex-col border-l border-line bg-panel">
+      {bubblePanel.collapsed ? (
+        <button
+          type="button"
+          onClick={() => bubblePanel.setCollapsed(false)}
+          title="展开气泡栏"
+          aria-label="展开气泡栏"
+          className="flex w-9 flex-none flex-col items-center gap-2 border-l border-line bg-panel py-3 text-ink2 hover:text-ink"
+        >
+          <span>«</span>
+          <span className="text-xs [writing-mode:vertical-rl]">{doc ? `${regions.length} 个气泡` : "气泡栏"}</span>
+        </button>
+      ) : (
+      <aside
+        style={{ width: bubblePanel.width }}
+        className={`relative flex flex-none flex-col border-l border-line bg-panel ${bubblePanel.resizing ? "select-none" : ""}`}
+      >
+        <ResizeEdge {...bubblePanel.edgeProps} label="调整气泡栏宽度" />
         <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
           <span className="text-[15px] font-bold">{doc ? `本页 ${regions.length} 个气泡` : "本页"}</span>
-          {editable && regions.length > 0 && <span className="text-[13px] text-ink2">点页面上的气泡直接改</span>}
+          {editable && regions.length > 0 && <span className="min-w-0 truncate text-[13px] text-ink2">点页面上的气泡直接改</span>}
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={() => bubblePanel.setCollapsed(true)}
+            title="收起气泡栏"
+            aria-label="收起气泡栏"
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
+          >
+            »
+          </button>
         </div>
         <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
           {kind === "fail" && (
@@ -640,6 +707,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
           <div className="text-center text-[13px] text-ink2">J / K 翻页 · Enter 编辑 · ⌘S 应用</div>
         </div>
       </aside>
+      )}
     </div>
   );
 };

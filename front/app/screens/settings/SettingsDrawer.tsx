@@ -9,6 +9,7 @@ import { backendHeaders, listKeyProfiles, type BackendState } from "@/utils/back
 import { addUserPreset, loadUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
 import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 import { Button } from "@/ui/Button";
+import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { BUILTIN_PRESETS, presetMatchesSettings } from "./presets";
 import {
@@ -71,6 +72,7 @@ function loadView(): DrawerView {
 }
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTitle, intent, onClose }) => {
+  const panel = useResizablePanel({ storageKey: "manga_studio_settings_width", defaultWidth: 560, min: 460, max: 900, edge: "left" });
   const { currentSettings, applyPreset, activeBinding, activeKeyProfileId, onUseKey } = useSettings();
   const ready = backend.status === "ready" ? backend : null;
 
@@ -261,8 +263,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
         aria-modal="true"
         aria-labelledby="settings-title"
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex h-full w-[560px] max-w-full flex-col bg-panel text-ink shadow-[-10px_0_40px_rgba(0,0,0,.2)] outline-none"
+        style={{ width: panel.width }}
+        className="relative flex h-full max-w-full flex-col bg-panel text-ink shadow-[-10px_0_40px_rgba(0,0,0,.2)] outline-none"
       >
+        <ResizeEdge {...panel.edgeProps} label="调整翻译参数栏宽度" />
         <header className="flex items-center gap-3 border-b border-line px-6 py-4">
           <div className="flex min-w-0 flex-col">
             <h2 id="settings-title" className="text-lg font-bold">

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { Icon } from "@iconify/react";
 import { PhaseTimingBar } from "./PhaseTimingBar";
 import { LabCredentialPicker } from "./LabCredentialPicker";
@@ -36,6 +37,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   projects,
   activeProjectId,
 }) => {
+  // Shared by both lab tabs, so switching tabs keeps the same layout.
+  const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
   const {
     translator,
     llmModel,
@@ -359,7 +362,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   return (
     <div className="flex-1 flex overflow-hidden bg-sunk select-none">
       {/* Left Control & Tuning Panel */}
-      <div className="w-[340px] border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden">
+      <div
+        style={{ width: column.width }}
+        className="relative border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden"
+      >
+        <ResizeEdge {...column.edgeProps} inside label="调整左栏宽度" />
         <div className="p-4 border-b border-line/80 bg-sunk/60 shrink-0">
           <h2 className="text-sm font-bold text-ink flex items-center gap-1.5">
             <Icon icon="carbon:color-palette" className="w-4 h-4 text-main" />

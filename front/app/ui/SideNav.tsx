@@ -1,4 +1,14 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import {
+  AdjustmentsHorizontalIcon,
+  BeakerIcon,
+  BookOpenIcon,
+  ComputerDesktopIcon,
+  DocumentTextIcon,
+  ExclamationTriangleIcon,
+  MoonIcon,
+  SunIcon,
+} from "@heroicons/react/20/solid";
 import type { BackendState } from "@/utils/backend";
 import type { ThemePreference } from "./theme";
 
@@ -26,6 +36,21 @@ function engineLine(backend: BackendState): { label: string; dot: string; detail
   return { label: "引擎未就绪", dot: "bg-accent", detail: backend.message };
 }
 
+const NAV_KEY = "manga_studio_nav_collapsed";
+
+const ITEM_ICON: Record<NavTarget, React.ComponentType<{ className?: string }>> = {
+  library: BookOpenIcon,
+  work: DocumentTextIcon,
+  todo: ExclamationTriangleIcon,
+  lab: BeakerIcon,
+  settings: AdjustmentsHorizontalIcon,
+};
+const THEME_ICON: Record<ThemePreference, React.ComponentType<{ className?: string }>> = {
+  system: ComputerDesktopIcon,
+  light: SunIcon,
+  dark: MoonIcon,
+};
+
 export const SideNav: React.FC<SideNavProps> = ({
   current,
   workTitle,
@@ -36,6 +61,22 @@ export const SideNav: React.FC<SideNavProps> = ({
   onNavigate,
   onOpenEngine,
 }) => {
+  // Folds to a strip of icons, to give the page more room.
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(NAV_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_KEY, collapsed ? "1" : "0");
+    } catch {
+      /* not remembered */
+    }
+  }, [collapsed]);
+
   const items: { key: NavTarget; label: string; badge?: string }[] = [
     { key: "library", label: "作品库" },
     ...(workTitle ? [{ key: "work" as const, label: workTitle }] : []),
@@ -44,10 +85,78 @@ export const SideNav: React.FC<SideNavProps> = ({
     { key: "settings", label: "翻译参数" },
   ];
   const engine = engineLine(backend);
+  const ThemeIcon = THEME_ICON[themePreference];
+
+  if (collapsed) {
+    return (
+      <nav aria-label="主导航" className="flex w-[60px] flex-none flex-col items-center gap-1 border-r border-line bg-side py-5">
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title="展开导航"
+          aria-label="展开导航"
+          className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg font-serif text-lg font-bold text-main hover:bg-sunk"
+        >
+          译
+        </button>
+        {items.map((item) => {
+          const active = item.key === current;
+          const Icon = ITEM_ICON[item.key];
+          return (
+            <button
+              key={item.key}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              aria-label={item.badge ? `${item.label}（${item.badge}）` : item.label}
+              onClick={() => onNavigate(item.key)}
+              title={item.badge ? `${item.label} · ${item.badge}` : item.label}
+              className={`relative flex h-10 w-10 items-center justify-center rounded-lg text-ink transition ${
+                active ? "bg-main-soft" : "text-ink2 hover:bg-sunk hover:text-ink"
+              }`}
+            >
+              <Icon className="h-5 w-5" />
+              {item.badge && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" />}
+            </button>
+          );
+        })}
+        <div className="mt-auto flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onThemeChange(NEXT_THEME[themePreference])}
+            title={`外观：${THEME_LABEL[themePreference]}（点击切换）`}
+            aria-label="切换浅色 / 深色"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
+          >
+            <ThemeIcon className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenEngine}
+            title={`${engine.label}：${engine.detail}（点开检查模型和翻译服务）`}
+            aria-label={engine.label}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-panel hover:border-main"
+          >
+            <span className={`h-2.5 w-2.5 rounded-full ${engine.dot}`} />
+          </button>
+        </div>
+      </nav>
+    );
+  }
 
   return (
     <nav aria-label="主导航" className="flex w-[220px] flex-none flex-col gap-1 border-r border-line bg-side px-3 py-5">
-      <div className="px-3 pb-4 font-serif text-[22px] font-bold text-main">漫译</div>
+      <div className="flex items-center justify-between px-3 pb-4">
+        <span className="font-serif text-[22px] font-bold text-main">漫译</span>
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          title="收起导航"
+          aria-label="收起导航"
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
+        >
+          «
+        </button>
+      </div>
       {items.map((item) => {
         const active = item.key === current;
         return (
