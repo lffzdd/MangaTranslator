@@ -848,8 +848,10 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                 onClick={() => appendInput.current?.click()}
                 className="flex w-full flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed border-line px-6 py-16 text-center text-ink2 hover:border-main"
               >
-                <span className="text-base font-bold text-ink">这一卷还没有页面</span>
-                <span className="text-sm">点这里选择文件，或把 EPUB、CBZ、图片文件夹拖进来，会作为新卷加入这部作品。</span>
+                <span className="text-base font-bold text-ink">{volumes.length === 0 ? "这部作品还没有卷" : "这一卷还没有页面"}</span>
+                <span className="text-sm">
+                  点这里选择 EPUB、CBZ 或图片，或把文件、整个文件夹拖进来，会作为新卷加入这部作品。一次拖入多卷会按卷号排好。
+                </span>
               </button>
             ) : visible.length === 0 ? (
               <div className="flex flex-col items-center gap-3 py-16 text-ink2">

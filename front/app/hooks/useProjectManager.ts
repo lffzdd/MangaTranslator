@@ -1080,7 +1080,9 @@ export function useProjectManager(
 
           addedVolumeNames.length === 1
 
-            ? `已把「${addedVolumeNames[0]}」作为新卷加入，在左侧卷列表里打开它。`
+            ? existingVols.length === 0
+              ? `已导入「${addedVolumeNames[0]}」。`
+              : `已把「${addedVolumeNames[0]}」作为新卷加入，在左侧卷列表里打开它。`
 
             : `已加入 ${addedVolumeNames.length} 个新卷，在左侧卷列表里打开它们。`;
 

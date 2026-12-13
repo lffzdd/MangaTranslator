@@ -19,6 +19,8 @@ export interface LibraryProps {
   onCreateWork: (result: ImportResult, title: string) => Promise<void>;
   /** Adds volumes to a work and opens it. */
   onAddVolumes: (projectId: string, source: File[] | ImportResult) => Promise<void>;
+  /** Creates a work with no volumes yet and opens it. */
+  onCreateEmpty: (title: string) => Promise<void>;
   onRenameProject: (projectId: string, title: string) => void;
   onDeleteProject: (projectId: string) => void;
 }
@@ -212,6 +214,7 @@ export const Library: React.FC<LibraryProps> = ({
   onAnalyzeImport,
   onCreateWork,
   onAddVolumes,
+  onCreateEmpty,
   onRenameProject,
   onDeleteProject,
 }) => {
@@ -225,6 +228,7 @@ export const Library: React.FC<LibraryProps> = ({
   const volumeTarget = useRef<string | null>(null);
   // An import that matches a work already in the library waits here for a choice.
   const [pendingPlan, setPendingPlan] = useState<ImportPlan | null>(null);
+  const [naming, setNaming] = useState(false);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -280,6 +284,9 @@ export const Library: React.FC<LibraryProps> = ({
           onChange={(e) => setQuery(e.target.value)}
           className="h-10 w-[220px] rounded-[10px] border border-line bg-panel px-3.5 text-sm text-ink outline-none focus:border-main"
         />
+        <Button variant="quiet" onClick={() => setNaming(true)} title="先起名，之后再往里加卷">
+          新建空作品
+        </Button>
         <Button variant="outline" onClick={() => folderInput.current?.click()}>
           选择文件夹
         </Button>
@@ -382,6 +389,17 @@ export const Library: React.FC<LibraryProps> = ({
         </div>
       )}
 
+      {naming && (
+        <NameDialog
+          taken={projects.map((project) => project.title)}
+          onCancel={() => setNaming(false)}
+          onCreate={(title) => {
+            setNaming(false);
+            void onCreateEmpty(title);
+          }}
+        />
+      )}
+
       {pendingPlan?.match && (
         <MergeDialog
           plan={pendingPlan}
@@ -453,6 +471,61 @@ const MergeDialog: React.FC<{
           </Button>
         </div>
       </div>
+    </div>
+  );
+};
+
+const NameDialog: React.FC<{
+  taken: string[];
+  onCreate: (title: string) => void;
+  onCancel: () => void;
+}> = ({ taken, onCreate, onCancel }) => {
+  const [title, setTitle] = useState("");
+  const name = title.trim();
+  const duplicate = taken.some((existing) => existing.trim() === name);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onCancel();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onMouseDown={onCancel}>
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="name-title"
+        onMouseDown={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (name) onCreate(name);
+        }}
+        className="flex w-[420px] flex-col gap-3 rounded-2xl border border-line bg-panel p-6 text-ink shadow-2xl"
+      >
+        <h2 id="name-title" className="m-0 text-lg font-bold">
+          新建空作品
+        </h2>
+        <input
+          autoFocus
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="作品名，比如「海边的灯塔」"
+          aria-label="作品名"
+          className="h-10 rounded-[10px] border border-line bg-bg px-3 text-[15px] text-ink outline-none focus:border-main"
+        />
+        <div className="text-sm leading-relaxed text-ink2">
+          {duplicate
+            ? "作品库里已经有同名作品，仍然可以新建，但之后导入同名的卷时会先问你加到哪一部。"
+            : "建好后会打开这部作品，再用「＋ 添加卷」或把文件拖进来。之后导入同名的卷，会问你要不要加进来。"}
+        </div>
+        <div className="mt-2 flex justify-end gap-2">
+          <Button type="button" onClick={onCancel}>
+            取消
+          </Button>
+          <Button type="submit" variant="primary" disabled={!name}>
+            新建
+          </Button>
+        </div>
+      </form>
     </div>
   );
 };

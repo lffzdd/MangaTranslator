@@ -374,6 +374,9 @@ const AppContent: React.FC<AppContentProps> = ({
               onAnalyzeImport={analyzeImport}
               onCreateWork={(result, title) => handleDashboardImport(result, title)}
               onAddVolumes={(projectId, source) => handleAddVolumeInputs(source, projectId)}
+              onCreateEmpty={async (title) => {
+                await handleCreateProject(title, "cbz");
+              }}
               onRenameProject={(id, title) => void handleRenameProject(id, title)}
               onDeleteProject={(id) => setPendingDelete(projects.find((p) => p.id === id) ?? null)}
             />
