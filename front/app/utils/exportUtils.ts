@@ -53,6 +53,80 @@ export async function promptSavePath(defaultFilename: string, format: OutputForm
   }
 }
 
+export type ExportScope = "finished_only" | "all";
+
+/** Ask for a folder to save exports into. "unavailable" outside the desktop app. */
+export async function pickExportFolder(): Promise<string | null | "unavailable"> {
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const result = await open({ directory: true, multiple: false, title: "选择导出到哪个文件夹" });
+    return typeof result === "string" ? result : null;
+  } catch {
+    return "unavailable";
+  }
+}
+
+export function safeFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, "_").trim() || "translated_manga";
+}
+
+export function joinPath(folder: string, file: string): string {
+  const sep = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
+  return folder.endsWith(sep) ? `${folder}${file}` : `${folder}${sep}${file}`;
+}
+
+/**
+ * Packs pages with the engine. With a target path the engine writes the file
+ * there; without one the archive comes back and is downloaded by the browser.
+ */
+export async function exportWithEngine(
+  backend: Extract<BackendState, { status: "ready" }>,
+  input: {
+    projectId: string;
+    volumeId?: string;
+    format: OutputFormat;
+    scope: ExportScope;
+    filename: string;
+    targetPath: string | null;
+  }
+): Promise<DirectExportResult> {
+  try {
+    const response = await fetch(`${backend.baseUrl}/v1/projects/${encodeURIComponent(input.projectId)}/export`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(backend.nonce ? { "X-Manga-Translator-Nonce": backend.nonce } : {}),
+      },
+      body: JSON.stringify({
+        format: input.format,
+        volumeId: input.volumeId || null,
+        targetPath: input.targetPath,
+        scope: input.scope,
+      }),
+    });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({ detail: `HTTP ${response.status}` }));
+      return { status: "error", message: String(errorData.detail || `HTTP ${response.status}`) };
+    }
+    if (input.targetPath) {
+      const data = await response.json();
+      return {
+        status: "ok",
+        targetPath: data.targetPath || input.targetPath,
+        filename: input.filename,
+        savedToDisk: true,
+        pageCount: data.pageCount,
+        sizeBytes: data.sizeBytes,
+      };
+    }
+    const blob = await response.blob();
+    downloadBlob(blob, input.filename);
+    return { status: "ok", filename: input.filename, savedToDisk: false, sizeBytes: blob.size };
+  } catch (err: unknown) {
+    return { status: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /**
  * Request OS to open the file manager and select/reveal the exported file.
  */

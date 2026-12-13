@@ -160,7 +160,6 @@ const AppContent: React.FC<AppContentProps> = ({
     handleRenameVolume,
     handleSetVolumeSortMode,
     handleMoveVolume,
-    handleExportProject,
     handleAddVolumeInputs,
     handleDeleteVolume,
     handleDashboardImport,
@@ -317,9 +316,6 @@ const AppContent: React.FC<AppContentProps> = ({
               onAddVolumeInputs={handleAddVolumeInputs}
               onRenameProject={(title) => void handleRenameProject(activeProject!.id, title)}
               onChangeOutputFormat={handleChangeOutputFormat}
-              onExport={(scope, format) =>
-                void handleExportProject(activeProject!, scope === "volume" ? activeVolumeId || undefined : undefined, format)
-              }
               onStart={(targets) => void start(targets)}
               onPause={pause}
               onResume={resume}

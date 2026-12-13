@@ -21,6 +21,7 @@ import { PageCard } from "./PageCard";
 import { ProgressMap, type MapRow } from "./ProgressMap";
 import { VolumeRail } from "./VolumeRail";
 import { ProofView } from "../proof/ProofView";
+import { ExportDialog } from "./ExportDialog";
 import type { ReadyBackend } from "@/api/client";
 import { pageKind, type PageKind } from "./pageKind";
 
@@ -53,7 +54,6 @@ export interface WorkspaceProps {
   onAddVolumeInputs: (files: File[]) => Promise<void>;
   onRenameProject: (title: string) => void;
   onChangeOutputFormat: (format: OutputFormat) => void;
-  onExport: (scope: "volume" | "project", format: OutputFormat) => void;
   onStart: (files: QueuedFile[]) => void;
   onPause: () => void;
   onResume: () => void;
@@ -498,19 +498,16 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             导出
           </Button>
           {exportOpen && (
-            <ExportPopover
+            <ExportDialog
+              backend={backend}
+              projectId={project.id}
+              title={project.title}
               format={project.outputFormat}
-              hasVolumes={volumes.length > 1}
-              volumeName={activeVolume ? volumeLabel(activeVolume.name, activeIndex) : null}
-              volumeDone={counts.done}
-              volumeTotal={files.length}
-              bookDone={bookDone}
-              bookTotal={bookTotal}
+              volumes={volumes.map((v) =>
+                v.id === activeVolumeId ? { ...v, finishedCount: counts.done, pageCount: files.length || v.pageCount } : v
+              )}
+              activeVolumeId={activeVolumeId}
               onChangeFormat={props.onChangeOutputFormat}
-              onExport={(scope) => {
-                setExportOpen(false);
-                props.onExport(scope, project.outputFormat);
-              }}
               onClose={() => setExportOpen(false)}
             />
           )}
@@ -838,71 +835,3 @@ const Banner: React.FC<{
   </div>
 );
 
-const FORMATS: { value: OutputFormat; label: string; hint: string }[] = [
-  { value: "cbz", label: "CBZ", hint: "漫画阅读器通用" },
-  { value: "epub", label: "EPUB", hint: "电子书阅读器" },
-  { value: "zip", label: "ZIP", hint: "纯图片" },
-];
-
-const ExportPopover: React.FC<{
-  format: OutputFormat;
-  hasVolumes: boolean;
-  volumeName: string | null;
-  volumeDone: number;
-  volumeTotal: number;
-  bookDone: number;
-  bookTotal: number;
-  onChangeFormat: (format: OutputFormat) => void;
-  onExport: (scope: "volume" | "project") => void;
-  onClose: () => void;
-}> = ({ format, hasVolumes, volumeName, volumeDone, volumeTotal, bookDone, bookTotal, onChangeFormat, onExport, onClose }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onDown = (event: PointerEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) onClose();
-    };
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [onClose]);
-
-  return (
-    <div
-      ref={ref}
-      role="dialog"
-      aria-label="导出"
-      className="absolute right-0 top-12 z-20 flex w-80 flex-col gap-3 rounded-xl border border-line bg-panel p-4 text-ink shadow-xl"
-    >
-      <div className="text-sm font-bold text-ink2">格式</div>
-      <div className="flex gap-2">
-        {FORMATS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={format === option.value}
-            onClick={() => onChangeFormat(option.value)}
-            className={`flex flex-1 flex-col items-start rounded-[10px] px-3 py-2 text-left ${
-              format === option.value ? "border-2 border-main bg-main-soft" : "border border-line"
-            }`}
-          >
-            <span className="text-sm font-bold">{option.label}</span>
-            <span className="text-xs text-ink2">{option.hint}</span>
-          </button>
-        ))}
-      </div>
-      {hasVolumes && volumeName && (
-        <Button onClick={() => onExport("volume")} disabled={volumeDone === 0}>
-          导出{volumeName}（{volumeDone} / {volumeTotal} 页已完成）
-        </Button>
-      )}
-      <Button variant="primary" onClick={() => onExport("project")} disabled={bookDone === 0}>
-        导出整部作品（{bookDone} / {bookTotal} 页）
-      </Button>
-      {bookDone < bookTotal && <div className="text-[13px] leading-relaxed text-ink2">只打包已完成的页，没翻完的页这次不会放进去。</div>}
-    </div>
-  );
-};
