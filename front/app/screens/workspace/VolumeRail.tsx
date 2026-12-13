@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectVolume } from "@/types";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { parseVolumeNumber, volumeLabel } from "@/utils/volumeLabel";
@@ -68,8 +68,21 @@ interface VolumeState {
   tone: string;
 }
 
+interface DragState {
+  id: string;
+  from: number;
+  /** Index the volume would land on if released now. */
+  to: number;
+  /** How far the lifted card has moved from its own place, in px. */
+  dy: number;
+  /** Distance between the tops of two neighbouring cards. */
+  step: number;
+  /** Released: the card glides into its slot before the order is saved. */
+  settling: boolean;
+}
+
 export const VolumeRail: React.FC<VolumeRailProps> = ({
-  volumes,
+  volumes: volumesProp,
   activeVolumeId,
   activeStats,
   runningVolumeId,
@@ -90,8 +103,9 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [deleting, setDeleting] = useState<ProjectVolume | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  // Order shown right after a drop, until the saved order comes back in props.
+  const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const suppressClick = useRef(false);
@@ -123,6 +137,23 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
       window.removeEventListener("keydown", onKey);
     };
   }, [menu]);
+
+  const volumes = useMemo(() => {
+    if (!pendingOrder) return volumesProp;
+    const rank = new Map(pendingOrder.map((id, index) => [id, index]));
+    return [...volumesProp].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
+  }, [volumesProp, pendingOrder]);
+
+  useEffect(() => {
+    if (!pendingOrder) return;
+    if (volumesProp.map((volume) => volume.id).join() === pendingOrder.join()) {
+      setPendingOrder(null);
+      return;
+    }
+    // Saving failed or was refused: fall back to what the store says.
+    const timer = window.setTimeout(() => setPendingOrder(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [volumesProp, pendingOrder]);
 
   const collapsed = layout.collapsed || (autoCollapse && !peek);
 
@@ -212,65 +243,108 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   /**
    * Reordering follows the pointer instead of using HTML drag and drop: the desktop
    * window takes drags for itself (to receive dropped files), so a drop event never
-   * reaches the page there.
+   * reaches the page there. The card lifts and follows the pointer, the others slide
+   * aside to show where it will land.
    */
   const startReorder = (event: React.PointerEvent<HTMLDivElement>, volumeId: string) => {
-    if (event.button !== 0 || locked || renamingId) return;
-    const startY = event.clientY;
-    let dragging = false;
-    let gap: number | null = null;
+    if (event.button !== 0 || locked || renamingId || drag) return;
+    const list = listRef.current;
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-volume-row]"));
+    const from = volumes.findIndex((volume) => volume.id === volumeId);
+    if (from < 0 || rows.length !== volumes.length) return;
 
-    const gapAt = (clientY: number): number => {
-      const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-volume-row]") ?? [];
-      for (let i = 0; i < rows.length; i++) {
-        const box = rows[i].getBoundingClientRect();
-        if (clientY < box.top + box.height / 2) return i;
-      }
-      return rows.length;
+    const scroll0 = list.scrollTop;
+    // Midpoints in list-content coordinates, so scrolling while dragging keeps them valid.
+    const mids = rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return box.top + box.height / 2 + scroll0;
+    });
+    const tops = rows.map((row) => row.getBoundingClientRect().top);
+    const step =
+      rows.length < 2 ? 0 : from < rows.length - 1 ? tops[from + 1] - tops[from] : tops[from] - tops[from - 1];
+    const startY = event.clientY;
+    let lastY = startY;
+    let state: DragState | null = null;
+    let scrollTimer = 0;
+
+    const update = () => {
+      if (!state) return;
+      const dy = lastY + list.scrollTop - (startY + scroll0);
+      const center = mids[from] + dy;
+      const to = mids.reduce((count, mid, j) => (j !== from && mid < center ? count + 1 : count), 0);
+      state = { ...state, dy, to };
+      setDrag(state);
     };
+    // Keep scrolling while the pointer rests near the top or bottom edge.
+    const autoScroll = () => {
+      const box = list.getBoundingClientRect();
+      const delta = lastY < box.top + 28 ? -6 : lastY > box.bottom - 28 ? 6 : 0;
+      if (delta) {
+        list.scrollTop += delta;
+        update();
+      }
+      scrollTimer = window.requestAnimationFrame(autoScroll);
+    };
+
     const onMove = (move: PointerEvent) => {
-      if (!dragging) {
-        if (Math.abs(move.clientY - startY) < 5) return;
-        dragging = true;
-        setDragId(volumeId);
+      lastY = move.clientY;
+      if (!state) {
+        if (Math.abs(lastY - startY) < 4) return;
+        state = { id: volumeId, from, to: from, dy: 0, step, settling: false };
         document.body.style.cursor = "grabbing";
         document.body.style.userSelect = "none";
+        scrollTimer = window.requestAnimationFrame(autoScroll);
       }
-      const list = listRef.current;
-      if (list) {
-        const box = list.getBoundingClientRect();
-        if (move.clientY < box.top + 24) list.scrollTop -= 8;
-        else if (move.clientY > box.bottom - 24) list.scrollTop += 8;
-      }
-      gap = gapAt(move.clientY);
-      setDropIndex(gap);
+      update();
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
-      if (!dragging) return;
+      window.removeEventListener("keydown", onKey);
+      window.cancelAnimationFrame(scrollTimer);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+    };
+    const onUp = () => {
+      cleanup();
+      if (!state) return;
+      const done = state;
       // The click that follows the release must not open the volume.
       suppressClick.current = true;
       window.setTimeout(() => (suppressClick.current = false), 0);
-      const from = volumes.findIndex((volume) => volume.id === volumeId);
-      if (gap !== null && from >= 0) {
-        // gap counts the spaces between rows; once the row leaves its place the later ones shift by one.
-        const to = gap > from ? gap - 1 : gap;
-        if (to !== from) onReorder(volumeId, to);
-      }
-      setDragId(null);
-      setDropIndex(null);
+      // Glide into the slot, then show the new order and save it.
+      setDrag({ ...done, dy: (done.to - done.from) * done.step - (list.scrollTop - scroll0), settling: true });
+      window.setTimeout(() => {
+        if (done.to !== done.from) {
+          const ids = volumes.map((volume) => volume.id);
+          ids.splice(done.from, 1);
+          ids.splice(done.to, 0, done.id);
+          setPendingOrder(ids);
+          onReorder(done.id, done.to);
+        }
+        setDrag(null);
+      }, 160);
     };
     const onCancel = () => {
-      gap = null;
-      onUp();
+      cleanup();
+      if (state) setDrag({ ...state, to: state.from, dy: 0, settling: true });
+      window.setTimeout(() => setDrag(null), 160);
     };
+    const onKey = (key: KeyboardEvent) => key.key === "Escape" && onCancel();
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey);
+  };
+
+  /** Where each card sits while one is being dragged. */
+  const rowShift = (index: number): number => {
+    if (!drag || index === drag.from) return 0;
+    if (drag.from < drag.to && index > drag.from && index <= drag.to) return -drag.step;
+    if (drag.to < drag.from && index >= drag.to && index < drag.from) return drag.step;
+    return 0;
   };
 
   if (collapsed) {
@@ -362,11 +436,19 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
             <div
               key={volume.id}
               data-volume-row
-              className="relative"
+              className={`relative ${
+                drag?.id === volume.id
+                  ? `z-20 ${drag.settling ? "transition-transform duration-150 ease-out" : ""}`
+                  : drag
+                  ? "transition-transform duration-150 ease-out"
+                  : ""
+              }`}
+              style={
+                drag
+                  ? { transform: `translateY(${drag.id === volume.id ? drag.dy : rowShift(index)}px)` }
+                  : undefined
+              }
             >
-              {dropIndex === index && dragId && (
-                <span className="pointer-events-none absolute -top-[3px] left-2 right-2 h-[2px] rounded-full bg-main" />
-              )}
               {renamingId === volume.id ? (
                 <div className="my-0.5 flex flex-col gap-1 rounded-[10px] bg-sunk p-2.5">
                   <input
@@ -404,8 +486,14 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                   }}
                   title={canSwitch ? volume.name : `${volume.name}\n${LOCK_HINT}`}
                   className={`group my-0.5 flex items-start gap-1.5 rounded-[10px] py-2.5 pl-1.5 pr-2.5 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-main ${
-                    active ? "bg-main-soft" : canSwitch ? "cursor-pointer hover:bg-sunk" : "cursor-not-allowed opacity-60"
-                  } ${dragId === volume.id ? "opacity-40" : ""}`}
+                    active ? "bg-main-soft" : canSwitch ? `${locked ? "cursor-pointer" : ""} hover:bg-sunk` : "cursor-not-allowed opacity-60"
+                  } ${
+                    drag?.id === volume.id
+                      ? `${active ? "" : "bg-panel"} ${
+                          drag.settling ? "" : "scale-[1.02] shadow-[0_10px_28px_rgba(0,0,0,.18)] ring-1 ring-line"
+                        }`
+                      : ""
+                  } ${!locked && !drag ? "cursor-grab active:cursor-grabbing" : ""}`}
                 >
                   <span
                     aria-hidden
@@ -426,9 +514,6 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                     </span>
                   </span>
                 </div>
-              )}
-              {index === volumes.length - 1 && dropIndex === volumes.length && dragId && (
-                <span className="pointer-events-none absolute -bottom-[3px] left-2 right-2 h-[2px] rounded-full bg-main" />
               )}
             </div>
           );
