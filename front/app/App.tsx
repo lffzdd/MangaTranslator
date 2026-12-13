@@ -263,6 +263,7 @@ const AppContent: React.FC<AppContentProps> = ({
         return;
       case "todo":
         setActiveTab("workspace");
+        setIsInspectorOpen(false);
         setRequestedFilter({ filter: "fail", nonce: Date.now() });
         return;
       case "lab":

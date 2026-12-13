@@ -143,9 +143,13 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const [dropping, setDropping] = useState(false);
   const windowWidth = useWindowWidth();
 
+  // 「待处理」 in the nav: leave proofreading and show the failed pages from the top.
   useEffect(() => {
-    if (requestedFilter) setFilter(requestedFilter.filter);
-  }, [requestedFilter]);
+    if (!requestedFilter) return;
+    setProofIndex(null);
+    setFilter(requestedFilter.filter);
+    window.setTimeout(() => gridRef.current?.scrollTo({ top: 0 }), 50);
+  }, [requestedFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new volume or project starts clean. Proofreading stays open across a volume
   // switch (on the new volume's first page) and closes with another project.
