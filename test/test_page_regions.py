@@ -136,7 +136,7 @@ class CaptureTests(unittest.TestCase):
             context=Context(text_regions=[text_block()], img_inpainted=inpainted, img_alpha=None,
                             result=Image.new("RGB", (400, 300))),
         )
-        document, base = PipelineEngine._capture_regions(work)
+        document, base = PipelineEngine._capture_regions(work, inpainted)
         self.assertEqual(len(document["regions"]), 1)
         self.assertEqual(document["canvas"], {"width": 400, "height": 300})
         np.testing.assert_array_equal(decode_base(base)[0], inpainted)
@@ -147,11 +147,45 @@ class CaptureTests(unittest.TestCase):
 
         work = SimpleNamespace(completed_early=True, core_config=Config(),
                                context=Context(result=Image.new("RGB", (64, 96))))
-        document, base = PipelineEngine._capture_regions(work)
+        document, base = PipelineEngine._capture_regions(work, None)
         self.assertEqual(document["regions"], [])
         self.assertIsNone(document["canvas"])
         self.assertIsNone(base)
         self.assertFalse(public_view(document, has_base=False)["editable"])
+
+
+class RenderStageCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_canvas_is_the_one_before_text_was_drawn(self) -> None:
+        from manga_translator import Config
+        from manga_translator.utils import Context
+
+        class DrawingCore:
+            """Draws into img_inpainted in place, as the real renderer does."""
+
+            async def render(self, config, ctx):
+                ctx.img_inpainted[:] = 0
+                return ctx.img_inpainted
+
+            async def revert_upscale(self, config, ctx):
+                return None
+
+        engine = PipelineEngine(PipelineRunner(Path("models")))
+        engine.core = DrawingCore()
+        clean = np.full((300, 400, 3), 255, np.uint8)
+        work = SimpleNamespace(
+            completed_early=False,
+            core_config=Config(),
+            context=Context(input=Image.new("RGB", (400, 300)), text_regions=[text_block()],
+                            img_inpainted=clean.copy(), img_alpha=None),
+            regions=None,
+            base=None,
+        )
+
+        [done] = await engine._render([work])
+
+        self.assertIs(done, work)
+        np.testing.assert_array_equal(decode_base(work.base)[0], clean)
+        self.assertEqual(len(work.regions["regions"]), 1)
 
 
 class RenderOnlyTests(unittest.IsolatedAsyncioTestCase):

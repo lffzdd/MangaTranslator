@@ -565,16 +565,18 @@ class PipelineEngine:
         return PageOutput(result, work.regions, work.base)
 
     @staticmethod
-    def _capture_regions(work: PageWork) -> tuple[dict[str, Any], bytes | None]:
+    def _capture_regions(work: PageWork, inpainted: Any) -> tuple[dict[str, Any], bytes | None]:
+        """``inpainted`` must be the canvas as it was before rendering: the
+        renderer draws into ctx.img_inpainted in place."""
         from server.regions import build_document, encode_base
         ctx, config = work.context, work.core_config
         render_config = config.render.model_dump(mode="json")
         output_size = tuple(ctx.result.size)
-        if work.completed_early or ctx.img_inpainted is None:
+        if work.completed_early or inpainted is None:
             return build_document([], render_config, None, output_size), None
-        height, width = ctx.img_inpainted.shape[:2]
+        height, width = inpainted.shape[:2]
         document = build_document(ctx.text_regions, render_config, (width, height), output_size)
-        return document, encode_base(ctx.img_inpainted, ctx.img_alpha)
+        return document, encode_base(inpainted, ctx.img_alpha)
 
     async def rerender(self, document: dict[str, Any], base: bytes) -> bytes:
         """Render saved regions onto the saved inpainted canvas."""
@@ -810,12 +812,17 @@ class PipelineEngine:
         for work in works:
             try:
                 ctx, c = work.context, work.core_config
+                inpainted = None
                 if not work.completed_early:
+                    # The renderer draws into img_inpainted in place; keep the
+                    # clean canvas so the page can be re-rendered after edits.
+                    if ctx.img_inpainted is not None:
+                        inpainted = ctx.img_inpainted.copy()
                     ctx.img_rendered = await self.core.render(c, ctx)
                     ctx.result = await asyncio.to_thread(dump_image, ctx.input, ctx.img_rendered, ctx.img_alpha)
                 await self.core.revert_upscale(c, ctx)
                 try:
-                    work.regions, work.base = await asyncio.to_thread(self._capture_regions, work)
+                    work.regions, work.base = await asyncio.to_thread(self._capture_regions, work, inpainted)
                 except Exception:
                     # Editing is a convenience on top of a finished page; a
                     # capture failure must never fail the translation itself.
