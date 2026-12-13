@@ -8,7 +8,12 @@ import {
   translatorLabels,
 } from "@/config";
 import type { TranslationSettings, TranslatorKey } from "@/types";
-import { ADVANCED_BATCH_SLIDER_MAX, MAX_CONCURRENCY, MIN_PIPELINE_VALUE } from "@/utils/pipelineLimits";
+import type { StageId } from "@/pipeline/stages";
+import {
+  ADVANCED_BATCH_SLIDER_MAX,
+  MAX_CONCURRENCY,
+  MIN_PIPELINE_VALUE,
+} from "@/utils/pipelineLimits";
 
 export type SettingKey = keyof TranslationSettings;
 
@@ -29,6 +34,8 @@ export interface SettingRow {
   key: SettingKey;
   label: string;
   hint?: string;
+  /** Longer note behind the ？: what it does and when to change it. */
+  help?: string;
   /** Extra words the search box should match. */
   keywords?: string;
   control: RowControl;
@@ -40,28 +47,193 @@ export interface SettingGroup {
   id: string;
   name: string;
   note: string;
+  /** The pipeline step these settings belong to; absent for 速度. */
+  stage?: StageId;
   rows: SettingRow[];
 }
 
-const opts = (values: Array<string | number>, label = (v: string) => v): Option[] =>
+const opts = (
+  values: Array<string | number>,
+  label = (v: string) => v,
+): Option[] =>
   values.map((v) => ({ value: String(v), label: label(String(v)) }));
 
 const usesLlm = (s: TranslationSettings) =>
-  ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(s.translator);
+  ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(
+    s.translator,
+  );
 
-export const TRANSLATOR_OPTIONS: Option[] = (Object.keys(translatorLabels) as TranslatorKey[]).map((key) => ({
+export const TRANSLATOR_OPTIONS: Option[] = (
+  Object.keys(translatorLabels) as TranslatorKey[]
+).map((key) => ({
   value: key,
   label: translatorLabels[key],
 }));
 
 export const SETTING_GROUPS: SettingGroup[] = [
   {
-    id: "translate",
-    name: "翻译",
-    note: "翻译服务、语言和提示词",
+    id: "prepare",
+    name: "0　预处理",
+    note: "可选：先上色或放大",
+    stage: "prepare",
     rows: [
-      { key: "translator", label: "翻译服务", control: { type: "select", options: TRANSLATOR_OPTIONS }, keywords: "引擎 模型 服务" },
-      { key: "targetLanguage", label: "译文语言", control: { type: "select", options: languageOptions }, keywords: "目标 语言" },
+      {
+        key: "enableUpscale",
+        label: "先放大再处理",
+        control: { type: "toggle" },
+        keywords: "超分 upscale",
+        help: "在找字之前先放大，适合分辨率低、字很小的扫描；很耗时间。",
+      },
+      {
+        key: "upscaler",
+        label: "放大模型",
+        control: {
+          type: "select",
+          options: [
+            { value: "esrgan", label: "RealESRGAN" },
+            { value: "waifu2x", label: "Waifu2x" },
+            { value: "4xultrasharp", label: "4xUltraSharp" },
+          ],
+        },
+        visible: (s) => !!s.enableUpscale,
+        help: "Waifu2x 线条最干净，RealESRGAN 通用，4xUltraSharp 最锐。",
+      },
+      {
+        key: "upscaleRatio",
+        label: "放大倍数",
+        control: {
+          type: "select",
+          options: opts([2, 3, 4], (v) => `${v} 倍`),
+          numeric: true,
+        },
+        visible: (s) => !!s.enableUpscale,
+        help: "放大几倍。2 倍通常够用，倍数越高越慢。",
+      },
+      {
+        key: "revertUpscaling",
+        label: "完成后缩回原尺寸",
+        control: { type: "toggle" },
+        visible: (s) => !!s.enableUpscale,
+        help: "翻译完再缩回原尺寸，文件不会变大。",
+      },
+      {
+        key: "enableColorize",
+        label: "黑白上色",
+        control: { type: "toggle" },
+        keywords: "colorize",
+        help: "给黑白页上色，在找字之前做。很耗时间和显存。",
+      },
+      {
+        key: "colorizationSize",
+        label: "上色尺寸",
+        control: {
+          type: "select",
+          options: [
+            { value: "576", label: "576 px（快）" },
+            { value: "1024", label: "1024 px（细）" },
+          ],
+          numeric: true,
+        },
+        visible: (s) => !!s.enableColorize,
+        help: "上色时把页面缩放到多大。1024 更细，576 更快。",
+      },
+      {
+        key: "denoiseSigma",
+        label: "上色降噪",
+        control: { type: "number", min: 0, max: 100, step: 5 },
+        visible: (s) => !!s.enableColorize,
+        help: "影响上色的浓淡：越大颜色越淡、越平滑。",
+      },
+    ],
+  },
+  {
+    id: "detect",
+    name: "1　文本检测",
+    note: "找出每行字在哪",
+    stage: "detect",
+    rows: [
+      {
+        key: "textDetector",
+        label: "检测模型",
+        control: { type: "select", options: textDetectorOptions },
+        help: "决定能不能找到字。漏字多可以换一个模型对比。",
+      },
+      {
+        key: "detectionResolution",
+        label: "检测分辨率",
+        hint: "大图或小字多时调高，会更慢",
+        control: {
+          type: "select",
+          options: opts(detectionResolutions, (v) => `${v} px`),
+        },
+        help: "把页面缩放到多大再找字。越大越能找到小字和注音，越慢、越占显存。漏小字时调高。",
+      },
+      {
+        key: "customBoxThreshold",
+        label: "文字框阈值",
+        hint: "调低能找到更淡的字，也更容易误判",
+        control: { type: "number", min: 0.1, max: 0.9, step: 0.05 },
+        keywords: "threshold",
+        help: "一行字要多「像字」才算数。调低能找到更淡、更小的字，也更容易把花纹当成字；把花纹当字时调高。",
+      },
+      {
+        key: "customUnclipRatio",
+        label: "文字框外扩",
+        control: { type: "number", min: 1, max: 4, step: 0.1 },
+        keywords: "unclip",
+        help: "找到的文字骨架向外扩多少形成框。框只盖住字的一部分时调大；框连到旁边的东西时调小。",
+      },
+      {
+        key: "detInvert",
+        label: "反色检测（白字黑底）",
+        control: { type: "toggle" },
+        help: "先把页面黑白颠倒再找字，用于黑底白字。普通页面不要开，会变慢。",
+      },
+    ],
+  },
+  {
+    id: "ocr",
+    name: "2　文字识别",
+    note: "把字认出来、过滤背景字",
+    stage: "ocr",
+    rows: [
+      {
+        key: "ocrModel",
+        label: "识别模型",
+        control: { type: "select", options: ocrModelOptions },
+        keywords: "OCR",
+        help: "决定字认得准不准。原文认错、译文怪的时候换一个试试。",
+      },
+      {
+        key: "ignoreBubble",
+        label: "忽略气泡外的字",
+        hint: "0 为不忽略；越高越只保留气泡里的字",
+        control: { type: "number", min: 0, max: 50, step: 5 },
+        keywords: "拟声词 背景字",
+        help: "过滤气泡外的字（拟声词、背景字），它们就不翻译也不擦。0 为不过滤，推荐 5–10；太高会把正常对话也过滤掉。",
+      },
+    ],
+  },
+  {
+    id: "translate",
+    name: "4　翻译",
+    note: "翻译服务、语言和提示词",
+    stage: "translate",
+    rows: [
+      {
+        key: "translator",
+        label: "翻译服务",
+        control: { type: "select", options: TRANSLATOR_OPTIONS },
+        keywords: "引擎 模型 服务",
+        help: "大模型（DeepSeek、Gemini 等）能看整页上下文，译得最自然；离线翻译不联网但质量一般。",
+      },
+      {
+        key: "targetLanguage",
+        label: "译文语言",
+        control: { type: "select", options: languageOptions },
+        keywords: "目标 语言",
+        help: "译成哪种语言；也会影响自动排版方向（中文、日文更容易竖排）。",
+      },
       {
         key: "llmModel",
         label: "模型名",
@@ -69,6 +241,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
         control: { type: "model" },
         visible: usesLlm,
         keywords: "model",
+        help: "同一服务的不同模型：大模型更准更贵，lite / flash 类更快更便宜。",
       },
       {
         key: "temperature",
@@ -77,14 +250,19 @@ export const SETTING_GROUPS: SettingGroup[] = [
         control: { type: "number", min: 0, max: 1, step: 0.05 },
         visible: usesLlm,
         keywords: "temperature 随机",
+        help: "控制译文的随机性。0.1–0.3 稳定、前后一致；调高会更有变化，也更容易乱译。",
       },
       {
         key: "systemPrompt",
         label: "额外提示词",
         hint: "会加在给模型的说明后面，例如人名译法、语气",
-        control: { type: "textarea", placeholder: "例如：人物对话用口语，保留日式敬称" },
+        control: {
+          type: "textarea",
+          placeholder: "例如：人物对话用口语，保留日式敬称",
+        },
         visible: usesLlm,
         keywords: "prompt 提示",
+        help: "附加给大模型的要求，例如称呼怎么译、用什么语气。只对大模型有效。",
       },
       {
         key: "skipLang",
@@ -92,62 +270,47 @@ export const SETTING_GROUPS: SettingGroup[] = [
         hint: "用逗号分隔的语言代码，例如 CHS,ENG",
         control: { type: "text", placeholder: "不跳过" },
         keywords: "过滤",
+        help: "原文已经是这些语言的区域会原样保留，例如页面里本来就有的中文。",
       },
     ],
   },
   {
-    id: "detect",
-    name: "找字",
-    note: "文字检测与识别",
+    id: "mask",
+    name: "5　遮罩细化",
+    note: "决定擦掉哪些像素",
+    stage: "mask",
     rows: [
-      { key: "textDetector", label: "检测模型", control: { type: "select", options: textDetectorOptions } },
-      {
-        key: "detectionResolution",
-        label: "检测分辨率",
-        hint: "大图或小字多时调高，会更慢",
-        control: { type: "select", options: opts(detectionResolutions, (v) => `${v} px`) },
-      },
-      { key: "ocrModel", label: "识别模型", control: { type: "select", options: ocrModelOptions }, keywords: "OCR" },
-      {
-        key: "customBoxThreshold",
-        label: "文字框阈值",
-        hint: "调低能找到更淡的字，也更容易误判",
-        control: { type: "number", min: 0.1, max: 0.9, step: 0.05 },
-        keywords: "threshold",
-      },
-      {
-        key: "customUnclipRatio",
-        label: "文字框外扩",
-        control: { type: "number", min: 1, max: 4, step: 0.1 },
-        keywords: "unclip",
-      },
-      { key: "detInvert", label: "反色检测（白字黑底）", control: { type: "toggle" } },
-      {
-        key: "ignoreBubble",
-        label: "忽略气泡外的字",
-        hint: "0 为不忽略；越高越只保留气泡里的字",
-        control: { type: "number", min: 0, max: 50, step: 5 },
-        keywords: "拟声词 背景字",
-      },
-    ],
-  },
-  {
-    id: "inpaint",
-    name: "去字",
-    note: "擦掉原文、补画背景",
-    rows: [
-      { key: "inpainter", label: "修图模型", control: { type: "select", options: inpainterOptions }, keywords: "inpaint lama" },
-      {
-        key: "inpaintingSize",
-        label: "修图尺寸",
-        control: { type: "select", options: opts(inpaintingSizes, (v) => `${v} px`) },
-      },
       {
         key: "maskDilationOffset",
         label: "遮罩外扩",
         hint: "原文擦不干净时调大",
         control: { type: "number", min: 0, max: 60, step: 1, unit: "px" },
         keywords: "遮罩 mask",
+        help: "在原文笔画外面再多擦几像素。留下字的灰边、轮廓时调大；擦坏了气泡边框和线稿时调小。",
+      },
+    ],
+  },
+  {
+    id: "inpaint",
+    name: "6　去字修复",
+    note: "擦掉原文、补画背景",
+    stage: "inpaint",
+    rows: [
+      {
+        key: "inpainter",
+        label: "修图模型",
+        control: { type: "select", options: inpainterOptions },
+        keywords: "inpaint lama",
+        help: "决定擦掉原文后补出的背景好不好。字压在网点、画面上时差别最明显。",
+      },
+      {
+        key: "inpaintingSize",
+        label: "修图尺寸",
+        control: {
+          type: "select",
+          options: opts(inpaintingSizes, (v) => `${v} px`),
+        },
+        help: "修图时把页面缩放到多大。越大补得越细，越慢、越占显存；显存不够报错时调小。",
       },
       {
         key: "inpaintingPrecision",
@@ -160,13 +323,15 @@ export const SETTING_GROUPS: SettingGroup[] = [
             { value: "fp32", label: "FP32（最准，最占显存）" },
           ],
         },
+        help: "LaMa 的计算精度。FP16、BF16 省显存，效果几乎一样；只有出现色块、花屏时再试 FP32。",
       },
     ],
   },
   {
-    id: "typeset",
-    name: "排版",
+    id: "render",
+    name: "7　渲染排版",
     note: "字体、方向和字号",
+    stage: "render",
     rows: [
       {
         key: "renderTextDirection",
@@ -180,13 +345,20 @@ export const SETTING_GROUPS: SettingGroup[] = [
           ],
         },
         keywords: "竖排 横排",
+        help: "自动会看目标语言和气泡形状；整本都想横排或竖排时再固定。",
       },
-      { key: "fontPath", label: "字体", control: { type: "select", options: "fonts" } },
+      {
+        key: "fontPath",
+        label: "字体",
+        control: { type: "select", options: "fonts" },
+        help: "译文用的字体。",
+      },
       {
         key: "fontSizeOffset",
         label: "字号增减",
         control: { type: "number", min: -10, max: 10, step: 1 },
         keywords: "字号",
+        help: "在自动算出的字号上统一加减。整本字都偏小时调大。",
       },
       {
         key: "fontSizeMinimum",
@@ -194,6 +366,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
         hint: "-1 为自动",
         control: { type: "number", min: -1, max: 60, step: 1 },
         keywords: "字号",
+        help: "字号的下限，避免长译文被缩得太小；设了以后长句可能超出气泡。",
       },
       {
         key: "alignment",
@@ -207,69 +380,39 @@ export const SETTING_GROUPS: SettingGroup[] = [
             { value: "right", label: "右对齐" },
           ],
         },
-      },
-      { key: "lineSpacing", label: "行距", control: { type: "number", min: -5, max: 15, step: 1 } },
-      { key: "fontColor", label: "文字颜色", hint: "留空自动取原文颜色", control: { type: "text", placeholder: "自动" } },
-      { key: "disableFontBorder", label: "不加描边", control: { type: "toggle" }, keywords: "描边" },
-      { key: "uppercase", label: "英文全大写", control: { type: "toggle" } },
-    ],
-  },
-  {
-    id: "enhance",
-    name: "画质",
-    note: "超分辨率和上色",
-    rows: [
-      { key: "enableUpscale", label: "先放大再处理", control: { type: "toggle" }, keywords: "超分 upscale" },
-      {
-        key: "upscaler",
-        label: "放大模型",
-        control: {
-          type: "select",
-          options: [
-            { value: "esrgan", label: "RealESRGAN" },
-            { value: "waifu2x", label: "Waifu2x" },
-            { value: "4xultrasharp", label: "4xUltraSharp" },
-          ],
-        },
-        visible: (s) => !!s.enableUpscale,
+        help: "多行译文的对齐方式。自动会按横竖排选择。",
       },
       {
-        key: "upscaleRatio",
-        label: "放大倍数",
-        control: { type: "select", options: opts([2, 3, 4], (v) => `${v} 倍`), numeric: true },
-        visible: (s) => !!s.enableUpscale,
+        key: "lineSpacing",
+        label: "行距",
+        control: { type: "number", min: -5, max: 15, step: 1 },
+        help: "行与行之间的距离，正数更松。",
       },
       {
-        key: "revertUpscaling",
-        label: "完成后缩回原尺寸",
+        key: "fontColor",
+        label: "文字颜色",
+        hint: "留空自动取原文颜色",
+        control: { type: "text", placeholder: "自动" },
+        help: "留空时自动取原文的颜色；填颜色值（如 #000000）统一使用。",
+      },
+      {
+        key: "disableFontBorder",
+        label: "不加描边",
         control: { type: "toggle" },
-        visible: (s) => !!s.enableUpscale,
-      },
-      { key: "enableColorize", label: "黑白上色", control: { type: "toggle" }, keywords: "colorize" },
-      {
-        key: "colorizationSize",
-        label: "上色尺寸",
-        control: {
-          type: "select",
-          options: [
-            { value: "576", label: "576 px（快）" },
-            { value: "1024", label: "1024 px（细）" },
-          ],
-          numeric: true,
-        },
-        visible: (s) => !!s.enableColorize,
+        keywords: "描边",
+        help: "默认会给字加一圈描边，让字在画面上也看得清；白底气泡里可以关掉。",
       },
       {
-        key: "denoiseSigma",
-        label: "上色降噪",
-        control: { type: "number", min: 0, max: 100, step: 5 },
-        visible: (s) => !!s.enableColorize,
+        key: "uppercase",
+        label: "英文全大写",
+        control: { type: "toggle" },
+        help: "译成英文时全部大写，符合美漫习惯。",
       },
     ],
   },
   {
     id: "perf",
-    name: "速度",
+    name: "运行速度",
     note: "显存和并发",
     rows: [
       {
@@ -284,18 +427,31 @@ export const SETTING_GROUPS: SettingGroup[] = [
           ],
         },
         keywords: "显存 vram",
+        help: "省显存会逐页处理并清空显存，慢但不容易爆显存；高速同时处理更多。",
       },
       {
         key: "maxConcurrency",
         label: "同时处理页数",
-        control: { type: "number", min: MIN_PIPELINE_VALUE, max: MAX_CONCURRENCY, step: 1 },
+        control: {
+          type: "number",
+          min: MIN_PIPELINE_VALUE,
+          max: MAX_CONCURRENCY,
+          step: 1,
+        },
         keywords: "并发",
+        help: "同时处理几页。显存大可以调高，显存不足报错时调低。",
       },
       {
         key: "batchSize",
         label: "每批送去翻译的页数",
-        control: { type: "number", min: MIN_PIPELINE_VALUE, max: ADVANCED_BATCH_SLIDER_MAX, step: 1 },
+        control: {
+          type: "number",
+          min: MIN_PIPELINE_VALUE,
+          max: ADVANCED_BATCH_SLIDER_MAX,
+          step: 1,
+        },
         keywords: "批量 batch",
+        help: "每次把几页一起交给翻译服务。多页一起送能让人名、称呼更一致，但单次请求更大、出错时重试的代价也更大。",
       },
     ],
   },
@@ -304,13 +460,18 @@ export const SETTING_GROUPS: SettingGroup[] = [
 export const ALL_ROWS: SettingRow[] = SETTING_GROUPS.flatMap((g) => g.rows);
 
 export function sameValue(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-  if ((a === undefined || a === "") && (b === undefined || b === "")) return true;
+  if (Array.isArray(a) || Array.isArray(b))
+    return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  if ((a === undefined || a === "") && (b === undefined || b === ""))
+    return true;
   return a === b;
 }
 
 /** Rows whose value differs from the baseline the user started from. */
-export function changedKeys(settings: TranslationSettings, baseline: Partial<TranslationSettings>): Set<SettingKey> {
+export function changedKeys(
+  settings: TranslationSettings,
+  baseline: Partial<TranslationSettings>,
+): Set<SettingKey> {
   const out = new Set<SettingKey>();
   for (const row of ALL_ROWS) {
     if (!(row.key in baseline)) continue;
@@ -319,10 +480,14 @@ export function changedKeys(settings: TranslationSettings, baseline: Partial<Tra
   return out;
 }
 
-export function matchesQuery(row: SettingRow, group: SettingGroup, query: string): boolean {
+export function matchesQuery(
+  row: SettingRow,
+  group: SettingGroup,
+  query: string,
+): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [row.label, row.hint, row.keywords, group.name, String(row.key)]
+  return [row.label, row.hint, row.help, row.keywords, group.name, group.note, String(row.key)]
     .filter(Boolean)
     .some((text) => text!.toLowerCase().includes(q));
 }

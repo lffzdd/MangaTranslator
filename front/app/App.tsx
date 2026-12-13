@@ -13,7 +13,8 @@ import { Library } from "@/screens/Library";
 import { Workspace } from "@/screens/workspace/Workspace";
 import { summarizeSettings } from "@/utils/projectSettings";
 import { pageBucket } from "@/utils/pageStatus";
-import { PlaygroundView } from "@/components/Playground/PlaygroundView";
+import { PlaygroundView, type LabTab } from "@/components/Playground/PlaygroundView";
+import type { StageId } from "@/pipeline/stages";
 import { SettingsProvider, useSettings } from "@/context/SettingsContext";
 import { useProjectManager } from "@/hooks/useProjectManager";
 import { useTranslationTask } from "@/hooks/useTranslationTask";
@@ -61,6 +62,7 @@ const AppContent: React.FC<AppContentProps> = ({
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [onboarding, setOnboarding] = useState<{ step: 1 | 2 | 3 } | null>(null);
   const [inspectorIntent, setInspectorIntent] = useState<SettingsIntent | null>(null);
+  const [labIntent, setLabIntent] = useState<{ tab: LabTab; stage?: StageId; nonce: number } | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
   const [errorCount, setErrorCount] = useState(0);
@@ -367,6 +369,12 @@ const AppContent: React.FC<AppContentProps> = ({
       workTitle={activeProject && viewMode !== "dashboard" ? activeProject.title : null}
       intent={inspectorIntent}
       onClose={() => setIsInspectorOpen(false)}
+      onExplainStage={(stage) => {
+        setOnboarding(null);
+        setIsInspectorOpen(false);
+        setActiveTab("lab");
+        setLabIntent({ tab: "guide", stage, nonce: Date.now() });
+      }}
     />
   ) : null;
 
@@ -419,7 +427,17 @@ const AppContent: React.FC<AppContentProps> = ({
           {onboarding ? (
             <Onboarding key={onboarding.step} backend={backend} initialStep={onboarding.step} onDone={finishOnboarding} />
           ) : activeTab === "lab" ? (
-            <PlaygroundView backend={backend} projects={projects} activeProjectId={activeProject?.id || null} />
+            <PlaygroundView
+              backend={backend}
+              projects={projects}
+              activeProjectId={activeProject?.id || null}
+              intent={labIntent}
+              onOpenSettings={(group) => {
+                setActiveTab("workspace");
+                setIsInspectorOpen(true);
+                setInspectorIntent({ nonce: Date.now(), view: "advanced", group });
+              }}
+            />
           ) : workOpen ? (
             <Workspace
               backend={backend.status === "ready" ? backend : null}

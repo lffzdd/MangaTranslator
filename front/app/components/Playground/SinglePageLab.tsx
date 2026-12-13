@@ -7,7 +7,9 @@ import { LabCredentialPicker } from "./LabCredentialPicker";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
 import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, TranslatorKey } from "@/types";
-import { createTranslationJob, streamJobEvents, fetchPageBlob, uploadPage, removePage, type ReadyBackend } from "@/api/client";
+import { createTranslationJob, streamJobEvents, fetchPageBlob, fetchPageStep, getPageRegions, uploadPage, removePage, type ReadyBackend } from "@/api/client";
+import { StepViewer, maskToOverlay, type TrialSteps } from "./StepViewer";
+import type { StageId } from "@/pipeline/stages";
 import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
 import { cloudTranslators, getTranslatorLabel, needsManagedKey, unsupportedCredentialTranslators } from "@/config";
@@ -25,15 +27,21 @@ interface Snapshot {
   phaseBreakdown: Record<string, number>;
   resultBlob: Blob;
   resultUrl: string;
+  /** The picture this trial ran on (the source can change afterwards). */
+  sourceUrl: string;
+  steps: TrialSteps | null;
 }
 
 interface SinglePageLabProps {
   backend: BackendState;
   projects: ComicProject[];
   activeProjectId?: string | null;
+  /** Opens the explainer at a step. */
+  onExplain?: (stage: StageId) => void;
 }
 
 export const SinglePageLab: React.FC<SinglePageLabProps> = ({
+  onExplain,
   backend,
   projects,
   activeProjectId,
@@ -113,7 +121,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   const [compareSnapshotId, setCompareSnapshotId] = useState<string | null>(null);
 
   // View mode: "split" (side-by-side) or "slider" (before/after curtain)
-  const [compareMode, setCompareMode] = useState<"split" | "slider">("slider");
+  const [compareMode, setCompareMode] = useState<"steps" | "split" | "slider">("steps");
   const [sliderPosition, setSliderPosition] = useState<number>(50); // 0 - 100%
 
   // Track created blob URLs for cleanup
@@ -272,6 +280,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           renderTextDirection,
         })
       ) as Record<string, unknown>;
+      // Ask the engine to keep each step's output so the trial can be viewed step by step.
+      fullConfig.keepSteps = true;
       const job = await createTranslationJob(readyBackend, {
         projectId: null,
         pageIds: [trialPageId],
@@ -322,6 +332,36 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       const resultBlob = await fetchPageBlob(readyBackend, trialPageId, "result");
       const resultUrl = URL.createObjectURL(resultBlob);
       blobUrlsRef.current.add(resultUrl);
+      const sourceUrl = URL.createObjectURL(sourceFile);
+      blobUrlsRef.current.add(sourceUrl);
+
+      // 4b. What each step produced; the trial page is removed right after this.
+      let steps: TrialSteps | null = null;
+      try {
+        const [regions, mask, base] = await Promise.all([
+          getPageRegions(readyBackend, trialPageId),
+          fetchPageStep(readyBackend, trialPageId, "mask").catch(() => null),
+          fetchPageStep(readyBackend, trialPageId, "base").catch(() => null),
+        ]);
+        const maskOverlayUrl = mask ? await maskToOverlay(mask) : null;
+        const baseUrl = base ? URL.createObjectURL(base) : null;
+        for (const url of [maskOverlayUrl, baseUrl]) if (url) blobUrlsRef.current.add(url);
+        steps = {
+          canvas: regions?.canvas ?? null,
+          regions: (regions?.regions ?? []).map((r) => ({
+            id: r.id,
+            lines: r.lines,
+            bbox: r.bbox,
+            sourceText: r.sourceText,
+            translation: r.translation,
+            direction: r.direction,
+          })),
+          maskOverlayUrl,
+          baseUrl,
+        };
+      } catch (error) {
+        console.warn("Could not read the trial's intermediate steps:", error);
+      }
 
       // 5. Create new snapshot
       const snapshotNumber = snapshots.length + 1;
@@ -334,6 +374,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         phaseBreakdown: phaseBreakdown,
         resultBlob,
         resultUrl,
+        sourceUrl,
+        steps,
       };
 
       setSnapshots((prev) => [newSnapshot, ...prev]);
@@ -505,7 +547,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               options={[
                 { value: "lama_mpe", label: "LaMa MPE", hint: "适合大多数日漫，速度快" },
                 { value: "lama_large", label: "LaMa Large", hint: "细节更好，慢一些" },
-                { value: "none", label: "不去字", hint: "保留原文字，只看识别和排版" },
+                { value: "none", label: "不修", hint: "只把要擦的地方涂白" },
               ]}
             />
           </div>
@@ -588,8 +630,19 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         {/* Top Control Bar for Comparison */}
         <div className="min-h-12 border-b border-line bg-panel px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
           <div className="flex items-center gap-2 text-[13px] shrink-0 whitespace-nowrap">
-            <span className="text-ink2 whitespace-nowrap">对比方式</span>
+            <span className="text-ink2 whitespace-nowrap">查看方式</span>
             <div className="flex bg-sunk p-0.5 rounded-lg border border-line/80 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCompareMode("steps")}
+                title="一步步看这一页：找到了哪些字、认成什么、擦了哪里"
+                className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
+                  compareMode === "steps" ? "bg-panel shadow-xs text-main" : "text-ink2 hover:text-ink"
+                }`}
+              >
+                <Icon icon="carbon:flow" className="w-3.5 h-3.5 shrink-0" />
+                逐步查看
+              </button>
               <button
                 type="button"
                 onClick={() => setCompareMode("slider")}
@@ -629,7 +682,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <div className={`flex items-center gap-1.5 whitespace-nowrap ${compareMode === "steps" ? "hidden" : ""}`}>
                 <span className="text-ink2">对比</span>
                 <div className="w-[190px]">
                   <Select
@@ -669,6 +722,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </div>
               <p className="text-[13px] text-ink shrink-0">原图已加载，点击左侧「试跑这一页」开始评测</p>
             </div>
+          ) : compareMode === "steps" ? (
+            <StepViewer
+              key={activeSnapshot.id}
+              sourceUrl={activeSnapshot.sourceUrl}
+              resultUrl={activeSnapshot.resultUrl}
+              steps={activeSnapshot.steps}
+              phaseBreakdown={activeSnapshot.phaseBreakdown}
+              onExplain={onExplain}
+            />
           ) : compareMode === "slider" ? (
             /* Slider / Curtain Mode */
             <div

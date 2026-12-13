@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import { SinglePageLab } from "./SinglePageLab";
 import { BatchBenchmarkLab } from "./BatchBenchmarkLab";
+import { PipelineGuide } from "./PipelineGuide";
+import type { StageId } from "@/pipeline/stages";
 import type { BackendState } from "@/utils/backend";
 import type { ComicProject } from "@/types";
 
@@ -9,14 +11,32 @@ interface PlaygroundViewProps {
   backend: BackendState;
   projects: ComicProject[];
   activeProjectId?: string | null;
+  /** Opens a tab from outside, e.g. 「这一步在做什么」 in the settings. */
+  intent?: { tab: LabTab; stage?: StageId; nonce: number } | null;
+  /** Opens 翻译参数 at a settings group. */
+  onOpenSettings: (group: string) => void;
 }
+
+export type LabTab = "single" | "batch" | "guide";
 
 export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   backend,
   projects,
   activeProjectId,
+  intent,
+  onOpenSettings,
 }) => {
-  const [subTab, setSubTab] = useState<"single" | "batch">("single");
+  const [subTab, setSubTab] = useState<LabTab>(intent?.tab ?? "single");
+  const [guideStage, setGuideStage] = useState<StageId>(intent?.stage ?? "detect");
+  useEffect(() => {
+    if (!intent) return;
+    setSubTab(intent.tab);
+    if (intent.stage) setGuideStage(intent.stage);
+  }, [intent]);
+  const explain = (stage: StageId) => {
+    setGuideStage(stage);
+    setSubTab("guide");
+  };
   const [systemInfo, setSystemInfo] = useState<{
     cudaAvailable?: boolean;
     mpsAvailable?: boolean;
@@ -67,6 +87,17 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             <Icon icon="carbon:meter-alt" className="w-3.5 h-3.5" />
             多页跑分
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab("guide")}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition font-semibold ${
+              subTab === "guide" ? "bg-panel text-main shadow-xs" : "text-ink2 hover:text-ink"
+            }`}
+          >
+            <Icon icon="carbon:flow" className="w-3.5 h-3.5" />
+            翻译是怎么做的
+          </button>
         </div>
 
         {/* System Hardware Status Tag */}
@@ -90,17 +121,17 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
       </div>
 
       {/* Main SubTab Content View */}
-      {subTab === "single" ? (
-        <SinglePageLab
-          backend={backend}
-          projects={projects}
-          activeProjectId={activeProjectId}
-        />
-      ) : (
-        <BatchBenchmarkLab
-          backend={backend}
-          projects={projects}
-          activeProjectId={activeProjectId}
+      {/* The single-page lab stays mounted so its trials survive a look at the explainer. */}
+      <div className={subTab === "single" ? "contents" : "hidden"}>
+        <SinglePageLab backend={backend} projects={projects} activeProjectId={activeProjectId} onExplain={explain} />
+      </div>
+      {subTab === "batch" && <BatchBenchmarkLab backend={backend} projects={projects} activeProjectId={activeProjectId} />}
+      {subTab === "guide" && (
+        <PipelineGuide
+          stage={guideStage}
+          onStageChange={setGuideStage}
+          onOpenSettings={onOpenSettings}
+          onTryInLab={() => setSubTab("single")}
         />
       )}
     </div>

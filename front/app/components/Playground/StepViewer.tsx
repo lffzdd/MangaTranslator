@@ -1,0 +1,280 @@
+import React, { useEffect, useState } from "react";
+import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+
+/** What a trial kept from each step, fetched before the trial page is removed. */
+export interface TrialSteps {
+  /** Size of the image the engine worked on; region coordinates are in it. */
+  canvas: { width: number; height: number } | null;
+  regions: Array<{
+    id: string;
+    lines: number[][][];
+    bbox: number[];
+    sourceText: string;
+    translation: string;
+    direction: string;
+  }>;
+  /** The mask as a red, see-through overlay; null when the engine did not keep it. */
+  maskOverlayUrl: string | null;
+  /** The page after inpainting, before text is drawn. */
+  baseUrl: string | null;
+}
+
+interface StepViewerProps {
+  sourceUrl: string;
+  resultUrl: string;
+  steps: TrialSteps | null;
+  phaseBreakdown: Record<string, number>;
+  onExplain?: (stage: StageId) => void;
+}
+
+const VIEW_STEPS: Array<{ stage: StageId; phase: string }> = [
+  { stage: "detect", phase: "detection" },
+  { stage: "ocr", phase: "ocr" },
+  { stage: "merge", phase: "text_merge" },
+  { stage: "translate", phase: "translation" },
+  { stage: "mask", phase: "mask" },
+  { stage: "inpaint", phase: "inpainting" },
+  { stage: "render", phase: "rendering" },
+];
+
+const seconds = (ms: number | undefined) => (ms === undefined ? "" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} 秒`);
+const DIRECTION: Record<string, string> = { h: "横排", hr: "横排（右起）", v: "竖排", vr: "竖排", auto: "自动" };
+
+/** One trial, step by step: what each step found or produced on this page. */
+export const StepViewer: React.FC<StepViewerProps> = ({ sourceUrl, resultUrl, steps, phaseBreakdown, onExplain }) => {
+  const [at, setAt] = useState(0);
+  const [hover, setHover] = useState<string | null>(null);
+  const current = VIEW_STEPS[at];
+  const stage = STAGE_BY_ID[current.stage];
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [role=listbox]")) return;
+      if (event.key === "ArrowRight") setAt((i) => Math.min(VIEW_STEPS.length - 1, i + 1));
+      if (event.key === "ArrowLeft") setAt((i) => Math.max(0, i - 1));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const regions = steps?.regions ?? [];
+  const lineCount = regions.reduce((n, region) => n + region.lines.length, 0);
+  const image =
+    current.stage === "render"
+      ? resultUrl
+      : current.stage === "inpaint"
+      ? steps?.baseUrl ?? null
+      : sourceUrl;
+  const canvas = steps?.canvas;
+  const showLines = current.stage === "detect" || current.stage === "ocr";
+  const showBoxes = current.stage === "merge" || current.stage === "translate";
+
+  return (
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
+      {/* Step bar */}
+      <div className="flex flex-none flex-wrap items-center gap-0.5" role="tablist" aria-label="处理步骤">
+        {VIEW_STEPS.map((step, i) => {
+          const s = STAGE_BY_ID[step.stage];
+          const active = i === at;
+          return (
+            <React.Fragment key={step.stage}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setAt(i)}
+                title={`${s.does}（← → 切换）`}
+                className={`flex flex-col items-start rounded-lg px-2 py-1 text-left text-[12px] leading-tight ${
+                  active ? "bg-main text-on-main" : "bg-panel text-ink hover:bg-line/70"
+                }`}
+              >
+                <span className="font-bold">
+                  {s.n} {s.name}
+                </span>
+                <span className={`text-[10.5px] tabular-nums ${active ? "text-on-main/80" : "text-ink2"}`}>
+                  {seconds(phaseBreakdown[step.phase]) || s.short}
+                </span>
+              </button>
+            </React.Fragment>
+          );
+        })}
+      </div>
+
+      <div className="flex min-h-0 flex-1 gap-3">
+        {/* Picture with this step's marks */}
+        <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
+          {image ? (
+            <div className="relative max-h-full overflow-hidden rounded-lg border border-line bg-panel shadow-lg">
+              <img src={image} alt={`${stage.name}`} className="block max-h-[calc(100vh-300px)] max-w-full select-none object-contain" />
+              {current.stage === "mask" && steps?.maskOverlayUrl && (
+                <img src={steps.maskOverlayUrl} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />
+              )}
+              {canvas && (showLines || showBoxes) && (
+                <svg
+                  viewBox={`0 0 ${canvas.width} ${canvas.height}`}
+                  preserveAspectRatio="none"
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                  aria-hidden
+                >
+                  {regions.map((region, index) =>
+                    showLines ? (
+                      region.lines.map((line, j) => (
+                        <polygon
+                          key={`${region.id}-${j}`}
+                          points={line.map((p) => p.join(",")).join(" ")}
+                          fill={hover === region.id ? "rgba(59,91,219,0.25)" : "rgba(59,91,219,0.08)"}
+                          stroke="#3b5bdb"
+                          strokeWidth={Math.max(1.5, canvas.width / 500)}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      ))
+                    ) : (
+                      <g key={region.id}>
+                        <rect
+                          x={region.bbox[0]}
+                          y={region.bbox[1]}
+                          width={region.bbox[2]}
+                          height={region.bbox[3]}
+                          fill={hover === region.id ? "rgba(217,72,15,0.22)" : "rgba(217,72,15,0.06)"}
+                          stroke="#d9480f"
+                          strokeWidth={2}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <text
+                          x={region.bbox[0] + 4}
+                          y={region.bbox[1] + Math.max(16, canvas.width / 45)}
+                          fontSize={Math.max(14, canvas.width / 45)}
+                          fontWeight="bold"
+                          fill="#d9480f"
+                          stroke="white"
+                          strokeWidth={3}
+                          paintOrder="stroke"
+                        >
+                          {index + 1}
+                        </text>
+                      </g>
+                    )
+                  )}
+                </svg>
+              )}
+            </div>
+          ) : (
+            <p className="max-w-sm text-center text-[13px] text-ink2">
+              这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。
+            </p>
+          )}
+        </div>
+
+        {/* What this step is, and what it did on this page */}
+        <aside className="flex w-64 flex-none flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-4 text-[13px] leading-relaxed">
+          <div>
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="m-0 text-[15px] font-bold text-ink">
+                {stage.n}　{stage.name}
+              </h3>
+              {onExplain && (
+                <button type="button" onClick={() => onExplain(stage.id)} className="shrink-0 text-main hover:underline">
+                  详细说明 ›
+                </button>
+              )}
+            </div>
+            <p className="m-0 mt-1 text-ink">{stage.does}</p>
+            <p className="m-0 mt-1 text-ink2">产出：{stage.output}</p>
+          </div>
+
+          <div className="rounded-lg bg-sunk p-3">
+            <div className="mb-1.5 font-bold text-ink">这一页</div>
+            {!steps ? (
+              <span className="text-ink2">没有拿到这一步的数据。</span>
+            ) : current.stage === "detect" ? (
+              <span>找到 {lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。</span>
+            ) : current.stage === "ocr" ? (
+              <RegionList regions={regions} hover={hover} onHover={setHover} show="source" />
+            ) : current.stage === "merge" ? (
+              <span>
+                {lineCount} 行合成了 {regions.length} 个区域（橙框，按编号）。一个气泡应该对应一个区域。
+              </span>
+            ) : current.stage === "translate" ? (
+              <RegionList regions={regions} hover={hover} onHover={setHover} show="both" />
+            ) : current.stage === "mask" ? (
+              <span>
+                {steps.maskOverlayUrl ? "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。" : "这次试跑没有留下遮罩图。"}
+              </span>
+            ) : current.stage === "inpaint" ? (
+              <span>擦掉原文后的画面。看看网点、画面上的字有没有补干净。</span>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {regions.map((region, i) => (
+                  <span key={region.id}>
+                    {i + 1}. {DIRECTION[region.direction] ?? region.direction}
+                  </span>
+                ))}
+                {regions.length === 0 && <span className="text-ink2">这一页没有排入文字。</span>}
+              </div>
+            )}
+          </div>
+
+          {stage.symptoms.length > 0 && (
+            <div>
+              <div className="mb-1.5 font-bold text-ink">看到这些，就调这里</div>
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {stage.symptoms.map((symptom) => (
+                  <li key={symptom.see}>
+                    <span className="text-ink">{symptom.see}</span>
+                    <span className="block text-ink2">→ {symptom.fix}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+};
+
+const RegionList: React.FC<{
+  regions: TrialSteps["regions"];
+  hover: string | null;
+  onHover: (id: string | null) => void;
+  show: "source" | "both";
+}> = ({ regions, hover, onHover, show }) => {
+  if (regions.length === 0) return <span className="text-ink2">这一页没有认出文字。</span>;
+  return (
+    <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+      {regions.map((region, i) => (
+        <li
+          key={region.id}
+          onMouseEnter={() => onHover(region.id)}
+          onMouseLeave={() => onHover(null)}
+          className={`select-text rounded-md px-1.5 py-1 ${hover === region.id ? "bg-panel" : ""}`}
+        >
+          <span className="mr-1 font-bold text-ink2">{i + 1}</span>
+          <span className="text-ink">{region.sourceText || "（空）"}</span>
+          {show === "both" && <span className="block pl-3.5 text-main">{region.translation || "（无译文）"}</span>}
+        </li>
+      ))}
+    </ol>
+  );
+};
+
+/** Turns a black-and-white mask PNG into a red, half see-through overlay. */
+export async function maskToOverlay(blob: Blob): Promise<string> {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext("2d")!;
+  context.drawImage(bitmap, 0, 0);
+  const data = context.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < data.data.length; i += 4) {
+    const on = data.data[i] > 127;
+    data.data[i] = 230;
+    data.data[i + 1] = 40;
+    data.data[i + 2] = 40;
+    data.data[i + 3] = on ? 140 : 0;
+  }
+  context.putImageData(data, 0, 0);
+  const out = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  return URL.createObjectURL(out!);
+}

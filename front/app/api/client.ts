@@ -339,6 +339,16 @@ export type TextRegion = components["schemas"]["TextRegionResponse"];
 export type RegionPatch = components["schemas"]["RegionPatchPayload"];
 export type PageRenderResult = components["schemas"]["PageRenderResponse"];
 
+/** An intermediate image of a translated page; null when the engine did not keep it. */
+export async function fetchPageStep(backend: ReadyBackend, pageId: string, step: "mask" | "base"): Promise<Blob | null> {
+  const response = await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/steps/${step}`, {
+    headers: headers(backend),
+    cache: "no-store",
+  });
+  if (response.status === 404) return null;
+  return (await checked(response)).blob();
+}
+
 /** Editable text regions of a translated page; null when the page has none yet. */
 export async function getPageRegions(backend: ReadyBackend, pageId: string): Promise<PageRegions | null> {
   const response = await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/regions`, { headers: headers(backend) });

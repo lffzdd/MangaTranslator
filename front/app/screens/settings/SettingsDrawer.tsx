@@ -10,6 +10,7 @@ import { addUserPreset, deleteUserPreset, loadUserPresets, updateUserPreset, USE
 import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 import { Button } from "@/ui/Button";
 import { Select } from "@/ui/Select";
+import type { StageId } from "@/pipeline/stages";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { BUILTIN_PRESETS, presetMatchesSettings } from "./presets";
@@ -39,6 +40,8 @@ export interface SettingsDrawerProps {
   workTitle: string | null;
   intent: SettingsIntent | null;
   onClose: () => void;
+  /** Opens the explainer at a pipeline step (「这一步在做什么」). */
+  onExplainStage?: (stage: StageId) => void;
 }
 
 const VIEW_KEY = "manga_studio_settings_view";
@@ -72,7 +75,7 @@ function loadView(): DrawerView {
   }
 }
 
-export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTitle, intent, onClose }) => {
+export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTitle, intent, onExplainStage, onClose }) => {
   const panel = useResizablePanel({ storageKey: "manga_studio_settings_width", defaultWidth: 560, min: 460, max: 900, edge: "left" });
   const { currentSettings, applyPreset, activeBinding, activeKeyProfileId, onUseKey } = useSettings();
   const ready = backend.status === "ready" ? backend : null;
@@ -479,7 +482,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                 <section key={group.id} data-group={group.id} className="flex scroll-mt-2 flex-col">
                   <div className="flex items-baseline gap-2 border-b border-line pb-1.5">
                     <h3 className="text-base font-bold">{group.name}</h3>
-                    <span className="text-[13px] text-ink2">{group.note}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink2">{group.note}</span>
+                    {group.stage && onExplainStage && (
+                      <button
+                        type="button"
+                        onClick={() => onExplainStage(group.stage!)}
+                        className="shrink-0 text-[13px] text-main hover:underline"
+                        title="看这一步在流程里做什么、各个模型和参数的区别"
+                      >
+                        这一步在做什么 ›
+                      </button>
+                    )}
                   </div>
                   {rows.map((row) => (
                     <AdvancedRow
@@ -625,6 +638,7 @@ const AdvancedRow: React.FC<AdvancedRowProps> = ({
 }) => {
   const id = `setting-${String(row.key)}`;
   const control = row.control;
+  const [helpOpen, setHelpOpen] = useState(false);
   const field = "h-[34px] rounded-lg border border-line bg-bg px-2.5 text-sm text-ink";
   let input: React.ReactNode;
   switch (control.type) {
@@ -752,11 +766,30 @@ const AdvancedRow: React.FC<AdvancedRowProps> = ({
           className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${changed ? "bg-accent" : "bg-transparent"}`}
         />
         <div className="flex min-w-0 flex-col">
-          <label htmlFor={id} className="text-sm">
-            {row.label}
-            {changed && <span className="sr-only">（已改）</span>}
-          </label>
-          {row.hint && <span className="text-xs text-ink2">{row.hint}</span>}
+          <span className="flex items-center gap-1.5">
+            <label htmlFor={id} className="text-sm">
+              {row.label}
+              {changed && <span className="sr-only">（已改）</span>}
+            </label>
+            {row.help && (
+              <button
+                type="button"
+                onClick={() => setHelpOpen((open) => !open)}
+                aria-expanded={helpOpen}
+                aria-label={`${row.label}是什么`}
+                title="这个参数是什么、什么时候调"
+                className={`flex h-[18px] w-[18px] items-center justify-center rounded-full border text-[11px] leading-none ${
+                  helpOpen ? "border-main bg-main text-on-main" : "border-line text-ink2 hover:border-main hover:text-main"
+                }`}
+              >
+                ?
+              </button>
+            )}
+          </span>
+          {row.hint && !helpOpen && <span className="text-xs text-ink2">{row.hint}</span>}
+          {helpOpen && row.help && (
+            <span className="mt-1 rounded-md bg-sunk px-2.5 py-1.5 text-xs leading-relaxed text-ink">{row.help}</span>
+          )}
           <span className="flex gap-3">
             {changed && (
               <button onClick={onReset} className="text-xs font-bold text-main hover:underline">
