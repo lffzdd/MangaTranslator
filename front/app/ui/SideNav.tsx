@@ -13,6 +13,8 @@ export interface SideNavProps {
   themePreference: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
   onNavigate: (target: NavTarget) => void;
+  /** Opens the engine check (the first step of the setup guide). */
+  onOpenEngine?: () => void;
 }
 
 const THEME_LABEL: Record<ThemePreference, string> = { system: "跟随系统", light: "浅色", dark: "深色" };
@@ -32,6 +34,7 @@ export const SideNav: React.FC<SideNavProps> = ({
   themePreference,
   onThemeChange,
   onNavigate,
+  onOpenEngine,
 }) => {
   const items: { key: NavTarget; label: string; badge?: string }[] = [
     { key: "library", label: "作品库" },
@@ -78,13 +81,17 @@ export const SideNav: React.FC<SideNavProps> = ({
           <span>外观</span>
           <span className="font-bold">{THEME_LABEL[themePreference]}</span>
         </button>
-        <div className="flex flex-col gap-1 rounded-[10px] border border-line bg-panel p-3" title={engine.detail}>
+        <button
+          onClick={onOpenEngine}
+          className="flex flex-col gap-1 rounded-[10px] border border-line bg-panel p-3 text-left hover:border-main"
+          title={`${engine.detail}（点开检查模型和翻译服务）`}
+        >
           <div className="flex items-center gap-2 text-sm font-bold">
             <span className={`h-2 w-2 rounded-full ${engine.dot}`} />
             {engine.label}
           </div>
           <div className="truncate text-[13px] text-ink2">{engine.detail}</div>
-        </div>
+        </button>
       </div>
     </nav>
   );

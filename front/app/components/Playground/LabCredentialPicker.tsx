@@ -133,7 +133,7 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
       ) : (
         <div className="text-[10px] text-slate-500">
           实验室凭据独立于主界面，不会改动当前项目设置。
-          {profiles.length === 0 && !isLoading ? "请先前往「批量工作区」右侧参数面板的「Key 密码箱」中添加。" : ""}
+          {profiles.length === 0 && !isLoading ? "请先在「翻译参数」里为这个服务添加 Key。" : ""}
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { SettingsDrawer, type SettingsIntent } from "@/screens/settings/SettingsDrawer";
+import { Onboarding } from "@/screens/onboarding/Onboarding";
 import { ImportHUD } from "@/components/ImportHUD";
 import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
@@ -39,6 +40,8 @@ interface AppContentProps {
   setBackend: React.Dispatch<React.SetStateAction<BackendState>>;
 }
 
+const ONBOARDED_KEY = "manga_studio_onboarded";
+
 const AppContent: React.FC<AppContentProps> = ({
   backend,
   setBackend,
@@ -49,6 +52,7 @@ const AppContent: React.FC<AppContentProps> = ({
   const [pendingDelete, setPendingDelete] = useState<ComicProject | null>(null);
   const [requestedFilter, setRequestedFilter] = useState<{ filter: "fail"; nonce: number } | null>(null);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+  const [onboarding, setOnboarding] = useState<{ step: 1 | 2 | 3 } | null>(null);
   const [inspectorIntent, setInspectorIntent] = useState<SettingsIntent | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(240);
@@ -207,6 +211,31 @@ const AppContent: React.FC<AppContentProps> = ({
     void handleSelectVolume(preferred.id);
   }, [activeTab, viewMode, activeProject, volumes, runningVolumeIdForProject, handleSelectVolume]);
 
+  // First run: nothing in the library and the guide never finished or skipped.
+  useEffect(() => {
+    if (isLoadingProjects || projects.length > 0 || backend.status !== "ready") return;
+    try {
+      if (localStorage.getItem(ONBOARDED_KEY)) return;
+    } catch {
+      return;
+    }
+    setOnboarding({ step: 1 });
+  }, [isLoadingProjects, projects.length, backend.status]);
+
+  const finishOnboarding = (importNext: boolean) => {
+    try {
+      localStorage.setItem(ONBOARDED_KEY, "1");
+    } catch {
+      // ignore
+    }
+    setOnboarding(null);
+    if (importNext) {
+      setActiveTab("workspace");
+      void handleBackToDashboard();
+      setImportNotice("把漫画文件夹、图片，或 EPUB / CBZ 拖进来，或点右上角「导入作品」。");
+    }
+  };
+
   const failedCount = useMemo(() => {
     let n = 0;
     for (const file of files) if (pageBucket(fileStatuses.get(file.id)?.status) === "error") n++;
@@ -273,7 +302,11 @@ const AppContent: React.FC<AppContentProps> = ({
           backend={backend}
           themePreference={themePreference}
           onThemeChange={setThemePreference}
-          onNavigate={handleNavigate}
+          onNavigate={(target) => {
+            setOnboarding(null);
+            handleNavigate(target);
+          }}
+          onOpenEngine={() => setOnboarding({ step: 1 })}
         />
 
         <main className="relative flex min-w-0 flex-1 flex-col">
@@ -289,7 +322,9 @@ const AppContent: React.FC<AppContentProps> = ({
               </button>
             </div>
           )}
-          {activeTab === "lab" ? (
+          {onboarding ? (
+            <Onboarding key={onboarding.step} backend={backend} initialStep={onboarding.step} onDone={finishOnboarding} />
+          ) : activeTab === "lab" ? (
             <PlaygroundView backend={backend} projects={projects} activeProjectId={activeProject?.id || null} />
           ) : workOpen ? (
             <Workspace

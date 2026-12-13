@@ -15,7 +15,7 @@ import { loadSettings, saveSettings } from "@/utils/localStorage";
 import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY, derivePipelineLimits } from "@/utils/pipelineLimits";
 import { activateKeyProfile, listKeyProfiles, type KeyProfile } from "@/utils/backend";
 import { activeBindingFor, credentialFor, providerSearchOrder } from "@/utils/credentials";
-import { getAvailableModels } from "@/utils/modelService";
+import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 import { getTranslatorLabel, needsManagedKey, unsupportedCredentialReason } from "@/config";
 import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
 
@@ -27,7 +27,7 @@ export interface TranslationReadiness {
 export interface ReadinessOptions {
   /** The tuning lab may rely on the engine's own default model; the workspace may not. */
   requireModel?: boolean;
-  /** Where the key selector sits in the current view (default: "右侧参数"). */
+  /** Where the key selector sits in the current view (default: "「翻译参数」"). */
   locationLabel?: string;
 }
 
@@ -55,7 +55,7 @@ export function getTranslationReadiness(
     return { canStart: true, blockedReason: null };
   }
   if (!credential) {
-    const locationLabel = options.locationLabel ?? "右侧参数";
+    const locationLabel = options.locationLabel ?? "「翻译参数」";
     return {
       canStart: false,
       blockedReason: `请先在${locationLabel}中为「${getTranslatorLabel(translator)}」选择一个 API Key`,
@@ -471,6 +471,27 @@ export const SettingsProvider: React.FC<{
     const { models } = getAvailableModels(translator);
     setLlmModel(models[0] || "");
   }, [translator]);
+
+  // A cloud model name is required to start. When a key is connected and no
+  // model list is cached for the provider yet, fetch it once so the user
+  // never has to find a "refresh models" button before the first run.
+  const autoFetchedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeKeyProfileId || !needsManagedKey(translator)) return;
+    if (getAvailableModels(translator).models.length > 0) return;
+    const fetchKey = `${translator}|${activeKeyProfileId}`;
+    if (autoFetchedRef.current === fetchKey) return;
+    autoFetchedRef.current = fetchKey;
+    let cancelled = false;
+    refreshProviderModels(translator, activeKeyProfileId)
+      .then((models) => {
+        if (!cancelled) setLlmModel((current) => (current && models.includes(current) ? current : models[0] || current));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [translator, activeKeyProfileId]);
 
   const onUseKey = useCallback((binding: CredentialBinding | null) => {
     mountedProfileRef.current = binding?.profileId ?? null;

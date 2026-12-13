@@ -126,7 +126,7 @@ export function classifyTranslationError(rawMessage: string | null | undefined):
       category: "rate_limit",
       title: "翻译服务限流 (429)",
       message: `翻译服务限流（429）：${detail}${reason}。`,
-      hint: "可在右侧参数面板降低并发数、切换其他可用模型，或稍后再重试失败页。",
+      hint: "可在「翻译参数」里降低同时处理页数、换一个模型，或稍后再重试失败页。",
       action: "switch-model",
       actionLabel: "调整模型 / 并发",
     };
@@ -167,7 +167,7 @@ export function classifyTranslationError(rawMessage: string | null | undefined):
       category: "model_missing",
       title: "本地模型缺失或下载失败",
       message: "所需的本地视觉/推理模型未就绪或下载校验失败。",
-      hint: "请检查网络代理后，在右侧「文字检测、OCR与背景擦除」或「画面增强」面板手动点击下载模型。",
+      hint: "请检查网络代理后，点左下角引擎状态，在「准备翻译引擎」里手动下载模型。",
       action: "open-models",
       actionLabel: "检查本地模型",
     };

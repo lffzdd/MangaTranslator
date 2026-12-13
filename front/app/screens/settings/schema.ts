@@ -22,6 +22,7 @@ export type RowControl =
   | { type: "toggle" }
   | { type: "number"; min: number; max: number; step: number; unit?: string }
   | { type: "text"; placeholder?: string }
+  | { type: "model" }
   | { type: "textarea"; placeholder?: string };
 
 export interface SettingRow {
@@ -64,8 +65,8 @@ export const SETTING_GROUPS: SettingGroup[] = [
       {
         key: "llmModel",
         label: "模型名",
-        hint: "留空用服务的默认模型",
-        control: { type: "text", placeholder: "例如 deepseek-chat" },
+        hint: "连上 Key 后会自动取到可用模型",
+        control: { type: "model" },
         visible: usesLlm,
         keywords: "model",
       },

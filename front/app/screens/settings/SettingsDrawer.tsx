@@ -7,6 +7,7 @@ import type { KeyProvider } from "@/components/KeyManagerModal/types";
 import type { PipelineMode, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
 import { backendHeaders, listKeyProfiles, type BackendState } from "@/utils/backend";
 import { addUserPreset, loadUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
+import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { BUILTIN_PRESETS, presetMatchesSettings } from "./presets";
@@ -91,6 +92,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const [modelList, setModelList] = useState<{ provider: string; models: string[]; busy: boolean; error: string | null }>(
+    () => ({ provider: currentSettings.translator, models: getAvailableModels(currentSettings.translator).models, busy: false, error: null })
+  );
   const bodyRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -147,6 +151,31 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     // currentSettings is read once per intent on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent]);
+
+  useEffect(() => {
+    setModelList((prev) =>
+      prev.provider === draft.translator
+        ? prev
+        : { provider: draft.translator, models: getAvailableModels(draft.translator).models, busy: false, error: null }
+    );
+  }, [draft.translator]);
+
+  const refreshModels = async () => {
+    const provider = draft.translator;
+    const profileId = activeBinding?.provider === provider ? activeBinding.profileId : null;
+    if (!profileId) {
+      setModelList((prev) => ({ ...prev, error: "先为这个服务连上一个 Key" }));
+      return;
+    }
+    setModelList((prev) => ({ ...prev, busy: true, error: null }));
+    try {
+      const models = await refreshProviderModels(provider, profileId);
+      setModelList({ provider, models, busy: false, error: null });
+      setDraft((prev) => (prev.llmModel && models.includes(prev.llmModel) ? prev : { ...prev, llmModel: models[0] ?? "" }));
+    } catch (error) {
+      setModelList((prev) => ({ ...prev, busy: false, error: error instanceof Error ? error.message : String(error) }));
+    }
+  };
 
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...userPresets], [userPresets]);
   const basePreset = allPresets.find((p) => p.id === basePresetId) ?? BUILTIN_PRESETS[0];
@@ -434,6 +463,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                       value={draft[row.key]}
                       changed={changed.has(row.key)}
                       fonts={fonts}
+                      models={row.key === "llmModel" ? modelList : undefined}
+                      onRefreshModels={row.key === "llmModel" ? () => void refreshModels() : undefined}
                       onChange={(value) => update(row.key, value as never)}
                       onReset={() => update(row.key, baseline[row.key] as never)}
                       onManageKeys={
@@ -549,12 +580,24 @@ interface AdvancedRowProps {
   value: unknown;
   changed: boolean;
   fonts: FontItem[];
+  models?: { models: string[]; busy: boolean; error: string | null };
+  onRefreshModels?: () => void;
   onChange: (value: unknown) => void;
   onReset: () => void;
   onManageKeys?: () => void;
 }
 
-const AdvancedRow: React.FC<AdvancedRowProps> = ({ row, value, changed, fonts, onChange, onReset, onManageKeys }) => {
+const AdvancedRow: React.FC<AdvancedRowProps> = ({
+  row,
+  value,
+  changed,
+  fonts,
+  models,
+  onRefreshModels,
+  onChange,
+  onReset,
+  onManageKeys,
+}) => {
   const id = `setting-${String(row.key)}`;
   const control = row.control;
   const field = "h-[34px] rounded-lg border border-line bg-bg px-2.5 text-sm text-ink";
@@ -639,6 +682,27 @@ const AdvancedRow: React.FC<AdvancedRowProps> = ({ row, value, changed, fonts, o
           onChange={(e) => onChange(e.target.value)}
           className={`${field} w-[200px] placeholder:text-ink2/70`}
         />
+      );
+      break;
+    case "model":
+      input = (
+        <span className="flex w-[200px] flex-col items-end gap-1">
+          <input
+            id={id}
+            list={`${id}-list`}
+            value={String(value ?? "")}
+            placeholder="还没有模型"
+            onChange={(e) => onChange(e.target.value)}
+            className={`${field} w-full placeholder:text-ink2/70`}
+          />
+          <datalist id={`${id}-list`}>
+            {models?.models.map((m) => <option key={m} value={m} />)}
+          </datalist>
+          <button onClick={onRefreshModels} disabled={models?.busy} className="text-xs font-bold text-main hover:underline">
+            {models?.busy ? "正在获取…" : models && models.models.length > 0 ? `刷新列表（${models.models.length} 个）` : "获取模型列表"}
+          </button>
+          {models?.error && <span className="select-text text-right text-xs text-accent-ink">{models.error}</span>}
+        </span>
       );
       break;
     case "textarea":
