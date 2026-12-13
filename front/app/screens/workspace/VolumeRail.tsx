@@ -93,6 +93,8 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const suppressClick = useRef(false);
   // Escape unmounts the field, which still fires its blur; that blur must not save.
   const renameDone = useRef(false);
 
@@ -207,15 +209,68 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   const menuVolume = menu ? volumes.find((volume) => volume.id === menu.volumeId) ?? null : null;
   const menuIndex = menuVolume ? volumes.indexOf(menuVolume) : -1;
 
-  const finishDrop = () => {
-    if (dragId !== null && dropIndex !== null) {
-      const from = volumes.findIndex((volume) => volume.id === dragId);
-      // dropIndex is a gap between items; once the item leaves its place the gaps after it shift by one.
-      const to = dropIndex > from ? dropIndex - 1 : dropIndex;
-      if (from >= 0 && to !== from) onReorder(dragId, to);
-    }
-    setDragId(null);
-    setDropIndex(null);
+  /**
+   * Reordering follows the pointer instead of using HTML drag and drop: the desktop
+   * window takes drags for itself (to receive dropped files), so a drop event never
+   * reaches the page there.
+   */
+  const startReorder = (event: React.PointerEvent<HTMLDivElement>, volumeId: string) => {
+    if (event.button !== 0 || locked || renamingId) return;
+    const startY = event.clientY;
+    let dragging = false;
+    let gap: number | null = null;
+
+    const gapAt = (clientY: number): number => {
+      const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-volume-row]") ?? [];
+      for (let i = 0; i < rows.length; i++) {
+        const box = rows[i].getBoundingClientRect();
+        if (clientY < box.top + box.height / 2) return i;
+      }
+      return rows.length;
+    };
+    const onMove = (move: PointerEvent) => {
+      if (!dragging) {
+        if (Math.abs(move.clientY - startY) < 5) return;
+        dragging = true;
+        setDragId(volumeId);
+        document.body.style.cursor = "grabbing";
+        document.body.style.userSelect = "none";
+      }
+      const list = listRef.current;
+      if (list) {
+        const box = list.getBoundingClientRect();
+        if (move.clientY < box.top + 24) list.scrollTop -= 8;
+        else if (move.clientY > box.bottom - 24) list.scrollTop += 8;
+      }
+      gap = gapAt(move.clientY);
+      setDropIndex(gap);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (!dragging) return;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      // The click that follows the release must not open the volume.
+      suppressClick.current = true;
+      window.setTimeout(() => (suppressClick.current = false), 0);
+      const from = volumes.findIndex((volume) => volume.id === volumeId);
+      if (gap !== null && from >= 0) {
+        // gap counts the spaces between rows; once the row leaves its place the later ones shift by one.
+        const to = gap > from ? gap - 1 : gap;
+        if (to !== from) onReorder(volumeId, to);
+      }
+      setDragId(null);
+      setDropIndex(null);
+    };
+    const onCancel = () => {
+      gap = null;
+      onUp();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   if (collapsed) {
@@ -297,18 +352,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
         </div>
       </div>
 
-      <div
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-4"
-        onDragOver={(event) => {
-          if (!dragId) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-        }}
-        onDrop={(event) => {
-          event.preventDefault();
-          finishDrop();
-        }}
-      >
+      <div ref={listRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-4">
         {volumes.map((volume, index) => {
           const active = volume.id === activeVolumeId;
           const state = stateOf(volume);
@@ -317,13 +361,8 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
           return (
             <div
               key={volume.id}
+              data-volume-row
               className="relative"
-              onDragOver={(event) => {
-                if (!dragId) return;
-                event.preventDefault();
-                const box = event.currentTarget.getBoundingClientRect();
-                setDropIndex(event.clientY < box.top + box.height / 2 ? index : index + 1);
-              }}
             >
               {dropIndex === index && dragId && (
                 <span className="pointer-events-none absolute -top-[3px] left-2 right-2 h-[2px] rounded-full bg-main" />
@@ -351,17 +390,8 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                   tabIndex={0}
                   aria-current={active ? "true" : undefined}
                   aria-disabled={!canSwitch || undefined}
-                  draggable={!locked}
-                  onDragStart={(event) => {
-                    setDragId(volume.id);
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", volume.id);
-                  }}
-                  onDragEnd={() => {
-                    setDragId(null);
-                    setDropIndex(null);
-                  }}
-                  onClick={() => canSwitch && !active && onSelect(volume.id)}
+                  onPointerDown={(event) => startReorder(event, volume.id)}
+                  onClick={() => !suppressClick.current && canSwitch && !active && onSelect(volume.id)}
                   onKeyDown={(event) => {
                     if ((event.key === "Enter" || event.key === " ") && canSwitch && !active) {
                       event.preventDefault();
