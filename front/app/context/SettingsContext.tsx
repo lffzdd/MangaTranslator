@@ -86,6 +86,8 @@ export interface SettingsContextType {
   customUnclipRatio: number;
   setCustomUnclipRatio: (val: number) => void;
   customBoxThreshold: number;
+  customTextThreshold: number;
+  setCustomTextThreshold: (val: number) => void;
   setCustomBoxThreshold: (val: number) => void;
   detInvert: boolean;
   setDetInvert: (val: boolean) => void;
@@ -99,6 +101,8 @@ export interface SettingsContextType {
   setInpaintingSize: (val: string) => void;
   maskDilationOffset: number;
   setMaskDilationOffset: (val: number) => void;
+  maskMethod: string;
+  setMaskMethod: (val: string) => void;
 
   // Translation
   translator: TranslatorKey;
@@ -196,6 +200,7 @@ export interface TranslationConfigOverrides {
   llmModel?: string;
   inpainter?: string;
   maskDilationOffset?: number;
+  maskMethod?: string;
   renderTextDirection?: string;
 }
 
@@ -220,6 +225,7 @@ export const SettingsProvider: React.FC<{
   const [ocrModel, setOcrModel] = useState(initialSettings.ocrModel || "48px");
   const [customUnclipRatio, setCustomUnclipRatio] = useState<number>(initialSettings.customUnclipRatio ?? 2.3);
   const [customBoxThreshold, setCustomBoxThreshold] = useState<number>(initialSettings.customBoxThreshold ?? 0.7);
+  const [customTextThreshold, setCustomTextThreshold] = useState<number>(initialSettings.customTextThreshold ?? 0.5);
   const [detInvert, setDetInvert] = useState<boolean>(initialSettings.detInvert ?? false);
   const [ignoreBubble, setIgnoreBubble] = useState<number>(initialSettings.ignoreBubble ?? 0);
 
@@ -227,6 +233,7 @@ export const SettingsProvider: React.FC<{
   const [inpainter, setInpainter] = useState(initialSettings.inpainter === "default" ? "lama_large" : initialSettings.inpainter || "lama_large");
   const [inpaintingSize, setInpaintingSize] = useState(initialSettings.inpaintingSize || "2048");
   const [maskDilationOffset, setMaskDilationOffset] = useState<number>(initialSettings.maskDilationOffset ?? 30);
+  const [maskMethod, setMaskMethod] = useState<string>(initialSettings.maskMethod ?? "fit_text");
 
   // Translation
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
@@ -316,7 +323,9 @@ export const SettingsProvider: React.FC<{
       inpaintingSize,
       customUnclipRatio,
       customBoxThreshold,
+      customTextThreshold,
       maskDilationOffset,
+      maskMethod,
       inpainter,
       fontPath,
       fontSizeOffset,
@@ -361,7 +370,9 @@ export const SettingsProvider: React.FC<{
     inpaintingSize,
     customUnclipRatio,
     customBoxThreshold,
+    customTextThreshold,
     maskDilationOffset,
+    maskMethod,
     inpainter,
     fontPath,
     fontSizeOffset,
@@ -517,7 +528,9 @@ export const SettingsProvider: React.FC<{
     if (settings.inpaintingSize !== undefined) setInpaintingSize(settings.inpaintingSize);
     if (settings.customUnclipRatio !== undefined) setCustomUnclipRatio(settings.customUnclipRatio);
     if (settings.customBoxThreshold !== undefined) setCustomBoxThreshold(settings.customBoxThreshold);
+    if (settings.customTextThreshold !== undefined) setCustomTextThreshold(settings.customTextThreshold);
     if (settings.maskDilationOffset !== undefined) setMaskDilationOffset(settings.maskDilationOffset);
+    if (settings.maskMethod !== undefined) setMaskMethod(settings.maskMethod);
     if (settings.inpainter !== undefined) setInpainter(settings.inpainter);
     if (settings.fontPath !== undefined) setFontPath(settings.fontPath);
     if (settings.fontSizeOffset !== undefined) setFontSizeOffset(settings.fontSizeOffset);
@@ -563,7 +576,9 @@ export const SettingsProvider: React.FC<{
       inpaintingSize,
       customUnclipRatio,
       customBoxThreshold,
+      customTextThreshold,
       maskDilationOffset,
+      maskMethod,
       inpainter,
       fontPath,
       fontSizeOffset,
@@ -607,7 +622,9 @@ export const SettingsProvider: React.FC<{
       inpaintingSize,
       customUnclipRatio,
       customBoxThreshold,
+      customTextThreshold,
       maskDilationOffset,
+      maskMethod,
       inpainter,
       fontPath,
       fontSizeOffset,
@@ -665,7 +682,9 @@ export const SettingsProvider: React.FC<{
       customUnclipRatio,
       setCustomUnclipRatio,
       customBoxThreshold,
+      customTextThreshold,
       setCustomBoxThreshold,
+      setCustomTextThreshold,
       detInvert,
       setDetInvert,
       ignoreBubble,
@@ -675,7 +694,9 @@ export const SettingsProvider: React.FC<{
       inpaintingSize,
       setInpaintingSize,
       maskDilationOffset,
+      maskMethod,
       setMaskDilationOffset,
+      setMaskMethod,
       translator,
       setTranslator,
       targetLanguage,
@@ -753,11 +774,13 @@ export const SettingsProvider: React.FC<{
       ocrModel,
       customUnclipRatio,
       customBoxThreshold,
+      customTextThreshold,
       detInvert,
       ignoreBubble,
       inpainter,
       inpaintingSize,
       maskDilationOffset,
+      maskMethod,
       translator,
       targetLanguage,
       llmModel,

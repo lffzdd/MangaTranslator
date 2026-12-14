@@ -9,6 +9,7 @@ import type { BackendState } from "@/utils/backend";
 import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
 import { createTranslationJob, streamJobEvents, fetchPageBlob, fetchPageStep, getPageRegions, uploadPage, removePage, type ReadyBackend } from "@/api/client";
 import { StepViewer, maskToOverlay, type TrialSteps } from "./StepViewer";
+import type { DetectionTrace } from "./StepInside";
 import { sampleFile } from "./PipelineSample";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import { SETTING_GROUPS, changedKeys } from "@/screens/settings/schema";
@@ -428,17 +429,28 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       // 4b. What each step produced; the trial page is removed right after this.
       let steps: TrialSteps | null = null;
       try {
-        const [regions, mask, base, prepared] = await Promise.all([
+        const step = (name: Parameters<typeof fetchPageStep>[2]) => fetchPageStep(readyBackend, trialPageId, name).catch(() => null);
+        const [regions, mask, base, prepared, db, candidates, fragments, crf] = await Promise.all([
           getPageRegions(readyBackend, trialPageId),
-          fetchPageStep(readyBackend, trialPageId, "mask").catch(() => null),
-          fetchPageStep(readyBackend, trialPageId, "base").catch(() => null),
-          fetchPageStep(readyBackend, trialPageId, "prepared").catch(() => null),
+          step("mask"),
+          step("base"),
+          step("prepared"),
+          step("db"),
+          step("candidates"),
+          step("fragments"),
+          step("crf"),
         ]);
-        const preparedUrl = prepared ? URL.createObjectURL(prepared) : null;
-        if (preparedUrl) blobUrlsRef.current.add(preparedUrl);
+        const keep = (blob: Blob | null) => {
+          if (!blob) return null;
+          const url = URL.createObjectURL(blob);
+          blobUrlsRef.current.add(url);
+          return url;
+        };
+        const preparedUrl = keep(prepared);
         const maskOverlayUrl = mask ? await maskToOverlay(mask) : null;
-        const baseUrl = base ? URL.createObjectURL(base) : null;
-        for (const url of [maskOverlayUrl, baseUrl]) if (url) blobUrlsRef.current.add(url);
+        if (maskOverlayUrl) blobUrlsRef.current.add(maskOverlayUrl);
+        const baseUrl = keep(base);
+        const trace = candidates ? ((await candidates.text().then(JSON.parse).catch(() => null)) as DetectionTrace | null) : null;
         steps = {
           canvas: regions?.canvas ?? null,
           regions: (regions?.regions ?? []).map((r) => ({
@@ -452,6 +464,12 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           maskOverlayUrl,
           baseUrl,
           preparedUrl,
+          dbUrl: keep(db),
+          candidates: trace,
+          fragmentsUrl: keep(fragments),
+          crfUrl: keep(crf),
+          maskMethod: trialSettings.maskMethod ?? "fit_text",
+          dilation: trialSettings.maskDilationOffset,
         };
       } catch (error) {
         console.warn("Could not read the trial's intermediate steps:", error);

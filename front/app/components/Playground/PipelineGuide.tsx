@@ -159,7 +159,7 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
           </nav>
         </div>
 
-        <aside className="lg:sticky lg:top-0">
+        <aside className="lg:sticky lg:top-0 lg:max-h-[calc(100vh-230px)] lg:overflow-y-auto lg:pr-1">
           <PipelineSample stage={current.id} onTryInLab={() => onTryInLab(current.id, true)} />
         </aside>
         </div>

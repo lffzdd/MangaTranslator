@@ -176,6 +176,7 @@ export const DEFAULT_RECOMMENDED_SETTINGS: Partial<TranslationSettings> = {
   inpainter: "lama_large",
   inpaintingSize: "2048",
   maskDilationOffset: 30,
+  maskMethod: "fit_text",
   fontPath: "fonts/hanhua/ChillRoundF-v3.0.ttf",
   renderTextDirection: "auto",
   fontSizeOffset: 0,

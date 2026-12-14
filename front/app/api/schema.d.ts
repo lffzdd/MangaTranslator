@@ -431,6 +431,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{page_id}/steps/{step}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Page Step Image
+         * @description Intermediate files of a translated page. ``base`` (the canvas after
+         *     inpainting) is kept for every page; the rest only for trials run with
+         *     keepSteps: ``prepared`` the preprocessed page, ``db`` the detector's
+         *     text probability map, ``candidates`` the regions detection considered
+         *     (JSON), ``fragments`` the detector's text pixels (255 kept, 128
+         *     dropped), ``crf`` those pixels snapped to the strokes, and ``mask`` the
+         *     final inpainting mask.
+         */
+        get: operations["page_step_image_v1_pages__page_id__steps__step__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pages/{page_id}/thumbnail/{variant}": {
         parameters: {
             query?: never;
@@ -599,6 +625,23 @@ export interface paths {
         put?: never;
         /** Reveal File */
         post: operations["reveal_file_v1_system_reveal_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/translators/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Translator Connection */
+        post: operations["check_translator_connection_v1_translators_check_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -889,6 +932,34 @@ export interface components {
             sourceText: string;
             /** Targetlang */
             targetLang: string;
+            /** Translation */
+            translation: string;
+        };
+        /** TranslatorCheckPayload */
+        TranslatorCheckPayload: {
+            /** Config */
+            config: Record<string, unknown>;
+            /** Credentialhandle */
+            credentialHandle?: string | null;
+            /** Text */
+            text?: string | null;
+        };
+        /** TranslatorCheckResponse */
+        TranslatorCheckResponse: {
+            /** Error */
+            error: string | null;
+            /** Latencyms */
+            latencyMs: number | null;
+            /** Ok */
+            ok: boolean;
+            sample: components["schemas"]["TranslatorCheckSample"] | null;
+            /** Translator */
+            translator: string;
+        };
+        /** TranslatorCheckSample */
+        TranslatorCheckSample: {
+            /** Source */
+            source: string;
             /** Translation */
             translation: string;
         };
@@ -1749,6 +1820,38 @@ export interface operations {
             };
         };
     };
+    page_step_image_v1_pages__page_id__steps__step__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page_id: string;
+                step: "prepared" | "mask" | "base" | "db" | "candidates" | "fragments" | "crf";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     page_thumbnail_v1_pages__page_id__thumbnail__variant__get: {
         parameters: {
             query?: never;
@@ -2169,6 +2272,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_translator_connection_v1_translators_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslatorCheckPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslatorCheckResponse"];
                 };
             };
             /** @description Validation Error */

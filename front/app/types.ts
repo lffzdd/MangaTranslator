@@ -258,7 +258,11 @@ export interface TranslationSettings {
   inpaintingSize: string;
   customUnclipRatio: number;
   customBoxThreshold: number;
+  /** Probability a pixel needs to count as text in the detector's map. */
+  customTextThreshold?: number;
   maskDilationOffset: number;
+  /** "fit_text" erases the strokes, "fill" each text line's whole box. */
+  maskMethod?: string;
   inpainter: string;
 
   // Typography

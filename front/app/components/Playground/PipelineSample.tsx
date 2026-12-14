@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { StageId } from "@/pipeline/stages";
+import { DetectionInside, InpaintInside, MaskInside, type DetectionTrace, type InsideFiles } from "./StepInside";
 
 /** What scripts/build_pipeline_sample.py writes to public/pipeline-sample/manifest.json. */
 export interface SampleManifest {
@@ -10,9 +11,13 @@ export interface SampleManifest {
   mask: string;
   inpainted: string;
   result: string;
+  /** Inside detection and mask refinement, for 「拆开看」. */
+  inside?: { db: string; candidates: DetectionTrace; fragments: string; crf: string; dilation: number };
   variants: {
     detect: { options: Array<{ value: number; lines: number[][][] }> };
     mask: { options: Array<{ value: number; mask: string; inpainted: string }> };
+    /** The mask as whole boxes (遮罩形状 = 整框). */
+    maskFill?: { mask: string; inpainted: string };
     inpaint: { options: Array<{ value: string; inpainted: string }> };
     render: { options: Array<{ value: string; result: string }> };
   };
@@ -59,6 +64,7 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
   const [choice, setChoice] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
   const [large, setLarge] = useState(false);
+  const [inside, setInside] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -85,6 +91,23 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
   if (sample === null) return null;
 
   const { page, variants } = sample;
+  const canOpen = !!sample.inside && (stage === "detect" || stage === "mask" || stage === "inpaint");
+  const showInside = canOpen && inside;
+  const insideFiles: InsideFiles | null = sample.inside
+    ? {
+        pageUrl: url(page.image),
+        width: page.width,
+        height: page.height,
+        dbUrl: url(sample.inside.db),
+        candidates: sample.inside.candidates,
+        fragmentsUrl: url(sample.inside.fragments),
+        crfUrl: url(sample.inside.crf),
+        maskOverlayUrl: url(sample.mask),
+        lines: sample.regions.flatMap((r) => r.lines),
+        inpaintedUrl: url(sample.inpainted),
+        dilation: sample.inside.dilation,
+      }
+    : null;
   let choices: Choice[] = [];
   let image = url(page.image);
   let overlay: string | null = null;
@@ -97,7 +120,10 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
       caption = "这一页清晰、本来就是彩色的，不需要预处理：原图直接进入下一步。";
       break;
     case "detect": {
-      choices = variants.detect.options.map((o) => ({ label: `阈值 ${o.value}`, note: `${o.lines.length} 行` }));
+      choices = variants.detect.options.map((o) => ({
+        label: `阈值 ${o.value}`,
+        note: `${o.lines.length} 行`,
+      }));
       lines = variants.detect.options[choice]?.lines ?? [];
       caption = `找到 ${lines.length} 行字（蓝框）。注意画面上的「パチパチ」拟声词大多没被当成文字：调低阈值能多找到一些，调高会连对话也漏掉。`;
       break;
@@ -115,9 +141,16 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
       caption = "每块区域的原文和译文。示例用的是官方中文版的译文，实际会交给你选的翻译服务。";
       break;
     case "mask": {
-      choices = variants.mask.options.map((o) => ({ label: `外扩 ${o.value}`, note: o.value === 30 ? "默认" : "" }));
-      overlay = url(variants.mask.options[choice]?.mask ?? sample.mask);
-      caption = "红色部分会被擦掉重画。外扩越大，红色越往外，越不容易留下字的边，但也越容易擦到气泡边框和画面。";
+      choices = variants.mask.options.map((o) => ({
+        label: `外扩 ${o.value}`,
+        note: o.value === 30 ? "默认" : "",
+      }));
+      if (variants.maskFill) choices.push({ label: "整框", note: "对比" });
+      const fill = !!variants.maskFill && choice === variants.mask.options.length;
+      overlay = url(fill ? variants.maskFill!.mask : (variants.mask.options[choice]?.mask ?? sample.mask));
+      caption = fill
+        ? "「遮罩形状」改成整框：每行字的框整块擦掉，字之间的背景也一起没了，修复模型要补的面积大得多。"
+        : "红色部分会被擦掉重画。它贴着字形，不是方框。外扩越大，红色越往外，越不容易留下字的边，但也越容易擦到气泡边框和画面。";
       break;
     }
     case "inpaint": {
@@ -126,35 +159,42 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
         { label: "LaMa Large", note: "外扩 30" },
         { label: "不修", note: "只涂白" },
         ...maskOptions.filter((o) => o.value !== 30).map((o) => ({ label: `LaMa · 外扩 ${o.value}`, note: "" })),
+        ...(variants.maskFill ? [{ label: "LaMa · 整框遮罩", note: "" }] : []),
       ];
       const pick = [
         variants.inpaint.options[0].inpainted,
         variants.inpaint.options[1].inpainted,
         ...maskOptions.filter((o) => o.value !== 30).map((o) => o.inpainted),
+        ...(variants.maskFill ? [variants.maskFill.inpainted] : []),
       ];
       image = url(pick[choice] ?? sample.inpainted);
       caption =
         choice === 1
           ? "「不修」只把遮罩涂白：白块盖到了气泡外的帽子和画面上。"
           : choice === 2
-          ? "外扩 0：遮罩只盖住笔画，字的边缘可能留下灰点。"
-          : choice === 3
-          ? "外扩 60：擦得太多，有的气泡边框也被当成要擦的部分，补成了背景。"
-          : "LaMa 把遮罩里的内容重画成背景：气泡变干净，气泡外的画面也补得自然。";
+            ? "外扩 0：遮罩只盖住笔画，字的边缘可能留下灰点。"
+            : choice === 3
+              ? "外扩 60：擦得太多，有的气泡边框也被当成要擦的部分，补成了背景。"
+              : choice === 4
+                ? "整框遮罩：每行字的框整块重画。白底气泡里看不出差别，压在画面上的字周围会补出一块块糊的方形。"
+                : "LaMa 把遮罩里的内容重画成背景：气泡变干净，气泡外的画面也补得自然。";
       break;
     }
     case "render": {
       choices = [
         { label: "原图", note: "" },
-        ...variants.render.options.map((o) => ({ label: o.value === "auto" ? "成品 · 自动方向" : "成品 · 全部竖排", note: "" })),
+        ...variants.render.options.map((o) => ({
+          label: o.value === "auto" ? "成品 · 自动方向" : "成品 · 全部竖排",
+          note: "",
+        })),
       ];
       image = choice === 0 ? url(page.image) : url(variants.render.options[choice - 1]?.result ?? sample.result);
       caption =
         choice === 2
           ? "强制竖排：宽气泡里的竖排挤成一团，这时应该用「自动」或横排。"
           : choice === 1
-          ? "自动方向：中文在这些宽气泡里都排成了横排。"
-          : "翻译前的原图，切换看看成品。";
+            ? "自动方向：中文在这些宽气泡里都排成了横排。"
+            : "翻译前的原图，切换看看成品。";
       break;
     }
   }
@@ -176,7 +216,9 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
             <polygon
               key={i}
               points={line.map((p) => p.join(",")).join(" ")}
-              fill={hover !== null && sample.regions[hover]?.lines.some((l) => l === line) ? "rgba(59,91,219,0.35)" : "rgba(59,91,219,0.08)"}
+              fill={
+                hover !== null && sample.regions[hover]?.lines.some((l) => l === line) ? "rgba(59,91,219,0.35)" : "rgba(59,91,219,0.08)"
+              }
               stroke="#3b5bdb"
               strokeWidth={1.5}
               vectorEffect="non-scaling-stroke"
@@ -195,7 +237,16 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
                   strokeWidth={2}
                   vectorEffect="non-scaling-stroke"
                 />
-                <text x={region.bbox[0] + 3} y={region.bbox[1] + 18} fontSize={18} fontWeight="bold" fill="#d9480f" stroke="white" strokeWidth={3} paintOrder="stroke">
+                <text
+                  x={region.bbox[0] + 3}
+                  y={region.bbox[1] + 18}
+                  fontSize={18}
+                  fontWeight="bold"
+                  fill="#d9480f"
+                  stroke="white"
+                  strokeWidth={3}
+                  paintOrder="stroke"
+                >
                   {i + 1}
                 </text>
               </g>
@@ -216,30 +267,62 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
         )}
       </div>
 
-      {choices.length > 0 && (
-        <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="对比">
-          {choices.map((c, i) => (
+      {canOpen && (
+        <div className="flex gap-1 self-start rounded-lg bg-sunk p-0.5 text-[13px]" role="radiogroup" aria-label="看什么">
+          {[
+            { on: false, label: "结果对比" },
+            { on: true, label: "拆开看这一步" },
+          ].map((tab) => (
             <button
-              key={c.label}
+              key={tab.label}
               type="button"
               role="radio"
-              aria-checked={i === choice}
-              onClick={() => setChoice(i)}
-              className={`rounded-lg border px-2.5 py-1 text-[13px] ${
-                i === choice ? "border-main bg-main text-on-main" : "border-line bg-panel text-ink hover:border-main"
-              }`}
+              aria-checked={inside === tab.on}
+              onClick={() => setInside(tab.on)}
+              className={`rounded-md px-2.5 py-0.5 ${inside === tab.on ? "bg-panel font-bold text-ink shadow-sm" : "text-ink2 hover:text-ink"}`}
             >
-              {c.label}
-              {c.note && <span className={`ml-1 text-[11px] ${i === choice ? "text-on-main/80" : "text-ink2"}`}>{c.note}</span>}
+              {tab.label}
             </button>
           ))}
         </div>
       )}
 
-      <button type="button" onClick={() => setLarge(true)} className="block text-left" title="点击放大">
-        {figure(false)}
-      </button>
-      <p className="m-0 text-[13px] leading-relaxed text-ink">{caption}</p>
+      {showInside && insideFiles ? (
+        stage === "detect" ? (
+          <DetectionInside files={insideFiles} />
+        ) : stage === "mask" ? (
+          <MaskInside files={insideFiles} />
+        ) : (
+          <InpaintInside files={insideFiles} />
+        )
+      ) : (
+        <>
+          {choices.length > 0 && (
+            <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="对比">
+              {choices.map((c, i) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={i === choice}
+                  onClick={() => setChoice(i)}
+                  className={`rounded-lg border px-2.5 py-1 text-[13px] ${
+                    i === choice ? "border-main bg-main text-on-main" : "border-line bg-panel text-ink hover:border-main"
+                  }`}
+                >
+                  {c.label}
+                  {c.note && <span className={`ml-1 text-[11px] ${i === choice ? "text-on-main/80" : "text-ink2"}`}>{c.note}</span>}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button type="button" onClick={() => setLarge(true)} className="block text-left" title="点击放大">
+            {figure(false)}
+          </button>
+          <p className="m-0 text-[13px] leading-relaxed text-ink">{caption}</p>
+        </>
+      )}
 
       {(stage === "ocr" || stage === "translate") && (
         <ol className="m-0 flex list-none flex-col gap-1 p-0 text-[13px]">
@@ -266,7 +349,12 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
       )}
 
       {large && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => setLarge(false)} role="dialog" aria-label="示例页放大">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setLarge(false)}
+          role="dialog"
+          aria-label="示例页放大"
+        >
           {figure(true)}
         </div>
       )}

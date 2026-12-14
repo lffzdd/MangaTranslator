@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { DetectionInside, InpaintInside, MaskInside, type DetectionTrace, type InsideFiles } from "./StepInside";
 
 /** What a trial kept from each step, fetched before the trial page is removed. */
 export interface TrialSteps {
@@ -19,6 +20,13 @@ export interface TrialSteps {
   baseUrl: string | null;
   /** The page after colorizing/upscaling; null when no preprocessing ran. */
   preparedUrl?: string | null;
+  /** Inside detection and mask refinement (see StepInside); absent for older trials. */
+  dbUrl?: string | null;
+  candidates?: DetectionTrace | null;
+  fragmentsUrl?: string | null;
+  crfUrl?: string | null;
+  maskMethod?: string;
+  dilation?: number;
 }
 
 interface StepViewerProps {
@@ -72,6 +80,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
     setAt(next);
   };
   const [hover, setHover] = useState<string | null>(null);
+  const [inside, setInside] = useState(false);
   const current = viewSteps[Math.min(at, viewSteps.length - 1)];
   const stage = STAGE_BY_ID[current.stage];
 
@@ -88,14 +97,27 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   const regions = steps?.regions ?? [];
   const lineCount = regions.reduce((n, region) => n + region.lines.length, 0);
   const image =
-    current.stage === "render"
-      ? resultUrl
-      : current.stage === "inpaint"
-      ? steps?.baseUrl ?? null
-      : steps?.preparedUrl ?? sourceUrl;
+    current.stage === "render" ? resultUrl : current.stage === "inpaint" ? (steps?.baseUrl ?? null) : (steps?.preparedUrl ?? sourceUrl);
   const canvas = steps?.canvas;
   const showLines = current.stage === "detect" || current.stage === "ocr";
   const showBoxes = current.stage === "merge" || current.stage === "translate";
+  const canOpen = !!steps && (current.stage === "detect" || current.stage === "mask" || current.stage === "inpaint");
+  const insideFiles: InsideFiles | null = steps
+    ? {
+        pageUrl: steps.preparedUrl ?? sourceUrl,
+        width: steps.candidates?.width ?? canvas?.width ?? 0,
+        height: steps.candidates?.height ?? canvas?.height ?? 0,
+        dbUrl: steps.dbUrl,
+        candidates: steps.candidates,
+        fragmentsUrl: steps.fragmentsUrl,
+        crfUrl: steps.crfUrl,
+        maskOverlayUrl: steps.maskOverlayUrl,
+        lines: regions.flatMap((region) => region.lines),
+        inpaintedUrl: steps.baseUrl,
+        dilation: steps.dilation,
+        maskMethod: steps.maskMethod,
+      }
+    : null;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
@@ -132,66 +154,101 @@ export const StepViewer: React.FC<StepViewerProps> = ({
 
       <div className="flex min-h-0 flex-1 gap-3">
         {/* Picture with this step's marks */}
-        <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden">
-          {image ? (
-            <div className="relative max-h-full overflow-hidden rounded-lg border border-line bg-panel shadow-lg">
-              <img src={image} alt={`${stage.name}`} className="block max-h-[calc(100vh-300px)] max-w-full select-none object-contain" />
-              {current.stage === "mask" && steps?.maskOverlayUrl && (
-                <img src={steps.maskOverlayUrl} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />
-              )}
-              {canvas && (showLines || showBoxes) && (
-                <svg
-                  viewBox={`0 0 ${canvas.width} ${canvas.height}`}
-                  preserveAspectRatio="none"
-                  className="pointer-events-none absolute inset-0 h-full w-full"
-                  aria-hidden
+        <div className="flex min-w-0 flex-1 flex-col items-center gap-2 overflow-y-auto">
+          {canOpen && (
+            <div className="flex flex-none gap-1 self-start rounded-lg bg-sunk p-0.5 text-[13px]" role="radiogroup" aria-label="看什么">
+              {[
+                { on: false, label: "这一步的结果" },
+                { on: true, label: "拆开看这一步" },
+              ].map((tab) => (
+                <button
+                  key={tab.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={inside === tab.on}
+                  onClick={() => setInside(tab.on)}
+                  className={`rounded-md px-2.5 py-0.5 ${inside === tab.on ? "bg-panel font-bold text-ink shadow-sm" : "text-ink2 hover:text-ink"}`}
                 >
-                  {regions.map((region, index) =>
-                    showLines ? (
-                      region.lines.map((line, j) => (
-                        <polygon
-                          key={`${region.id}-${j}`}
-                          points={line.map((p) => p.join(",")).join(" ")}
-                          fill={hover === region.id ? "rgba(59,91,219,0.25)" : "rgba(59,91,219,0.08)"}
-                          stroke="#3b5bdb"
-                          strokeWidth={Math.max(1.5, canvas.width / 500)}
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      ))
-                    ) : (
-                      <g key={region.id}>
-                        <rect
-                          x={region.bbox[0]}
-                          y={region.bbox[1]}
-                          width={region.bbox[2]}
-                          height={region.bbox[3]}
-                          fill={hover === region.id ? "rgba(217,72,15,0.22)" : "rgba(217,72,15,0.06)"}
-                          stroke="#d9480f"
-                          strokeWidth={2}
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <text
-                          x={region.bbox[0] + 4}
-                          y={region.bbox[1] + Math.max(16, canvas.width / 45)}
-                          fontSize={Math.max(14, canvas.width / 45)}
-                          fontWeight="bold"
-                          fill="#d9480f"
-                          stroke="white"
-                          strokeWidth={3}
-                          paintOrder="stroke"
-                        >
-                          {index + 1}
-                        </text>
-                      </g>
-                    )
-                  )}
-                </svg>
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {canOpen && inside && insideFiles && insideFiles.width > 0 ? (
+            <div className="w-full max-w-[900px]">
+              {current.stage === "detect" ? (
+                <DetectionInside files={insideFiles} big />
+              ) : current.stage === "mask" ? (
+                <MaskInside files={insideFiles} big />
+              ) : (
+                <InpaintInside files={insideFiles} big />
               )}
             </div>
           ) : (
-            <p className="max-w-sm text-center text-[13px] text-ink2">
-              这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。
-            </p>
+            <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+              {image ? (
+                <div className="relative max-h-full overflow-hidden rounded-lg border border-line bg-panel shadow-lg">
+                  <img
+                    src={image}
+                    alt={`${stage.name}`}
+                    className="block max-h-[calc(100vh-300px)] max-w-full select-none object-contain"
+                  />
+                  {current.stage === "mask" && steps?.maskOverlayUrl && (
+                    <img src={steps.maskOverlayUrl} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />
+                  )}
+                  {canvas && (showLines || showBoxes) && (
+                    <svg
+                      viewBox={`0 0 ${canvas.width} ${canvas.height}`}
+                      preserveAspectRatio="none"
+                      className="pointer-events-none absolute inset-0 h-full w-full"
+                      aria-hidden
+                    >
+                      {regions.map((region, index) =>
+                        showLines ? (
+                          region.lines.map((line, j) => (
+                            <polygon
+                              key={`${region.id}-${j}`}
+                              points={line.map((p) => p.join(",")).join(" ")}
+                              fill={hover === region.id ? "rgba(59,91,219,0.25)" : "rgba(59,91,219,0.08)"}
+                              stroke="#3b5bdb"
+                              strokeWidth={Math.max(1.5, canvas.width / 500)}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))
+                        ) : (
+                          <g key={region.id}>
+                            <rect
+                              x={region.bbox[0]}
+                              y={region.bbox[1]}
+                              width={region.bbox[2]}
+                              height={region.bbox[3]}
+                              fill={hover === region.id ? "rgba(217,72,15,0.22)" : "rgba(217,72,15,0.06)"}
+                              stroke="#d9480f"
+                              strokeWidth={2}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                            <text
+                              x={region.bbox[0] + 4}
+                              y={region.bbox[1] + Math.max(16, canvas.width / 45)}
+                              fontSize={Math.max(14, canvas.width / 45)}
+                              fontWeight="bold"
+                              fill="#d9480f"
+                              stroke="white"
+                              strokeWidth={3}
+                              paintOrder="stroke"
+                            >
+                              {index + 1}
+                            </text>
+                          </g>
+                        ),
+                      )}
+                    </svg>
+                  )}
+                </div>
+              ) : (
+                <p className="max-w-sm text-center text-[13px] text-ink2">这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。</p>
+              )}
+            </div>
           )}
         </div>
 
@@ -230,7 +287,9 @@ export const StepViewer: React.FC<StepViewerProps> = ({
               <RegionList regions={regions} hover={hover} onHover={setHover} show="both" />
             ) : current.stage === "mask" ? (
               <span>
-                {steps.maskOverlayUrl ? "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。" : "这次试跑没有留下遮罩图。"}
+                {steps.maskOverlayUrl
+                  ? "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。"
+                  : "这次试跑没有留下遮罩图。"}
               </span>
             ) : current.stage === "inpaint" ? (
               <span>擦掉原文后的画面。看看网点、画面上的字有没有补干净。</span>
