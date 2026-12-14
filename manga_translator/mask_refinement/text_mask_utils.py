@@ -70,11 +70,23 @@ def complete_mask_fill(text_lines: List[Tuple[int, int, int, int]], shape: Tuple
 from pydensecrf.utils import compute_unary, unary_from_softmax
 import pydensecrf.densecrf as dcrf
 
-def refine_mask(rgbimg, rawmask):
+def refine_mask(rgbimg, rawmask, confidence=None):
+    """Snap a text mask to the strokes of the page with a dense CRF.
+
+    ``confidence`` (0–255, same size) is how sure the detector was of each
+    pixel. Without it every masked pixel counts as certain text: where the
+    detector's coarse mask covers most of a line (dense kanji), the CRF then
+    fills the whole line box. With it, the CRF can drop the unsure pixels
+    whose colour is the background's.
+    """
+    if confidence is not None:
+        rawmask = np.where(rawmask > 0, confidence, 0).astype(np.uint8)
     if len(rawmask.shape) == 2:
         rawmask = rawmask[:, :, None]
     mask_softmax = np.concatenate([cv2.bitwise_not(rawmask)[:, :, None], rawmask], axis=2)
     mask_softmax = mask_softmax.astype(np.float32) / 255.0
+    if confidence is not None:
+        mask_softmax = np.clip(mask_softmax, 1e-3, 1 - 1e-3)
     n_classes = 2
     feat_first = mask_softmax.transpose((2, 0, 1)).reshape((n_classes,-1))
     unary = unary_from_softmax(feat_first)
@@ -95,7 +107,7 @@ def refine_mask(rgbimg, rawmask):
     crf_mask = np.array(res * 255, dtype=np.uint8)
     return crf_mask
 
-def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilateral], keep_threshold = 1e-2, dilation_offset = 0,kernel_size=3, trace=None):
+def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilateral], keep_threshold = 1e-2, dilation_offset = 0,kernel_size=3, trace=None, confidence=None):
     """``trace``, when a dict, receives two images for the lab: ``fragments``
     (the detector's text pixels: 255 kept for a text line, 128 dropped) and
     ``crf`` (the kept pixels after snapping to the page's real strokes,
@@ -198,7 +210,8 @@ def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilater
         # cv2.imshow('cc before', image_resize(cc_region, height = 800))
         img_region = np.ascontiguousarray(img[y1: y1 + h1, x1: x1 + w1])
         # cv2.imshow('img', image_resize(img_region, height = 800))
-        cc_region = refine_mask(img_region, cc_region)
+        conf_region = None if confidence is None else np.ascontiguousarray(confidence[y1: y1 + h1, x1: x1 + w1])
+        cc_region = refine_mask(img_region, cc_region, conf_region)
         # cv2.imshow('cc after', image_resize(cc_region, height = 800))
         # cv2.waitKey(0)
         cc[y1: y1 + h1, x1: x1 + w1] = cc_region

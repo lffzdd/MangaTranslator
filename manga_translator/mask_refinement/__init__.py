@@ -29,6 +29,9 @@ def _dispatch_sync(
     img_resized = cv2.resize(raw_image, (int(raw_image.shape[1] * scale_factor), int(raw_image.shape[0] * scale_factor)), interpolation=cv2.INTER_LINEAR)
     mask_resized = cv2.resize(raw_mask, (int(raw_image.shape[1] * scale_factor), int(raw_image.shape[0] * scale_factor)), interpolation=cv2.INTER_LINEAR)
 
+    # The detector's confidence, kept so mask refinement can weigh it; the
+    # binary copy only decides which pixels form the fragments.
+    confidence = mask_resized.copy()
     mask_resized[mask_resized > 0] = 255
     textlines = []
     for region in text_regions:
@@ -37,7 +40,8 @@ def _dispatch_sync(
             textlines.append(q)
 
     final_mask = (
-        complete_mask(img_resized, mask_resized, textlines, dilation_offset=dilation_offset, kernel_size=kernel_size, trace=trace)
+        complete_mask(img_resized, mask_resized, textlines, dilation_offset=dilation_offset, kernel_size=kernel_size, trace=trace,
+                      confidence=confidence)
         if method == 'fit_text'
         else complete_mask_fill([txtln.aabb.xywh for txtln in textlines], mask_resized.shape[:2])
     )

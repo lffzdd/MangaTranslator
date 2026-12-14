@@ -91,6 +91,24 @@ class MaskTraceTests(unittest.TestCase):
         self.assertGreater(final[25, 25], 0)
         self.assertEqual(final[95, 125], 0)
 
+    def test_unsure_pixels_on_the_background_are_dropped(self) -> None:
+        # Dense text: the detector's coarse mask covers the whole line, but it
+        # is only sure about the strokes. The CRF must keep to the strokes
+        # instead of filling the line box.
+        from manga_translator.mask_refinement.text_mask_utils import refine_mask
+
+        image = np.full((24, 120, 3), 255, np.uint8)
+        for x in range(6, 114, 12):
+            cv2.rectangle(image, (x, 5), (x + 3, 18), (0, 0, 0), -1)
+        coarse = np.full((24, 120), 255, np.uint8)
+        confidence = np.where(image[..., 0] < 128, 240, 90).astype(np.uint8)
+
+        refined = refine_mask(image, coarse, confidence)
+
+        strokes = image[..., 0] < 128
+        self.assertGreater((refined[strokes] > 0).mean(), 0.95)
+        self.assertLess((refined[~strokes] > 0).mean(), 0.2)
+
     def test_fill_erases_whole_boxes(self) -> None:
         filled = complete_mask_fill([(10, 10, 20, 5)], (40, 50))
         self.assertEqual(filled.shape, (40, 50))
