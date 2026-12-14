@@ -62,6 +62,19 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["seq"] for event in events], list(range(1, len(events) + 1)))
         self.assertEqual(self.storage.read_page_file("pg1", "result").read_bytes(), b"translated")
 
+    async def test_a_page_stuck_in_one_step_is_logged(self) -> None:
+        from unittest.mock import patch
+
+        self.pipeline.release.clear()
+        with patch("server.jobs.SLOW_STEP_SECONDS", 0.05), patch("server.jobs.SLOW_STEP_CHECK_SECONDS", 0.02):
+            with self.assertLogs("server.jobs", level="WARNING") as logs:
+                job = self.manager.submit("p1", ["pg1"], {}, None)
+                await self.pipeline.started.wait()
+                await asyncio.sleep(0.2)
+                self.pipeline.release.set()
+                await self.manager._runtimes[job["id"]].task
+        self.assertTrue(any("第 1 页在「文本检测」这一步已经" in line for line in logs.output), logs.output)
+
     async def test_cancel_stops_one_job_without_blocking_the_next(self) -> None:
         self.pipeline.release.clear()
         job = self.manager.submit("p1", ["pg1"], {}, None)

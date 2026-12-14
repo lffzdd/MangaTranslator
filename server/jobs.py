@@ -9,6 +9,25 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from server.credentials import CredentialVault
+
+#: A page this long in one step gets a line in the log, then one a minute.
+SLOW_STEP_SECONDS = 30
+SLOW_STEP_CHECK_SECONDS = 5
+_STEP_LABELS = {
+    "decode": "读图、准备模型",
+    "preprocessing": "读图、准备模型",
+    "detection": "文本检测",
+    "ocr": "文字识别",
+    "text_merge": "文本合并",
+    "translation": "翻译",
+    "mask": "掩码生成",
+    "inpainting": "图像消除",
+    "rendering": "排版嵌字",
+}
+
+
+def slow_step_message(position: int, phase: str, waited: float) -> str:
+    return f"第 {position} 页在「{_STEP_LABELS.get(phase, phase)}」这一步已经 {int(waited)} 秒"
 from server.pipeline import JobConfig, PageOutput, PipelinePolicy, PipelineRunner
 from server.storage import LAB_PROJECT_ID, Storage
 
@@ -341,6 +360,24 @@ class JobManager:
             page_slots = asyncio.Semaphore(policy.in_flight)
             completion_lock = asyncio.Lock()
             completed = 0
+            # Each running page's step and when it began, so a page that sits in
+            # one step (a translation request nobody answers, say) shows in the log.
+            active_steps: dict[str, tuple[int, str, float]] = {}
+            positions = {ref["pageId"]: index + 1 for index, ref in enumerate(pages)}
+
+            async def watch_slow_steps() -> None:
+                told: dict[tuple[str, str, float], float] = {}
+                while True:
+                    await asyncio.sleep(SLOW_STEP_CHECK_SECONDS)
+                    if not runtime.resume_gate.is_set():
+                        continue
+                    now = time.time()
+                    for page_id, (position, phase, since) in list(active_steps.items()):
+                        waited = now - since
+                        key = (page_id, phase, since)
+                        if waited >= SLOW_STEP_SECONDS and now - told.get(key, 0) >= 60:
+                            told[key] = now
+                            logging.getLogger(__name__).warning(slow_step_message(position, phase, waited))
 
             async def process_page(page_ref: dict[str, Any]) -> None:
                 nonlocal completed
@@ -386,6 +423,7 @@ class JobManager:
                             now = time.time()
                             residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
                             current_phase_name, phase_start = phase, now
+                            active_steps[_page_id] = (positions.get(_page_id, 0), phase, now)
                             await runtime.park()
                             if runtime.cancellation.is_set():
                                 raise asyncio.CancelledError
@@ -436,9 +474,11 @@ class JobManager:
                             self.storage.update_job_page(job_id, page_id, "failed", message)
                             await self._emit(job_id, page_id, "failed", None, message, extra={"durationMs": duration_ms})
                         finally:
+                            active_steps.pop(page_id, None)
                             runtime.leave_page()
 
             tasks = [asyncio.create_task(process_page(page_ref)) for page_ref in pages]
+            watcher = asyncio.create_task(watch_slow_steps())
             try:
                 await asyncio.gather(*tasks)
             except asyncio.CancelledError:
@@ -447,6 +487,7 @@ class JobManager:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
             finally:
+                watcher.cancel()
                 if session is not None:
                     await session.close()
             final = "failed" if any(page["state"] == "failed" for page in self.get(job_id)["pages"]) else "completed"

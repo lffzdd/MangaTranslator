@@ -5,7 +5,7 @@ import { Select } from "@/ui/Select";
 import { PhaseTimingBar } from "./PhaseTimingBar";
 import { LabCredentialPicker } from "./LabCredentialPicker";
 import { describeChanges, type SettingChange } from "./TrialSettings";
-import { stageOfPhase } from "./TrialRunCard";
+import { RUN_STEPS, stageOfPhase } from "./TrialRunCard";
 import { AIDiagnosisModal, type AIDiagnosisResult } from "./AIDiagnosisModal";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
@@ -32,7 +32,7 @@ import { ALL_ROWS, changedKeys, type SettingRow } from "@/screens/settings/schem
 import { SettingRowControl } from "@/screens/settings/SettingRowControl";
 import { FALLBACK_FONTS } from "@/config";
 import { loadLabTrials } from "@/utils/labTrials";
-import { STAGE_BY_ID } from "@/pipeline/stages";
+import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import {
   MAX_BENCH_RUNS,
   averageSteps,
@@ -96,6 +96,27 @@ function phaseName(phase: string): string {
   if (!stage) return phase;
   const s = STAGE_BY_ID[stage];
   return stage === "prepare" ? s.name : `${s.n} ${s.name}`;
+}
+
+/** A page while it runs: the step it is on and since when (ms). */
+interface PageStep {
+  stage: StageId;
+  since: number;
+}
+
+/** A step this long is called out: the page may be stuck rather than slow. */
+const SLOW_STEP_MS = 30_000;
+
+/** A step's name for a page while it runs. */
+function stepName(stage: StageId): string {
+  if (stage === "prepare") return "读图、准备模型";
+  return STAGE_BY_ID[stage].name;
+}
+
+/** How long the rest of a run should take, from how fast pages have been finishing. */
+function remainingMs(elapsed: number, finished: number, total: number): number | null {
+  if (finished === 0 || finished >= total) return null;
+  return (elapsed / finished) * (total - finished);
 }
 
 function slowestStep(page: BenchPage): { phase: string; ms: number } | null {
@@ -272,7 +293,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     run: BenchRun;
     startedAt: number;
     started: Set<number>;
-    phase: string | null;
+    /** The pages being worked on now, and their step. */
+    steps: Map<number, PageStep>;
   }
   const [live, setLive] = useState<Live | null>(null);
   const liveRef = useRef<Live | null>(null);
@@ -340,7 +362,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
         error: null,
       })),
     };
-    const state: Live = { run: draft, startedAt, started: new Set(), phase: null };
+    const state: Live = { run: draft, startedAt, started: new Set(), steps: new Map() };
     liveRef.current = state;
     setLive({ ...state });
     setSelectedRunId(runId);
@@ -381,6 +403,9 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
           if (index === undefined) return;
           const current = liveRef.current;
           if (!current) return;
+          if (event.phase === "completed" || event.phase === "failed") {
+            current.steps.delete(index);
+          }
           if (event.phase === "completed") {
             update((run) => ({
               ...run,
@@ -413,7 +438,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
             }));
           } else {
             current.started.add(index);
-            if (stageOfPhase(event.phase)) current.phase = event.phase;
+            const stage = stageOfPhase(event.phase);
+            if (stage && current.steps.get(index)?.stage !== stage) current.steps.set(index, { stage, since: Date.now() });
             setLive({ ...current });
           }
         },
@@ -789,7 +815,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
           ) : (
             <RunView
               run={shown}
-              live={live?.run.id === shown.id ? { startedAt: live.startedAt, started: live.started.size, phase: live.phase, now } : null}
+              live={live?.run.id === shown.id ? { startedAt: live.startedAt, started: live.started, steps: live.steps, now } : null}
               pictures={pictures}
               wantPicture={wantPicture}
               onOpenPage={(index) => setLightbox({ index, view: "result" })}
@@ -826,7 +852,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
             <RunCard
               run={live.run}
               selected={selectedRunId === live.run.id}
-              live={{ started: live.started.size, phase: live.phase, elapsed: now - live.startedAt }}
+              live={{ started: live.started.size, steps: live.steps, elapsed: now - live.startedAt, now }}
               onSelect={() => setSelectedRunId(live.run.id)}
               onStop={handleStop}
             />
@@ -901,7 +927,7 @@ const RunCard: React.FC<{
   run: BenchRun;
   selected: boolean;
   comparing?: boolean;
-  live?: { started: number; phase: string | null; elapsed: number };
+  live?: { started: number; steps: Map<number, PageStep>; elapsed: number; now: number };
   onSelect: () => void;
   onStop?: () => void;
   onDelete?: () => void;
@@ -964,6 +990,10 @@ const RunCard: React.FC<{
           <div className="flex items-center justify-between gap-2 text-xs text-ink2">
             <span className="tabular-nums">
               做完 {done + failed}/{run.total} 页 · {duration(live.elapsed)}
+              {(() => {
+                const left = remainingMs(live.elapsed, done + failed, run.total);
+                return left != null ? ` · 约还要 ${duration(left)}` : "";
+              })()}
             </span>
             {onStop && (
               <button
@@ -978,7 +1008,25 @@ const RunCard: React.FC<{
               </button>
             )}
           </div>
-          {live.phase && <div className="text-xs text-ink2">现在：{phaseName(live.phase)}</div>}
+          {live.steps.size > 0 ? (
+            <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
+              {[...live.steps.entries()]
+                .sort((a, b) => a[0] - b[0])
+                .map(([index, step]) => {
+                  const ms = live.now - step.since;
+                  const slow = ms > SLOW_STEP_MS;
+                  return (
+                    <li key={index} className={`flex gap-1.5 tabular-nums ${slow ? "font-semibold text-warn" : "text-ink2"}`}>
+                      <span className="shrink-0 text-ink">第 {run.pages[index]?.pageNumber} 页</span>
+                      <span className="min-w-0 flex-1 truncate">{stepName(step.stage)}</span>
+                      <span className="shrink-0">{slow ? `已等 ${duration(ms)}` : duration(ms)}</span>
+                    </li>
+                  );
+                })}
+            </ul>
+          ) : (
+            done + failed === 0 && <div className="text-xs text-ink2">正在开始…</div>
+          )}
         </div>
       ) : (
         <>
@@ -999,7 +1047,7 @@ const RunCard: React.FC<{
 /** One run: how fast, where the time went, which pages were slow, and every page's result. */
 const RunView: React.FC<{
   run: BenchRun;
-  live: { startedAt: number; started: number; phase: string | null; now: number } | null;
+  live: { startedAt: number; started: Set<number>; steps: Map<number, PageStep>; now: number } | null;
   pictures: Map<string, string>;
   wantPicture: (runId: string, index: number) => void;
   onOpenPage: (index: number) => void;
@@ -1027,21 +1075,36 @@ const RunView: React.FC<{
     <div className="mx-auto max-w-[1100px] space-y-6">
       {/* The numbers */}
       <div className="grid grid-cols-3 gap-3">
-        <Stat label={live ? "已经跑了" : "一共用了"} value={duration(wall)} note={`${run.total} 页`} />
+        <Stat
+          label={live ? "已经跑了" : "一共用了"}
+          value={duration(wall)}
+          note={(() => {
+            const left = live ? remainingMs(wall, finished.length + failed.length, run.total) : null;
+            return left != null ? `约还要 ${duration(left)}` : `${run.total} 页`;
+          })()}
+        />
         <Stat
           label="平均每页"
           value={duration(per)}
           note={
             avgPage != null
               ? `单看一页，从开始到做完 ${duration(avgPage)}${avgWait > 0 ? `，其中排队 ${duration(avgWait)}` : ""}`
-              : "等第一页做完"
+              : live
+                ? "正在准备模型，第一页会久一点"
+                : "没有做完的页"
           }
           strong
         />
         <Stat
           label="做完"
           value={`${finished.length} / ${run.total} 页`}
-          note={failed.length > 0 ? `${failed.length} 页失败` : live ? `已开始 ${live.started} 页` : "没有失败"}
+          note={
+            failed.length > 0
+              ? `${failed.length} 页失败`
+              : live
+                ? `正在做 ${live.steps.size} 页 · 排队 ${Math.max(0, run.total - finished.length - live.started.size)} 页`
+                : "没有失败"
+          }
           warn={failed.length > 0}
         />
       </div>
@@ -1052,7 +1115,7 @@ const RunView: React.FC<{
         {Object.keys(steps).length > 0 ? (
           <PhaseTimingBar phaseBreakdown={steps} showLegend />
         ) : (
-          <p className="m-0 text-[13px] text-ink2">等第一页做完。</p>
+          <p className="m-0 text-[13px] text-ink2">{live ? "第一页做完后开始算，之后每做完一页更新一次。" : "没有做完的页。"}</p>
         )}
       </section>
 
@@ -1092,11 +1155,14 @@ const RunView: React.FC<{
 
       {/* Every page */}
       <section className="space-y-2">
-        <h3 className="m-0 text-[13px] font-bold text-ink">每一页的成品</h3>
+        <h3 className="m-0 text-[13px] font-bold text-ink">{live ? "每一页" : "每一页的成品"}</h3>
         <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(120px, 1fr))" }}>
           {run.pages.map((page) => {
             const url = pictures.get(`${run.id}:${page.index}`);
             const pending = page.durationMs == null && !page.error;
+            const step = pending ? live?.steps.get(page.index) : undefined;
+            const stepMs = step && live ? live.now - step.since : 0;
+            const slow = stepMs > SLOW_STEP_MS;
             return (
               <button
                 key={page.index}
@@ -1106,16 +1172,26 @@ const RunView: React.FC<{
                 className="group flex flex-col gap-1 text-left disabled:cursor-default"
               >
                 <div
-                  className={`flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-lg border bg-panel ${
-                    page.error ? "border-accent/50" : "border-line group-hover:border-main"
+                  className={`flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-lg border ${
+                    page.error
+                      ? "border-accent/50 bg-panel"
+                      : step
+                        ? slow
+                          ? "border-warn bg-warn-soft ring-1 ring-warn"
+                          : "border-main bg-main-soft/30 ring-1 ring-main"
+                        : pending && live
+                          ? "border-dashed border-line bg-sunk"
+                          : "border-line bg-panel group-hover:border-main"
                   }`}
                 >
                   {url ? (
                     <img src={url} alt="" className="h-full w-full object-contain" />
                   ) : page.error ? (
                     <Icon icon="carbon:warning-alt" className="h-6 w-6 text-accent-ink" />
+                  ) : step ? (
+                    <PageStepTile stage={step.stage} ms={stepMs} slow={slow} />
                   ) : pending ? (
-                    <span className="text-xs text-ink2">{live ? "还没做完" : "没跑到"}</span>
+                    <span className="text-xs text-ink2">{live ? (live.started.has(page.index) ? "开始了" : "排队中") : "没跑到"}</span>
                   ) : (
                     <span className="text-xs text-ink2">…</span>
                   )}
@@ -1141,6 +1217,30 @@ const RunView: React.FC<{
           </button>
         </div>
       )}
+    </div>
+  );
+};
+
+/** A page tile while the page runs: its step, how far along, and for how long. */
+const PageStepTile: React.FC<{ stage: StageId; ms: number; slow: boolean }> = ({ stage, ms, slow }) => {
+  const at = RUN_STEPS.findIndex((s) => s.stage === stage);
+  return (
+    <div className="flex w-full flex-col items-center gap-2 px-3 text-center">
+      <span className={`text-[11px] tabular-nums ${slow ? "text-warn" : "text-ink2"}`}>
+        第 {at + 1} 步 / 共 {RUN_STEPS.length} 步
+      </span>
+      <span className={`text-[13px] font-semibold ${slow ? "text-warn" : "text-main"}`}>{stepName(stage)}</span>
+      <div className="flex w-full gap-0.5">
+        {RUN_STEPS.map((s, i) => (
+          <span
+            key={s.stage}
+            className={`h-1 flex-1 rounded-full ${i < at ? "bg-main" : i === at ? (slow ? "bg-warn" : "bg-main/50") : "bg-line"}`}
+          />
+        ))}
+      </div>
+      <span className={`text-xs tabular-nums ${slow ? "font-semibold text-warn" : "text-ink2"}`}>
+        {slow ? `已等 ${duration(ms)}` : duration(ms)}
+      </span>
     </div>
   );
 };
