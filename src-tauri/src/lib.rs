@@ -1007,6 +1007,9 @@ fn spawn_backend_once(
     let port_text = port.to_string();
     let model_dir_text = model_dir.to_string_lossy().into_owned();
     let data_dir_text = app_data_dir.to_string_lossy().into_owned();
+    // The engine runs in its own process group, so a Ctrl+C or a killed app
+    // never reaches it: it watches this pid and exits once the app is gone.
+    let parent_pid_text = std::process::id().to_string();
     let mut command = Command::new(python);
     command
         .current_dir(root)
@@ -1023,6 +1026,8 @@ fn spawn_backend_once(
             &data_dir_text,
             "--model-dir",
             &model_dir_text,
+            "--parent-pid",
+            &parent_pid_text,
         ]);
     #[cfg(unix)]
     {

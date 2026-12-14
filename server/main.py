@@ -4,6 +4,8 @@ import argparse
 import os
 import secrets
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -23,6 +25,12 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=int(os.getenv("MT_PARENT_PID") or 0) or None,
+        help="Exit when this process (the desktop app) is gone.",
+    )
+    parser.add_argument(
         "--device",
         choices=("auto", "cpu", "gpu", "limited"),
         default="limited",
@@ -39,6 +47,42 @@ def build_app(args: argparse.Namespace):
     )
 
 
+def parent_alive(pid: int) -> bool:
+    """Whether the app that started the engine still runs (and is still its parent)."""
+    if os.getppid() != pid:
+        # Reparented: the app is gone even if its pid was reused.
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def watch_parent(pid: int, server, interval: float = 2.0, grace: float = 30.0) -> threading.Thread:
+    """Shuts the engine down when the desktop app is gone.
+
+    The app starts the engine in its own process group (so it can stop it as a
+    group), which means a Ctrl+C in a terminal, or the app being killed, never
+    reaches the engine. Without this it keeps running on its own.
+    """
+
+    def run() -> None:
+        while parent_alive(pid):
+            time.sleep(interval)
+        print(f"[engine] the desktop app (pid {pid}) is gone; shutting down", flush=True)
+        server.should_exit = True
+        # A shutdown stuck behind work in progress must not leave the engine behind.
+        time.sleep(grace)
+        os._exit(0)
+
+    thread = threading.Thread(target=run, name="parent-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 if __name__ != "__main__":
     # ASGI discovery path for local development (`uvicorn server.main:app`).
     app = create_app(nonce=os.getenv("MT_WEB_NONCE"))
@@ -50,4 +94,6 @@ else:
     config = uvicorn.Config(asgi_app, host=arguments.host, port=arguments.port)
     uvicorn_server = uvicorn.Server(config)
     asgi_app.state.uvicorn_server = uvicorn_server
+    if arguments.parent_pid:
+        watch_parent(arguments.parent_pid, uvicorn_server)
     uvicorn_server.run()

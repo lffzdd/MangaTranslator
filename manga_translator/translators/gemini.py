@@ -22,6 +22,14 @@ _RETRY_DELAY_RE = re.compile(
 )
 
 
+def _is_timeout(error: BaseException) -> bool:
+    """A request that got no answer in time, whichever layer noticed it."""
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+        return True
+    names = {cls.__name__ for cls in type(error).__mro__}
+    return any("Timeout" in name for name in names)
+
+
 def _parse_retry_delay_seconds(msg: str) -> Optional[float]:
     match = _RETRY_DELAY_RE.search(msg or "")
     if not match:
@@ -125,8 +133,13 @@ NRML='\033[0m' # Revert to Normal formatting
 class GeminiTranslator(CommonGPTTranslator):
     _INVALID_REPEAT_COUNT = 0  # 现在这个参数没意义了
     _MAX_REQUESTS_PER_MINUTE = 9999  # 无RPM限制
-    _TIMEOUT = 40  # 在重试之前等待服务器响应的时间（秒）
+    # How long one request may wait for an answer before it is retried (seconds).
+    # Without it a request the server never answers waits forever and holds a
+    # translation slot, so every page behind it stops. Thinking models can take
+    # a while on a full page, hence not shorter.
+    _TIMEOUT = 90
     _RETRY_ATTEMPTS = 3  # 在放弃之前重试错误请求的次数
+    _TIMEOUT_RETRY_PAUSE = 2  # seconds between a timed-out request and its retry
     _TIMEOUT_RETRY_ATTEMPTS = 3  # 在放弃之前重试超时请求的次数
     _RATELIMIT_RETRY_ATTEMPTS = 5  # 遇到每分钟 RPM 429 限流时的最大等待重试次数
 
@@ -227,13 +240,18 @@ class GeminiTranslator(CommonGPTTranslator):
                 self.logger.warning(f"Could not initialize default Gemini client from environment: {e}")
 
     def _init_client(self, api_key: str):
-        self.client = genai.Client(api_key=api_key)
+        # The SDK's own calls (some synchronous) stop waiting after _TIMEOUT too.
+        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=int(self._TIMEOUT * 1000)))
         self._current_api_key = api_key
         # Defer the network model-capability lookup to async `_ensure_capabilities`
         # so `parse_args()` never blocks the asyncio event loop.
         self._capabilities_model = None
         self._canUseCache = False
         self.templateCache = None
+
+    async def _generate(self, **kwargs):
+        """One generate_content request that gives up after _TIMEOUT."""
+        return await asyncio.wait_for(self.client.aio.models.generate_content(**kwargs), timeout=self._TIMEOUT * 1.05)
 
     async def _ensure_capabilities(self):
         self._ensure_client()
@@ -445,6 +463,7 @@ class GeminiTranslator(CommonGPTTranslator):
             parse_attempt = 0
             server_error_attempt = 0
             rate_limit_attempt = 0
+            timeout_attempt = 0
             while True:
                 try:
                     await self._wait_for_cooldown()
@@ -537,6 +556,14 @@ class GeminiTranslator(CommonGPTTranslator):
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
+                    if _is_timeout(e):
+                        timeout_attempt += 1
+                        if timeout_attempt >= self._TIMEOUT_RETRY_ATTEMPTS:
+                            self.logger.error(f'Gemini did not answer within {self._TIMEOUT}s, {timeout_attempt} times in a row, on model {self.model}')
+                            raise TimeoutError(f'Gemini 连续 {timeout_attempt} 次在 {self._TIMEOUT} 秒内没有回应（模型 {self.model}）') from e
+                        self.logger.warning(f'Gemini did not answer within {self._TIMEOUT}s; retrying (attempt {timeout_attempt}/{self._TIMEOUT_RETRY_ATTEMPTS})')
+                        await asyncio.sleep(self._TIMEOUT_RETRY_PAUSE)
+                        continue
                     parse_attempt += 1
                     self.logger.error(f'Error during translation attempt: {e}')
                     if parse_attempt >= RETRY_ATTEMPTS:
@@ -625,7 +652,7 @@ class GeminiTranslator(CommonGPTTranslator):
                             '\n------------'
                         )
 
-        response = await self.client.aio.models.generate_content(
+        response = await self._generate(
                                                 model=self.model,
                                                 contents=messages,
                                                 config=types.GenerateContentConfig(
@@ -740,7 +767,7 @@ class _GeminiTranslator_json (_CommonGPTTranslator_JSON):
                             '\n------------'
                         )
         
-        response = await self.translator.client.aio.models.generate_content(model=self.translator.model,
+        response = await self.translator._generate(model=self.translator.model,
                                                                             contents=messages,
                                                                             config=types.GenerateContentConfig(
                                                                                 **config_kwargs

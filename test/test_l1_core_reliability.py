@@ -189,6 +189,49 @@ class CoreL1ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             await translator._request_translation("CHS", "<|1|>hello")
         self.assertIn("safety filter", str(ctx.exception).lower())
 
+    async def test_gemini_request_gives_up_when_the_server_never_answers(self) -> None:
+        from types import SimpleNamespace
+        from manga_translator.translators.gemini import GeminiTranslator
+
+        translator = object.__new__(GeminiTranslator)
+        translator._TIMEOUT = 0.05
+
+        class SilentModels:
+            async def generate_content(self, **_kwargs):
+                await asyncio.sleep(3600)
+
+        translator.client = SimpleNamespace(aio=SimpleNamespace(models=SilentModels()))
+        with self.assertRaises(asyncio.TimeoutError):
+            await translator._generate(model="m", contents=[], config=None)
+
+    async def test_gemini_retries_timeouts_then_fails_the_batch(self) -> None:
+        from manga_translator.translators.gemini import GeminiTranslator
+
+        translator = object.__new__(GeminiTranslator)
+        translator.logger = logging.getLogger("test.gemini")
+        translator.model = "gemini-2.5-flash"
+        translator.config = None
+        translator._config_key = "gemini"
+        translator._custom_temperature = 0.3
+        translator._capabilities_model = translator.model
+        translator._TIMEOUT = 0.05
+        translator._TIMEOUT_RETRY_PAUSE = 0
+        translator._cooldown_until = 0
+        translator._ensure_client = lambda: None
+        translator._assemble_prompts = lambda _f, _t, queries: iter([("<|1|>" + queries[0], 1)])
+        calls = 0
+
+        async def never_answers(_to, _prompt):
+            nonlocal calls
+            calls += 1
+            raise asyncio.TimeoutError()
+
+        translator._request_translation = never_answers
+        with self.assertRaises(TimeoutError) as ctx:
+            await translator._translate("auto", "CHS", ["hello"])
+        self.assertEqual(calls, translator._TIMEOUT_RETRY_ATTEMPTS)
+        self.assertIn("没有回应", str(ctx.exception))
+
     def test_complete_mask_returns_none_when_textlines_empty(self) -> None:
         from manga_translator.mask_refinement.text_mask_utils import complete_mask
 
