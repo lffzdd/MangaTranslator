@@ -507,7 +507,7 @@ export const InpaintInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({
           alt=""
           width={width}
           height={height}
-          className={`block ${big ? "max-h-[calc(100vh-360px)] w-auto max-w-full" : "h-auto w-full"}`}
+          className={`mx-auto block ${big ? "max-h-[calc(100vh-360px)] w-auto max-w-full" : "h-auto w-full"}`}
         />
       ),
       caption: <>模型只重画洞里的像素，洞外保持原样。</>,

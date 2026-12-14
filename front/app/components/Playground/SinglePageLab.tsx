@@ -6,8 +6,26 @@ import { PhaseTimingBar } from "./PhaseTimingBar";
 import { LabCredentialPicker } from "./LabCredentialPicker";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
-import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
-import { commandJob, createTranslationJob, streamJobEvents, fetchPageBlob, fetchPageStep, getPageRegions, uploadPage, removePage, type ReadyBackend } from "@/api/client";
+import type {
+  ComicProject,
+  ProjectVolume,
+  QueuedFile,
+  CredentialBinding,
+  PresetProfile,
+  TranslationSettings,
+  TranslatorKey,
+} from "@/types";
+import {
+  commandJob,
+  createTranslationJob,
+  streamJobEvents,
+  fetchPageBlob,
+  fetchPageStep,
+  getPageRegions,
+  uploadPage,
+  removePage,
+  type ReadyBackend,
+} from "@/api/client";
 import { StepViewer, maskToOverlay, type TrialSteps } from "./StepViewer";
 import type { DetectionTrace } from "./StepInside";
 import { sampleFile } from "./PipelineSample";
@@ -100,13 +118,7 @@ interface SinglePageLabProps {
   request?: { stage: StageId; withSample: boolean; nonce: number } | null;
 }
 
-export const SinglePageLab: React.FC<SinglePageLabProps> = ({
-  onExplain,
-  request,
-  backend,
-  projects,
-  activeProjectId,
-}) => {
+export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request, backend, projects, activeProjectId }) => {
   // Shared by both lab tabs, so switching tabs keeps the same layout.
   const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
   const { currentSettings, activeKeyProfileId } = useSettings();
@@ -175,13 +187,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   };
 
   const trialCredentialHandle = credentialFor(trialCredential, trialTranslator);
-  const trialReadiness = getTranslationReadiness(
-    pipelineMode,
-    trialTranslator,
-    trialCredentialHandle,
-    trialModel,
-    { requireModel: false, locationLabel: "左侧参数" }
-  );
+  const trialReadiness = getTranslationReadiness(pipelineMode, trialTranslator, trialCredentialHandle, trialModel, {
+    requireModel: false,
+    locationLabel: "左侧参数",
+  });
 
   // Source image selection
   const [sourceFile, setSourceFile] = useState<File | Blob | null>(null);
@@ -189,11 +198,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string | null>(null);
 
   // Project & volume page picker (prefer first project that actually has pages)
-  const defaultProjectId =
-    activeProjectId ||
-    projects.find((p) => (p.pageCount || 0) > 0)?.id ||
-    projects[0]?.id ||
-    "";
+  const defaultProjectId = activeProjectId || projects.find((p) => (p.pageCount || 0) > 0)?.id || projects[0]?.id || "";
   const [selectedProjectId, setSelectedProjectId] = useState<string>(defaultProjectId);
   const [projectVolumes, setProjectVolumes] = useState<ProjectVolume[]>([]);
   const [selectedVolumeId, setSelectedVolumeId] = useState<string>("");
@@ -384,7 +389,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           pageIndex: 0,
           name: sourceFileName,
         },
-        sourceFile
+        sourceFile,
       );
       uploaded = true;
 
@@ -424,13 +429,14 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               const at = Date.now();
               const previous = currentStage;
               currentStage = stage;
-              setLive((run) =>
-                run && {
-                  ...run,
-                  current: stage,
-                  started: { ...run.started, [stage]: at },
-                  ended: previous ? { ...run.ended, [previous]: at } : run.ended,
-                }
+              setLive(
+                (run) =>
+                  run && {
+                    ...run,
+                    current: stage,
+                    started: { ...run.started, [stage]: at },
+                    ended: previous ? { ...run.ended, [previous]: at } : run.ended,
+                  },
               );
             }
           }
@@ -447,7 +453,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             failureMessage = event.error;
           }
         },
-        controller.signal
+        controller.signal,
       );
 
       if (jobFailed || failureMessage) {
@@ -491,7 +497,12 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         const maskOverlayUrl = mask ? await maskToOverlay(mask) : null;
         if (maskOverlayUrl) blobUrlsRef.current.add(maskOverlayUrl);
         const baseUrl = keep(base);
-        const trace = candidates ? ((await candidates.text().then(JSON.parse).catch(() => null)) as DetectionTrace | null) : null;
+        const trace = candidates
+          ? ((await candidates
+              .text()
+              .then(JSON.parse)
+              .catch(() => null)) as DetectionTrace | null)
+          : null;
         steps = {
           canvas: regions?.canvas ?? null,
           regions: (regions?.regions ?? []).map((r) => ({
@@ -522,7 +533,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         // Steps before the rerun were reused: keep the parent's times for them.
         const reused = STAGE_ORDER.slice(0, STAGE_ORDER.indexOf(rerun.stage)).flatMap((stage) => ENGINE_PHASES[stage]);
         const earlier = Object.fromEntries(
-          Object.entries(rerun.parent.phaseBreakdown).filter(([phase]) => reused.includes(phase) && phase !== "decode")
+          Object.entries(rerun.parent.phaseBreakdown).filter(([phase]) => reused.includes(phase) && phase !== "decode"),
         );
         phaseBreakdown = { ...earlier, ...phaseBreakdown };
       }
@@ -533,10 +544,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         createdAt: Date.now(),
         label: runLabel,
         stoppedAfter: stopAfter,
-        configSummary:
-          trialChanges.length === 0
-            ? `${baseline.name}，未改动`
-            : trialChanges.map((c) => `${c.label} ${c.to}`).join(" · "),
+        configSummary: trialChanges.length === 0 ? `${baseline.name}，未改动` : trialChanges.map((c) => `${c.label} ${c.to}`).join(" · "),
         baselineName: baseline.name,
         changes: trialChanges,
         settings: trialSettings,
@@ -568,7 +576,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               ended: currentStage ? { ...run.ended, [currentStage]: at } : run.ended,
               failed: { stage: currentStage, message: msg, canceled },
             }
-          : run
+          : run,
       );
       if (!runningJob.current) setRunError(msg);
     } finally {
@@ -593,7 +601,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
     const candidates = [changed, next].filter((stage): stage is StageId => !!stage && !!ENGINE_STAGE[stage]);
     if (candidates.length === 0) return null;
     const stage = candidates.reduce((a, b) => (STAGE_ORDER.indexOf(a) <= STAGE_ORDER.indexOf(b) ? a : b));
-    return { parent: activeSnapshot, stage, continues: stage === next && (!changed || STAGE_ORDER.indexOf(changed) >= STAGE_ORDER.indexOf(stage)) };
+    return {
+      parent: activeSnapshot,
+      stage,
+      continues: stage === next && (!changed || STAGE_ORDER.indexOf(changed) >= STAGE_ORDER.indexOf(stage)),
+    };
   }, [activeSnapshot, sourceFile, trial]);
   const stopTrial = () => {
     if (!runningJob.current || backend.status !== "ready") return;
@@ -604,145 +616,163 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   const compareSnapshot = snapshots.find((s) => s.id === compareSnapshotId) || null;
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-sunk select-none">
-      {/* Left Control & Tuning Panel */}
-      <div
-        style={{ width: column.width }}
-        className="relative border-r border-line bg-panel flex flex-col shrink-0 overflow-hidden"
-      >
+    // Three columns, each its own block: header / body / footer. The columns
+    // share the grid's three rows (subgrid), so headers and footers line up
+    // across them whatever their content.
+    <div
+      className="grid flex-1 overflow-hidden bg-sunk select-none"
+      style={{ gridTemplateColumns: `${column.width}px minmax(0, 1fr) 18rem`, gridTemplateRows: "auto minmax(0, 1fr) auto" }}
+    >
+      {/* Left: the page and the settings to run with */}
+      <div className="relative row-span-3 grid min-h-0 grid-rows-subgrid overflow-hidden border-r border-line bg-panel">
         <ResizeEdge {...column.edgeProps} inside label="调整左栏宽度" />
-        <div className="shrink-0 border-b border-line px-4 py-3.5">
-          <h2 className="m-0 text-[15px] font-bold text-ink">单页试跑</h2>
-          <p className="mt-0.5 text-[13px] text-ink2">换一组参数跑一页，和原图或上一次结果对比画面与耗时。</p>
+        <div
+          className="flex min-w-0 items-baseline gap-2 border-b border-line px-4 py-2"
+          title="换一组参数跑一页，和原图或上一次结果对比画面与耗时。"
+        >
+          <h2 className="m-0 shrink-0 self-center text-[15px] font-bold text-ink">单页试跑</h2>
+          <p className="m-0 min-w-0 self-center truncate text-[13px] text-ink2">换一组参数跑一页，对比画面与耗时</p>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* Source page */}
-        <div className="space-y-2.5 border-b border-line px-4 py-3.5">
-          <div className="text-[13px] font-bold text-ink">1　选一页</div>
+        <div className="flex min-h-0 flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {/* Source page */}
+            <div className="space-y-2.5 border-b border-line px-4 py-3.5">
+              <div className="text-[13px] font-bold text-ink">1　选一页</div>
 
-          {projects.length > 0 && (
-            <div className="space-y-1.5">
-              <Select
-                size="sm"
-                aria-label="作品"
-                value={selectedProjectId}
-                onChange={setSelectedProjectId}
-                options={projects.map((p) => ({ value: p.id, label: `${p.title}（${p.pageCount || 0} 页）` }))}
-              />
-              {projectVolumes.length > 1 && (
-                <Select
-                  size="sm"
-                  aria-label="卷"
-                  value={selectedVolumeId}
-                  onChange={setSelectedVolumeId}
-                  options={projectVolumes.map((vol, idx) => ({
-                    value: vol.id,
-                    label: `${volumeLabel(vol.name, idx)}（${vol.pageCount} 页）`,
-                    hint: volumeLabel(vol.name, idx) !== vol.name ? vol.name : undefined,
-                  }))}
-                />
+              {projects.length > 0 && (
+                <div className="space-y-1.5">
+                  <Select
+                    size="sm"
+                    aria-label="作品"
+                    value={selectedProjectId}
+                    onChange={setSelectedProjectId}
+                    options={projects.map((p) => ({ value: p.id, label: `${p.title}（${p.pageCount || 0} 页）` }))}
+                  />
+                  {projectVolumes.length > 1 && (
+                    <Select
+                      size="sm"
+                      aria-label="卷"
+                      value={selectedVolumeId}
+                      onChange={setSelectedVolumeId}
+                      options={projectVolumes.map((vol, idx) => ({
+                        value: vol.id,
+                        label: `${volumeLabel(vol.name, idx)}（${vol.pageCount} 页）`,
+                        hint: volumeLabel(vol.name, idx) !== vol.name ? vol.name : undefined,
+                      }))}
+                    />
+                  )}
+                  {isLoadingPages ? (
+                    <div className="px-1 py-1 text-xs text-ink2">正在读取页面…</div>
+                  ) : projectPages.length > 0 ? (
+                    <Select
+                      size="sm"
+                      aria-label="页"
+                      value={selectedPageId}
+                      placeholder="选一页"
+                      onChange={handlePickProjectPage}
+                      options={projectPages.map((p, idx) => ({ value: p.id, label: `第 ${idx + 1} 页`, hint: p.file.name }))}
+                    />
+                  ) : (
+                    <div className="px-1 py-0.5 text-xs text-ink2">这一卷还没有页面</div>
+                  )}
+                </div>
               )}
-              {isLoadingPages ? (
-                <div className="px-1 py-1 text-xs text-ink2">正在读取页面…</div>
-              ) : projectPages.length > 0 ? (
+
+              {/* Or a picture from disk */}
+              <label
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={handleDrop}
+                className="flex cursor-pointer items-center gap-2.5 rounded-[10px] border border-dashed border-line px-3 py-2.5 text-[13px] text-ink2 transition hover:border-main hover:text-ink"
+              >
+                <input type="file" accept="image/*" onChange={handleFileInput} className="sr-only" />
+                <Icon icon="carbon:cloud-upload" className="h-4 w-4 flex-none" />
+                {sourceFile && !selectedPageId ? (
+                  <span className="min-w-0 truncate">
+                    正在用：<span className="font-bold text-ink">{sourceFileName}</span>
+                  </span>
+                ) : (
+                  <span>{projects.length > 0 ? "或者从电脑选一张图（也可以拖进来）" : "从电脑选一张图，或拖进来"}</span>
+                )}
+              </label>
+            </div>
+
+            {/* Trial settings */}
+            <div className="space-y-2.5 px-4 py-3.5">
+              <div>
+                <div className="text-[13px] font-bold text-ink">2　这次用的参数</div>
+                <div className="mt-0.5 text-xs text-ink2">全部参数都能改，只影响试跑，不改作品的设置。</div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-ink2">从哪套参数开始</span>
                 <Select
                   size="sm"
-                  aria-label="页"
-                  value={selectedPageId}
-                  placeholder="选一页"
-                  onChange={handlePickProjectPage}
-                  options={projectPages.map((p, idx) => ({ value: p.id, label: `第 ${idx + 1} 页`, hint: p.file.name }))}
+                  aria-label="从哪套参数开始"
+                  value={baseline.id}
+                  onChange={startFrom}
+                  options={[
+                    { value: "current", label: "当前翻译参数" },
+                    ...BUILTIN_PRESETS.map((p) => ({ value: p.id, label: p.name, hint: p.description })),
+                    ...userPresets.map((p) => ({ value: p.id, label: p.name, hint: p.description ?? "我的预设" })),
+                  ]}
                 />
-              ) : (
-                <div className="px-1 py-0.5 text-xs text-ink2">这一卷还没有页面</div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className={pendingChanges.length > 0 ? "font-bold text-accent-ink" : "text-ink2"}>
+                  {pendingChanges.length > 0 ? `改了 ${pendingChanges.length} 项` : "还没有改动"}
+                </span>
+                {pendingChanges.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrial(baseline.settings);
+                      setTrialCredential(null);
+                    }}
+                    className="font-bold text-main hover:underline"
+                  >
+                    全部恢复
+                  </button>
+                )}
+              </div>
+
+              <TrialSettings
+                backend={backend}
+                value={trial}
+                baseline={baseline.settings}
+                onChange={changeSetting}
+                focus={settingsFocus}
+                disabled={isRunning}
+                keyPicker={
+                  pipelineMode === "translate" && needsManagedKey(trialTranslator) ? (
+                    <LabCredentialPicker
+                      provider={trialTranslator}
+                      value={trialCredential}
+                      onChange={setTrialCredential}
+                      preferredProfileId={activeKeyProfileId}
+                      disabled={isRunning}
+                    />
+                  ) : null
+                }
+              />
+            </div>
+          </div>
+
+          {(runError || (!trialReadiness.canStart && trialReadiness.blockedReason)) && (
+            <div className="shrink-0 space-y-2 border-t border-line/80 px-3.5 py-2.5">
+              {!trialReadiness.canStart && trialReadiness.blockedReason && (
+                <div className="text-xs text-warn bg-warn-soft p-2 rounded-lg border border-warn/30">{trialReadiness.blockedReason}</div>
+              )}
+              {runError && (
+                <div className="text-xs text-accent-ink bg-accent-soft p-2 rounded-lg border border-accent/30">试跑失败: {runError}</div>
               )}
             </div>
           )}
-
-          {/* Or a picture from disk */}
-          <label
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={handleDrop}
-            className="flex cursor-pointer items-center gap-2.5 rounded-[10px] border border-dashed border-line px-3 py-2.5 text-[13px] text-ink2 transition hover:border-main hover:text-ink"
-          >
-            <input type="file" accept="image/*" onChange={handleFileInput} className="sr-only" />
-            <Icon icon="carbon:cloud-upload" className="h-4 w-4 flex-none" />
-            {sourceFile && !selectedPageId ? (
-              <span className="min-w-0 truncate">
-                正在用：<span className="font-bold text-ink">{sourceFileName}</span>
-              </span>
-            ) : (
-              <span>{projects.length > 0 ? "或者从电脑选一张图（也可以拖进来）" : "从电脑选一张图，或拖进来"}</span>
-            )}
-          </label>
         </div>
-
-        {/* Trial settings */}
-        <div className="space-y-2.5 px-4 py-3.5">
-          <div>
-            <div className="text-[13px] font-bold text-ink">2　这次用的参数</div>
-            <div className="mt-0.5 text-xs text-ink2">全部参数都能改，只影响试跑，不改作品的设置。</div>
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-ink2">从哪套参数开始</span>
-            <Select
-              size="sm"
-              aria-label="从哪套参数开始"
-              value={baseline.id}
-              onChange={startFrom}
-              options={[
-                { value: "current", label: "当前翻译参数" },
-                ...BUILTIN_PRESETS.map((p) => ({ value: p.id, label: p.name, hint: p.description })),
-                ...userPresets.map((p) => ({ value: p.id, label: p.name, hint: p.description ?? "我的预设" })),
-              ]}
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-xs">
-            <span className={pendingChanges.length > 0 ? "font-bold text-accent-ink" : "text-ink2"}>
-              {pendingChanges.length > 0 ? `改了 ${pendingChanges.length} 项` : "还没有改动"}
-            </span>
-            {pendingChanges.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTrial(baseline.settings);
-                  setTrialCredential(null);
-                }}
-                className="font-bold text-main hover:underline"
-              >
-                全部恢复
-              </button>
-            )}
-          </div>
-
-          <TrialSettings
-            backend={backend}
-            value={trial}
-            baseline={baseline.settings}
-            onChange={changeSetting}
-            focus={settingsFocus}
-            disabled={isRunning}
-            keyPicker={
-              pipelineMode === "translate" && needsManagedKey(trialTranslator) ? (
-                <LabCredentialPicker
-                  provider={trialTranslator}
-                  value={trialCredential}
-                  onChange={setTrialCredential}
-                  preferredProfileId={activeKeyProfileId}
-                  disabled={isRunning}
-                />
-              ) : null
-            }
-          />
-        </div>
-        </div>
-
-        {/* Bottom Run Action Button (pinned outside scroll container so it never covers controls) */}
-        <div className="shrink-0 p-3.5 bg-sunk border-t border-line/80 space-y-2">
-          {rerunPlan && !isRunning && (
+        {/* Run: always two rows, so the footer keeps its height. */}
+        <div className="flex flex-col justify-center gap-2 border-t border-line bg-sunk p-3.5">
+          {rerunPlan && !isRunning ? (
             <button
               type="button"
               onClick={() => void handleRunTrial(rerunPlan)}
@@ -751,34 +781,32 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 disabled:opacity-50 text-on-main font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
             >
               <Icon icon={rerunPlan.continues ? "carbon:play" : "carbon:redo"} className="w-4 h-4 shrink-0" />
-              从「{STAGE_BY_ID[rerunPlan.stage].n} {STAGE_BY_ID[rerunPlan.stage].name}」{rerunPlan.continues ? "接着跑" : "重跑"}
+              <span className="shrink-0">
+                从「{STAGE_BY_ID[rerunPlan.stage].n} {STAGE_BY_ID[rerunPlan.stage].name}」{rerunPlan.continues ? "接着跑" : "重跑"}
+              </span>
               <span className="truncate font-normal text-on-main/75">· 沿用{rerunPlan.parent.label.split(" · ")[0]}的前几步</span>
             </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleRunTrial()}
+              disabled={!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart}
+              className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 text-on-main shadow-xs rounded-xl text-[13px] font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isRunning ? (
+                <>
+                  <Icon icon="carbon:progress-bar-round" className="w-4 h-4 animate-spin" />
+                  正在运行，进度见右侧…
+                </>
+              ) : (
+                <>
+                  <Icon icon="carbon:flash-filled" className="w-4 h-4 text-warn/70" />
+                  试跑这一页
+                </>
+              )}
+            </button>
           )}
-          <button
-            type="button"
-            onClick={() => void handleRunTrial()}
-            disabled={!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart}
-            className={`w-full rounded-xl text-[13px] font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${
-              rerunPlan && !isRunning
-                ? "py-1.5 text-main hover:bg-line/60"
-                : "py-2.5 bg-main hover:bg-main/90 active:scale-98 text-on-main shadow-xs"
-            }`}
-          >
-            {isRunning ? (
-              <>
-                <Icon icon="carbon:progress-bar-round" className="w-4 h-4 animate-spin" />
-                正在运行，进度见右侧…
-              </>
-            ) : (
-              <>
-                <Icon icon="carbon:flash-filled" className={`w-4 h-4 ${rerunPlan ? "" : "text-warn/70"}`} />
-                {rerunPlan ? "整页重跑" : "试跑这一页"}
-              </>
-            )}
-          </button>
-
-          <label className="flex items-center justify-between gap-2 text-xs text-ink2">
+          <div className="flex items-center gap-2 text-xs text-ink2">
             <span className="shrink-0">跑到</span>
             <div className="min-w-0 flex-1">
               <Select
@@ -797,26 +825,25 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
                 ]}
               />
             </div>
-          </label>
-
-          {!trialReadiness.canStart && trialReadiness.blockedReason && (
-            <div className="text-xs text-warn bg-warn-soft p-2 rounded-lg border border-warn/30">
-              {trialReadiness.blockedReason}
-            </div>
-          )}
-
-          {runError && (
-            <div className="text-xs text-accent-ink bg-accent-soft p-2 rounded-lg border border-accent/30">
-              试跑失败: {runError}
-            </div>
-          )}
+            {rerunPlan && !isRunning && (
+              <button
+                type="button"
+                onClick={() => void handleRunTrial()}
+                disabled={!sourceFile || backend.status !== "ready" || !trialReadiness.canStart}
+                title="不沿用之前的步骤，从头跑一遍"
+                className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-semibold text-main hover:bg-line/60 disabled:opacity-50"
+              >
+                整页重跑
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Center Stage & Comparison Canvas */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      {/* Center: the trial on view */}
+      <div className="row-span-3 grid min-h-0 min-w-0 grid-rows-subgrid overflow-hidden">
         {/* Top Control Bar for Comparison */}
-        <div className="min-h-12 border-b border-line bg-panel px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
+        <div className="min-h-[52px] border-b border-line bg-panel px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
           <div className="flex items-center gap-2 text-[13px] shrink-0 whitespace-nowrap">
             <span className="text-ink2 whitespace-nowrap">查看方式</span>
             <div className="flex bg-sunk p-0.5 rounded-lg border border-line/80 shrink-0">
@@ -940,10 +967,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               />
 
               {/* Foreground Layer: Compare Target (Original or Other Snapshot) */}
-              <div
-                className="absolute inset-0 overflow-hidden"
-                style={{ width: `${sliderPosition}%` }}
-              >
+              <div className="absolute inset-0 overflow-hidden" style={{ width: `${sliderPosition}%` }}>
                 <img
                   src={compareSnapshot ? compareSnapshot.resultUrl : sourcePreviewUrl}
                   alt="Compare Target"
@@ -973,9 +997,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             /* Side-by-Side Dual View */
             <div className="flex gap-4 max-h-full max-w-full items-center justify-center">
               <div className="flex flex-col items-center gap-1.5 min-w-0">
-                <span className="text-[13px] font-semibold text-ink shrink-0">
-                  {compareSnapshot ? compareSnapshot.label : "原始原图"}
-                </span>
+                <span className="text-[13px] font-semibold text-ink shrink-0">{compareSnapshot ? compareSnapshot.label : "原始原图"}</span>
                 <div className="relative shadow-md rounded-lg overflow-hidden border border-line bg-panel">
                   <img
                     src={compareSnapshot ? compareSnapshot.resultUrl : sourcePreviewUrl}
@@ -1000,49 +1022,46 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             </div>
           )}
         </div>
-
-        {/* Bottom Phase Breakdown Strip */}
-        {activeSnapshot && (
-          <div className="min-h-[84px] border-t border-line bg-panel px-4 py-2.5 flex flex-col justify-center shrink-0">
-            <div className="flex items-center justify-between gap-3 text-[13px] font-medium text-ink mb-1.5">
-              <span className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                <span className="w-2 h-2 rounded-full bg-main" />
-                <strong>{activeSnapshot.label}</strong> 耗时拆解:
-                <span className="font-mono text-main font-bold ml-1">
-                  {activeSnapshot.totalDurationMs} ms ({(activeSnapshot.totalDurationMs / 1000).toFixed(2)}s)
+        {/* Timing of the trial on view */}
+        <div className="flex min-w-0 flex-col justify-center border-t border-line bg-panel px-4 py-2.5">
+          {activeSnapshot && (
+            <div>
+              <div className="flex items-center justify-between gap-3 text-[13px] font-medium text-ink mb-1.5">
+                <span className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-main" />
+                  <strong>{activeSnapshot.label}</strong> 耗时拆解:
+                  <span className="font-mono text-main font-bold ml-1">
+                    {activeSnapshot.totalDurationMs} ms ({(activeSnapshot.totalDurationMs / 1000).toFixed(2)}s)
+                  </span>
                 </span>
-              </span>
-              <span className="text-xs text-ink truncate" title={activeSnapshot.configSummary}>
-                {activeSnapshot.configSummary}
-              </span>
+                <span className="text-xs text-ink truncate" title={activeSnapshot.configSummary}>
+                  {activeSnapshot.configSummary}
+                </span>
+              </div>
+              <PhaseTimingBar
+                phaseBreakdown={activeSnapshot.phaseBreakdown}
+                totalDurationMs={activeSnapshot.totalDurationMs}
+                showLegend={true}
+              />
             </div>
-            <PhaseTimingBar
-              phaseBreakdown={activeSnapshot.phaseBreakdown}
-              totalDurationMs={activeSnapshot.totalDurationMs}
-              showLegend={true}
-            />
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Right Session Snapshots History */}
-      <div className="w-72 border-l border-line bg-panel flex flex-col shrink-0">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
+      {/* Right: every trial */}
+      <div className="row-span-3 grid min-h-0 grid-rows-subgrid overflow-hidden border-l border-line bg-panel">
+        <div className="flex items-center justify-between border-b border-line px-4">
           <div className="text-[13px] font-bold text-ink">
             试跑记录{snapshots.length > 0 && <span className="ml-1 font-normal text-ink2">{snapshots.length}</span>}
           </div>
           {snapshots.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setSnapshots([])}
-              className="text-xs text-ink hover:text-accent-ink transition"
-            >
+            <button type="button" onClick={() => setSnapshots([])} className="text-xs text-ink hover:text-accent-ink transition">
               清空
             </button>
           )}
         </div>
 
-        <div className="p-3 overflow-y-auto space-y-2.5 flex-1">
+        <div className="min-h-0 space-y-2.5 overflow-y-auto p-3">
           {live && (
             <TrialRunCard
               run={live}
@@ -1051,99 +1070,93 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               onDismiss={isRunning ? undefined : () => setLive(null)}
             />
           )}
-          {snapshots.length === 0 ? (
-            !live && <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
-              每跑一次，这里会多一条记录：用了什么参数、花了多久、每一步各占多少时间。点一条就能在中间查看，也可以拿两次结果互相对比。记录只保留到关闭应用。
-            </div>
-          ) : (
-            snapshots.map((snap) => {
-              const isSelected = snap.id === activeSnapshotId;
-              return (
-                <div
-                  key={snap.id}
-                  onClick={() => setActiveSnapshotId(snap.id)}
-                  className={`p-3 rounded-xl border transition cursor-pointer flex flex-col gap-1.5 ${
-                    isSelected
-                      ? "border-main bg-main-soft/40 shadow-xs ring-1 ring-main"
-                      : "border-line hover:border-line bg-panel"
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[13px]">
-                    <span className="font-bold text-ink truncate">{snap.label}</span>
-                    <span className="text-xs font-semibold tabular-nums text-main">
-                      {(snap.totalDurationMs / 1000).toFixed(1)} 秒
-                    </span>
-                  </div>
-
-                  <div className="text-xs text-ink2">
-                    {snap.rerun
-                      ? `沿用${snap.rerun.parentLabel}，从「${STAGE_BY_ID[snap.rerun.from].n} ${STAGE_BY_ID[snap.rerun.from].name}」${snap.rerun.continues ? "接着跑" : "重跑"}`
-                      : `从「${snap.baselineName}」开始${snap.changes.length === 0 ? "，未改动" : ""}`}
-                    {snap.stoppedAfter && (
-                      <span className="mt-0.5 block font-semibold text-warn">
-                        停在「{STAGE_BY_ID[snap.stoppedAfter].n} {STAGE_BY_ID[snap.stoppedAfter].name}」，可以接着跑
-                      </span>
-                    )}
-                  </div>
-                  {snap.changes.length > 0 && (
-                    <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
-                      {snap.changes.map((change) => (
-                        <li key={change.label} className="flex gap-1">
-                          <span className="shrink-0 text-ink">{change.label}</span>
-                          <span className="min-w-0 truncate text-ink2" title={`${change.from} → ${change.to}`}>
-                            {change.from} → <span className="font-bold text-accent-ink">{change.to}</span>
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-
-                  <PhaseTimingBar
-                    phaseBreakdown={snap.phaseBreakdown}
-                    totalDurationMs={snap.totalDurationMs}
-                    showLegend={false}
-                  />
+          {snapshots.length === 0
+            ? !live && (
+                <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
+                  每跑一次，这里会多一条记录：用了什么参数、花了多久、每一步各占多少时间。点一条就能在中间查看，也可以拿两次结果互相对比。记录只保留到关闭应用。
                 </div>
-              );
-            })
+              )
+            : snapshots.map((snap) => {
+                const isSelected = snap.id === activeSnapshotId;
+                return (
+                  <div
+                    key={snap.id}
+                    onClick={() => setActiveSnapshotId(snap.id)}
+                    className={`p-3 rounded-xl border transition cursor-pointer flex flex-col gap-1.5 ${
+                      isSelected ? "border-main bg-main-soft/40 shadow-xs ring-1 ring-main" : "border-line hover:border-line bg-panel"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[13px]">
+                      <span className="font-bold text-ink truncate">{snap.label}</span>
+                      <span className="text-xs font-semibold tabular-nums text-main">{(snap.totalDurationMs / 1000).toFixed(1)} 秒</span>
+                    </div>
+
+                    <div className="text-xs text-ink2">
+                      {snap.rerun
+                        ? `沿用${snap.rerun.parentLabel}，从「${STAGE_BY_ID[snap.rerun.from].n} ${STAGE_BY_ID[snap.rerun.from].name}」${snap.rerun.continues ? "接着跑" : "重跑"}`
+                        : `从「${snap.baselineName}」开始${snap.changes.length === 0 ? "，未改动" : ""}`}
+                      {snap.stoppedAfter && (
+                        <span className="mt-0.5 block font-semibold text-warn">
+                          停在「{STAGE_BY_ID[snap.stoppedAfter].n} {STAGE_BY_ID[snap.stoppedAfter].name}」，可以接着跑
+                        </span>
+                      )}
+                    </div>
+                    {snap.changes.length > 0 && (
+                      <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
+                        {snap.changes.map((change) => (
+                          <li key={change.label} className="flex gap-1">
+                            <span className="shrink-0 text-ink">{change.label}</span>
+                            <span className="min-w-0 truncate text-ink2" title={`${change.from} → ${change.to}`}>
+                              {change.from} → <span className="font-bold text-accent-ink">{change.to}</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <PhaseTimingBar phaseBreakdown={snap.phaseBreakdown} totalDurationMs={snap.totalDurationMs} showLegend={false} />
+                  </div>
+                );
+              })}
+        </div>
+        {/* Keep a trial's parameters as a preset */}
+        <div className="flex flex-col justify-center border-t border-line bg-sunk p-3">
+          {/* Keep a trial's parameters as a preset for any project */}
+          {activeSnapshot && (
+            <form
+              className="space-y-1.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const name = presetName.trim();
+                if (!name) return;
+                addUserPreset(name, { ...activeSnapshot.settings, activeKeyProfileId: undefined }, "来自调参实验室");
+                setPresetName("");
+                setPresetNotice(`已保存预设「${name}」，在「翻译参数」顶部的预设里选用。`);
+              }}
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="预设名称，如：热血漫 · LaMa +20"
+                  className="flex-1 min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-[13px] text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
+                />
+                <button
+                  type="submit"
+                  disabled={!presetName.trim()}
+                  className="shrink-0 px-3 py-1.5 bg-main hover:bg-main/90 disabled:opacity-50 text-on-main rounded-lg text-[13px] font-semibold shadow-xs transition flex items-center gap-1"
+                >
+                  <Icon icon="carbon:bookmark-add" className="w-3.5 h-3.5" />
+                  存为预设
+                </button>
+              </div>
+              <p className="text-[11px] text-ink2 leading-relaxed">
+                {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在「翻译参数」顶部的预设里选用。"}
+              </p>
+            </form>
           )}
         </div>
-
-        {/* Keep a trial's parameters as a preset for any project */}
-        {activeSnapshot && (
-          <form
-            className="p-3 bg-sunk border-t border-line space-y-1.5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const name = presetName.trim();
-              if (!name) return;
-              addUserPreset(name, { ...activeSnapshot.settings, activeKeyProfileId: undefined }, "来自调参实验室");
-              setPresetName("");
-              setPresetNotice(`已保存预设「${name}」，在「翻译参数」顶部的预设里选用。`);
-            }}
-          >
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                placeholder="预设名称，如：热血漫 · LaMa +20"
-                className="flex-1 min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-[13px] text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
-              />
-              <button
-                type="submit"
-                disabled={!presetName.trim()}
-                className="shrink-0 px-3 py-1.5 bg-main hover:bg-main/90 disabled:opacity-50 text-on-main rounded-lg text-[13px] font-semibold shadow-xs transition flex items-center gap-1"
-              >
-                <Icon icon="carbon:bookmark-add" className="w-3.5 h-3.5" />
-                存为预设
-              </button>
-            </div>
-            <p className="text-[11px] text-ink2 leading-relaxed">
-              {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在「翻译参数」顶部的预设里选用。"}
-            </p>
-          </form>
-        )}
       </div>
     </div>
   );

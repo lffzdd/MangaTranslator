@@ -677,7 +677,8 @@ export const ProofView: React.FC<ProofViewProps> = ({
         className={`relative flex flex-none flex-col border-l border-line bg-panel ${bubblePanel.resizing ? "select-none" : ""}`}
       >
         <ResizeEdge {...bubblePanel.edgeProps} label="调整气泡栏宽度" />
-        <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
+        {/* Same height as the page bar, so the two bottom edges line up. */}
+        <div className="flex h-[52px] flex-none items-center gap-2 border-b border-line px-4">
           <span className="text-[15px] font-bold">{doc ? `本页 ${regions.length} 个气泡` : "本页"}</span>
           {editable && regions.length > 0 && <span className="min-w-0 truncate text-[13px] text-ink2">点页面上的气泡直接改</span>}
           <span className="flex-1" />
