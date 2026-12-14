@@ -2,7 +2,9 @@
 
 Runs one page through the real engine, once with the default settings and
 once per parameter variant, and writes what each step produced (text boxes,
-recognised text, the mask, the inpainted page, the result) into
+recognised text, the mask, the inpainted page, the result, and the inside of
+detection and mask refinement: probability map, candidate regions, text
+pixels kept or dropped, the strokes after snapping) into
 front/public/pipeline-sample/, with a manifest the explainer reads.
 
 The translation step uses a fixed text per region (the page's official
@@ -94,8 +96,10 @@ class Engine:
         step = lambda name: self.client.get(f"/v1/pages/{page_id}/steps/{name}")  # noqa: E731
         mask = step("mask")
         base = step("base")
+        kept = {name: step(name) for name in ("db", "candidates", "fragments", "crf")}
         return {
             "pageId": page_id,
+            **{name: (r.content if r.status_code == 200 else None) for name, r in kept.items()},
             "timings": self.client.app.state.storage.get_page(page_id).get("phaseBreakdown") or {},
             "regions": regions,
             "mask": mask.content if mask.status_code == 200 else None,
@@ -167,6 +171,37 @@ def save_image(data: bytes, name: str, *, mask: bool = False) -> str:
     return name
 
 
+def save_gray(data: bytes, name: str, *, smooth: bool = False) -> str:
+    """A grey map (probability, text pixels) at the sample's width, as PNG."""
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    height = round(image.shape[0] * WIDTH / image.shape[1])
+    image = cv2.resize(image, (WIDTH, height), interpolation=cv2.INTER_AREA if smooth else cv2.INTER_NEAREST)
+    ok, encoded = cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 9])
+    assert ok
+    (OUT / f"{name}.png").write_bytes(encoded.tobytes())
+    return f"{name}.png"
+
+
+def scaled_candidates(data: bytes) -> dict[str, Any]:
+    document = json.loads(data)
+    s = WIDTH / document["width"]
+    points = lambda ps: [[round(x * s), round(y * s)] for x, y in ps]  # noqa: E731
+    candidates = []
+    for c in document["candidates"]:
+        item = {"contour": points(c["contour"]), "rect": points(c["rect"]), "score": c["score"]}
+        if "box" in c:
+            item["box"] = points(c["box"])
+        else:
+            item["dropped"] = c.get("dropped", "score")
+        candidates.append(item)
+    return {
+        **{k: v for k, v in document.items() if k != "candidates"},
+        "width": WIDTH,
+        "height": round(document["height"] * s),
+        "candidates": candidates,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--image", type=Path, required=True)
@@ -203,6 +238,14 @@ def main() -> None:
             manifest["mask"] = save_image(base["mask"], "mask-30", mask=True)
             manifest["inpainted"] = save_image(base["base"], "inpainted-30")
             manifest["result"] = save_image(engine.render_with(base["pageId"], translations), "result")
+            # Inside detection and mask refinement, for 「拆开看」.
+            manifest["inside"] = {
+                "db": save_gray(base["db"], "db", smooth=True),
+                "candidates": scaled_candidates(base["candidates"]),
+                "fragments": save_gray(base["fragments"], "fragments"),
+                "crf": save_gray(base["crf"], "crf"),
+                "dilation": BASE["mask_dilation_offset"],
+            }
 
             variants: dict[str, Any] = {}
 
@@ -226,6 +269,11 @@ def main() -> None:
                     }
                 )
             variants["mask"] = {"key": "maskDilationOffset", "options": options}
+            fill = engine.run(merged({"mask_method": "fill"}))
+            variants["maskFill"] = {
+                "mask": save_image(fill["mask"], "mask-fill", mask=True),
+                "inpainted": save_image(fill["base"], "inpainted-fill"),
+            }
 
             white = engine.run(merged({"inpainter": {"inpainter": "none"}}))
             variants["inpaint"] = {
