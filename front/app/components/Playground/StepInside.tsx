@@ -422,7 +422,7 @@ export const MaskInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ fi
       view: <MapCanvas big={big} width={width} height={height} sources={[files.crfUrl, files.pageUrl]} paint={snapped} />,
       caption: (
         <>
-          留下的碎片再按原图的颜色边缘修一遍（DenseCRF），让遮罩贴住真正的笔画。如果某一行变成了实心方块，说明这一步没分清字和底色，那一行会被整块擦掉。
+          上一步的碎片很粗（模型这张图的分辨率只有原图一半左右，笔画多的字会糊成一团）。这里按原图的颜色边缘再修一遍（DenseCRF）：模型拿不准、颜色又像底色的像素被去掉，遮罩贴回真正的笔画。如果某一行还是实心方块，说明这一步没分清字和底色，那一行会被整块擦掉。
         </>
       ),
     },
