@@ -33,7 +33,14 @@ def gpu_memory() -> dict[str, int | None]:
     try:
         if torch.cuda.is_available():
             in_use, reserved = torch.cuda.memory_allocated(), torch.cuda.memory_reserved()
-            return {"inUse": int(in_use), "cached": int(max(0, reserved - in_use))}
+            # A separate card: its own memory, apart from the system's.
+            card_free, card_total = torch.cuda.mem_get_info()
+            return {
+                "inUse": int(in_use),
+                "cached": int(max(0, reserved - in_use)),
+                "cardFree": int(card_free),
+                "cardTotal": int(card_total),
+            }
         mps = getattr(torch, "mps", None)
         if mps is not None and torch.backends.mps.is_available():
             in_use, driver = mps.current_allocated_memory(), mps.driver_allocated_memory()

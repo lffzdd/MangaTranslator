@@ -81,9 +81,16 @@ class Model48pxOCR(OfflineOCR):
         elif hasattr(torch, 'mps') and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
             torch.mps.empty_cache()
 
+    #: Lines are padded to a multiple of this width. On Apple GPUs every new
+    #: input shape compiles its own kernels (0.3-0.8 s each time, and they stay
+    #: in memory), so a few fixed widths are reused instead of a new one per
+    #: chunk. The margin also helps the widest line, which otherwise ends at
+    #: the very edge of the input.
+    WIDTH_BUCKET = 64
+
     def _infer_regions_with_oom_backoff(self, region_list: List[np.ndarray], text_height: int):
         widths = [item.shape[1] for item in region_list]
-        max_width = 4 * (max(widths) + 7) // 4
+        max_width = -(-(max(widths) + 4) // self.WIDTH_BUCKET) * self.WIDTH_BUCKET
         batch = np.zeros((len(region_list), text_height, max_width, 3), dtype=np.uint8)
         for index, item in enumerate(region_list):
             batch[index, :, :widths[index], :] = item

@@ -141,6 +141,28 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SeparateCardTest(unittest.TestCase):
+    """NVIDIA: batches and the cache are judged by the card, not system memory."""
+
+    def card(self, free, cached, in_use=GB, total=8 * GB):
+        return MemoryBudget(
+            machine=lambda: Machine(32 * GB, 28 * GB),  # plenty of system memory
+            process=lambda: GB,
+            gpu=lambda: {"inUse": in_use, "cached": cached, "cardFree": free, "cardTotal": total},
+        )
+
+    def test_batches_fit_the_card_however_much_system_memory_there_is(self) -> None:
+        b = self.card(free=4 * GB, cached=0)  # room: 4 GB - 5% of 8 GB = 3.6 GB
+        b.record("inpainting", 1, int(GB / SAFETY_MARGIN))
+        self.assertEqual(b.pages_that_fit("inpainting", 8), 3)
+
+    def test_the_cache_is_kept_while_the_card_has_room(self) -> None:
+        self.assertFalse(self.card(free=3 * GB, cached=2 * GB).cache_over_limit())
+
+    def test_the_cache_goes_back_when_the_card_runs_short(self) -> None:
+        self.assertTrue(self.card(free=GB // 2, cached=2 * GB).cache_over_limit())
+
+
 class CudaLimitTest(unittest.TestCase):
     def test_every_nvidia_card_gets_the_hard_limit(self) -> None:
         import torch

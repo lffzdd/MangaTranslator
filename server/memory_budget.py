@@ -49,6 +49,11 @@ PROFILE_RUNS = 2
 #: different sizes leave blocks of different sizes that are rarely reused, so
 #: unchecked the cache grew to 12-16 GB on a 16 GB Mac within one run.
 CACHE_KEEP = 0.1
+#: On a separate card (NVIDIA) the allocator, with expandable segments, reuses
+#: its cache well: it is given back only when the card's free memory falls
+#: below this share, and batches leave this share of the card free.
+CARD_LOW = 0.1
+CARD_RESERVE = 0.05
 
 log = logging.getLogger(__name__)
 
@@ -161,6 +166,14 @@ class MemoryBudget:
             return None
         gpu = self._gpu()
         in_use, cached = gpu.get("inUse") or 0, gpu.get("cached") or 0
+        card_total = gpu.get("cardTotal")
+        if card_total:
+            # GPU steps fill the card, not system memory: room is the card's
+            # free memory plus our own cache, within our hard limit on it.
+            from server.memory import CUDA_MEMORY_FRACTION
+
+            within_card = min((gpu.get("cardFree") or 0) + cached, int(CUDA_MEMORY_FRACTION * card_total) - in_use)
+            return max(0, within_card - int(CARD_RESERVE * card_total))
         held = self._process() + in_use
         # The engine's own cache is free for the next batch to reuse.
         within_share = int(share * machine.total) - held
@@ -169,7 +182,10 @@ class MemoryBudget:
 
     def cache_over_limit(self) -> bool:
         """Whether the cache should be emptied now, between two steps."""
-        cached = self._gpu().get("cached") or 0
+        gpu = self._gpu()
+        cached = gpu.get("cached") or 0
+        if gpu.get("cardTotal"):
+            return cached > 0 and (gpu.get("cardFree") or 0) < CARD_LOW * gpu["cardTotal"]
         machine = self._machine()
         if machine is None or cached <= 0:
             return False
