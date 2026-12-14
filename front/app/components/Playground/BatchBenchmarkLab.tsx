@@ -32,6 +32,8 @@ import { ALL_ROWS, changedKeys, type SettingRow } from "@/screens/settings/schem
 import { SettingRowControl } from "@/screens/settings/SettingRowControl";
 import { FALLBACK_FONTS } from "@/config";
 import { loadLabTrials } from "@/utils/labTrials";
+import { estimateMs, suggestFor, type Suggestion } from "@/utils/benchAdvice";
+import { envDifferences, fetchSystemLoad, gb, memoryTight, NOISE_RATIO, runWasTight, type RunEnv, type SystemLoad } from "@/utils/machine";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import {
   MAX_BENCH_RUNS,
@@ -295,6 +297,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     started: Set<number>;
     /** The pages being worked on now, and their step. */
     steps: Map<number, PageStep>;
+    /** While the warm-up page loads the models, before the timing starts. */
+    warming: boolean;
   }
   const [live, setLive] = useState<Live | null>(null);
   const liveRef = useRef<Live | null>(null);
@@ -362,7 +366,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
         error: null,
       })),
     };
-    const state: Live = { run: draft, startedAt, started: new Set(), steps: new Map() };
+    const state: Live = { run: draft, startedAt, started: new Set(), steps: new Map(), warming: true };
     liveRef.current = state;
     setLive({ ...state });
     setSelectedRunId(runId);
@@ -376,6 +380,11 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     const pictureTasks: Promise<unknown>[] = [];
     let ending: BenchRun["state"] = "done";
     let error: string | undefined;
+    // Timing starts after the warm-up page, so a run right after a restart
+    // does not carry the model loading in its numbers.
+    let timedFrom = startedAt;
+    let env: RunEnv | undefined;
+    let loadTimer: number | undefined;
     const update = (change: (run: BenchRun) => BenchRun) => {
       const current = liveRef.current;
       if (!current) return;
@@ -383,15 +392,48 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
       setLive({ ...current });
     };
     try {
-      clones = await cloneLabPages(
+      const config = buildConfigPayload(settings);
+      const [warmClone] = await cloneLabPages(readyBackend, [targetPages[0].id]);
+      if (warmClone) {
+        clones.push(warmClone);
+        const warmJob = await createTranslationJob(readyBackend, {
+          projectId: null,
+          pageIds: [warmClone],
+          config,
+          credentialHandle: credentialHandle ?? undefined,
+        });
+        jobId = warmJob.id;
+        await streamJobEvents(readyBackend, warmJob.id, () => {}, controller.signal);
+        jobId = null;
+      }
+      if (controller.signal.aborted) throw new DOMException("stopped", "AbortError");
+      const startLoad = await fetchSystemLoad(readyBackend);
+      if (startLoad) {
+        env = { start: startLoad, minAvailable: startLoad.memoryAvailable, maxSwap: startLoad.swapUsed, warmup: !!warmClone };
+        loadTimer = window.setInterval(() => {
+          void fetchSystemLoad(readyBackend).then((load) => {
+            if (!load || !env) return;
+            if (load.memoryAvailable != null) env.minAvailable = Math.min(env.minAvailable ?? load.memoryAvailable, load.memoryAvailable);
+            if (load.swapUsed != null) env.maxSwap = Math.max(env.maxSwap ?? load.swapUsed, load.swapUsed);
+          });
+        }, 5000);
+      }
+      timedFrom = Date.now();
+      if (liveRef.current) {
+        liveRef.current.startedAt = timedFrom;
+        liveRef.current.warming = false;
+        setLive({ ...liveRef.current });
+      }
+      const pageClones = await cloneLabPages(
         readyBackend,
         targetPages.map((p) => p.id),
       );
-      const indexOf = new Map(clones.map((id, i) => [id, i]));
+      clones.push(...pageClones);
+      const indexOf = new Map(pageClones.map((id, i) => [id, i]));
       const job = await createTranslationJob(readyBackend, {
         projectId: null,
-        pageIds: clones,
-        config: buildConfigPayload(settings),
+        pageIds: pageClones,
+        config,
         credentialHandle: credentialHandle ?? undefined,
       });
       jobId = job.id;
@@ -452,11 +494,12 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
         error = err instanceof Error ? err.message : String(err);
       }
     } finally {
-      const wallMs = Date.now() - startedAt;
+      window.clearInterval(loadTimer);
+      const wallMs = Date.now() - timedFrom;
       await Promise.allSettled(pictureTasks);
       if (jobId) await commandJob(readyBackend, jobId, "cancel").catch(() => {});
       if (clones.length > 0) await Promise.all(clones.map((id) => removePage(readyBackend, id).catch(() => {})));
-      const finished: BenchRun = { ...(liveRef.current?.run ?? draft), state: ending, error, wallMs };
+      const finished: BenchRun = { ...(liveRef.current?.run ?? draft), state: ending, error, wallMs, env };
       liveRef.current = null;
       setLive(null);
       setRuns((current) => [finished, ...current].slice(0, MAX_BENCH_RUNS));
@@ -465,6 +508,33 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
   };
 
   const handleStop = () => abortRef.current?.abort();
+
+  // 「改成 … 再跑」: the run's settings with one change, started at once.
+  const startNextRef = useRef(false);
+  const tryChange = (run: BenchRun, patch: Partial<TranslationSettings>) => {
+    if (isRunning) return;
+    startNextRef.current = true;
+    setTrial({ ...run.settings, ...patch });
+  };
+  useEffect(() => {
+    if (!startNextRef.current) return;
+    startNextRef.current = false;
+    void handleStart();
+    // handleStart reads the trial just set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trial]);
+
+  // Before a run: how loaded the machine is now, checked while idle.
+  const [idleLoad, setIdleLoad] = useState<SystemLoad | null>(null);
+  useEffect(() => {
+    if (isRunning || backend.status !== "ready") return;
+    const ready = backend as ReadyBackend;
+    const check = () => void fetchSystemLoad(ready).then(setIdleLoad);
+    check();
+    const timer = window.setInterval(check, 10000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, backend]);
+  const estimate = useMemo(() => estimateMs(runs, trial, targetPages.length, KNOB_KEYS), [runs, trial, targetPages.length]);
 
   // ---- What the center shows ----------------------------------------------
   const shown: BenchRun | null =
@@ -721,6 +791,29 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
               跑第 {nextNumber} 次 · {targetPages.length} 页{changes.length > 0 ? ` · 改了 ${changes.length} 项` : ""}
             </button>
           )}
+          {!isRunning && targetPages.length > 0 && (
+            <div className="space-y-1.5 text-xs leading-relaxed">
+              <div className="text-ink2">
+                {estimate ? (
+                  <>
+                    预计 <strong className="text-ink tabular-nums">{duration(estimate.ms)}</strong> 左右，{estimate.basis}。
+                  </>
+                ) : (
+                  "第一次跑这组设置，跑完才知道要多久。"
+                )}
+                开跑前会先用 1 页预热、载入模型，这一页不算成绩。
+              </div>
+              {memoryTight(idleLoad) && (
+                <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-warn">
+                  现在内存紧张（可用 {gb(idleLoad?.memoryAvailable ?? null)}，交换空间 {gb(idleLoad?.swapUsed ?? null, 0)}
+                  ），跑出来会偏慢，和别的次数比不准。建议先关掉用不着的程序。
+                </div>
+              )}
+              {idleLoad?.lowPower && (
+                <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-warn">开着低电量模式，会明显变慢。</div>
+              )}
+            </div>
+          )}
           {!readiness.canStart && readiness.blockedReason && (
             <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-xs leading-relaxed text-warn">
               {readiness.blockedReason}
@@ -815,12 +908,17 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
           ) : (
             <RunView
               run={shown}
-              live={live?.run.id === shown.id ? { startedAt: live.startedAt, started: live.started, steps: live.steps, now } : null}
+              live={
+                live?.run.id === shown.id
+                  ? { startedAt: live.startedAt, started: live.started, steps: live.steps, warming: live.warming, now }
+                  : null
+              }
               pictures={pictures}
               wantPicture={wantPicture}
               onOpenPage={(index) => setLightbox({ index, view: "result" })}
               onOpenInSingle={onOpenInSingle ? (page) => openInSingle(shown, page) : undefined}
               onDiagnose={shown.id !== live?.run.id ? () => void requestDiagnosis(shown) : undefined}
+              onTry={!isRunning ? (patch) => tryChange(shown, patch) : undefined}
             />
           )}
         </div>
@@ -852,7 +950,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
             <RunCard
               run={live.run}
               selected={selectedRunId === live.run.id}
-              live={{ started: live.started.size, steps: live.steps, elapsed: now - live.startedAt, now }}
+              live={{ started: live.started.size, steps: live.steps, warming: live.warming, elapsed: now - live.startedAt, now }}
               onSelect={() => setSelectedRunId(live.run.id)}
               onStop={handleStop}
             />
@@ -927,7 +1025,7 @@ const RunCard: React.FC<{
   run: BenchRun;
   selected: boolean;
   comparing?: boolean;
-  live?: { started: number; steps: Map<number, PageStep>; elapsed: number; now: number };
+  live?: { started: number; steps: Map<number, PageStep>; warming: boolean; elapsed: number; now: number };
   onSelect: () => void;
   onStop?: () => void;
   onDelete?: () => void;
@@ -1008,7 +1106,9 @@ const RunCard: React.FC<{
               </button>
             )}
           </div>
-          {live.steps.size > 0 ? (
+          {live.warming ? (
+            <div className="text-xs text-ink2">先跑 1 页预热，把模型载入，不算成绩…</div>
+          ) : live.steps.size > 0 ? (
             <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
               {[...live.steps.entries()]
                 .sort((a, b) => a[0] - b[0])
@@ -1047,16 +1147,18 @@ const RunCard: React.FC<{
 /** One run: how fast, where the time went, which pages were slow, and every page's result. */
 const RunView: React.FC<{
   run: BenchRun;
-  live: { startedAt: number; started: Set<number>; steps: Map<number, PageStep>; now: number } | null;
+  live: { startedAt: number; started: Set<number>; steps: Map<number, PageStep>; warming: boolean; now: number } | null;
   pictures: Map<string, string>;
   wantPicture: (runId: string, index: number) => void;
   onOpenPage: (index: number) => void;
   onOpenInSingle?: (page: BenchPage) => void;
   onDiagnose?: () => void;
-}> = ({ run, live, pictures, wantPicture, onOpenPage, onOpenInSingle, onDiagnose }) => {
+  onTry?: (patch: Partial<TranslationSettings>) => void;
+}> = ({ run, live, pictures, wantPicture, onOpenPage, onOpenInSingle, onDiagnose, onTry }) => {
   const finished = run.pages.filter((p) => p.durationMs != null && !p.error);
   const failed = run.pages.filter((p) => p.error);
-  const wall = live ? live.now - live.startedAt : run.wallMs;
+  const wall = live ? (live.warming ? 0 : live.now - live.startedAt) : run.wallMs;
+  const advice = useMemo(() => (live ? [] : suggestFor(run)), [live, run]);
   const per = finished.length > 0 ? wall / finished.length : null;
   const avgPage = finished.length > 0 ? finished.reduce((n, p) => n + (p.durationMs ?? 0), 0) / finished.length : null;
   const avgWait =
@@ -1073,6 +1175,13 @@ const RunView: React.FC<{
 
   return (
     <div className="mx-auto max-w-[1100px] space-y-6">
+      {live?.warming && (
+        <div className="flex items-center gap-2 rounded-xl border border-main/30 bg-main-soft/40 px-4 py-3 text-[13px] text-ink">
+          <Icon icon="carbon:fire" className="h-4 w-4 shrink-0 text-main" />
+          先用第 1 页预热，把模型载入内存。这一页不算成绩，预热完才开始计时。
+        </div>
+      )}
+      {advice.length > 0 && <Conclusion advice={advice} onTry={onTry} />}
       {/* The numbers */}
       <div className="grid grid-cols-3 gap-3">
         <Stat
@@ -1090,7 +1199,7 @@ const RunView: React.FC<{
             avgPage != null
               ? `单看一页，从开始到做完 ${duration(avgPage)}${avgWait > 0 ? `，其中排队 ${duration(avgWait)}` : ""}`
               : live
-                ? "正在准备模型，第一页会久一点"
+                ? "第一页做完后开始算"
                 : "没有做完的页"
           }
           strong
@@ -1118,6 +1227,8 @@ const RunView: React.FC<{
           <p className="m-0 text-[13px] text-ink2">{live ? "第一页做完后开始算，之后每做完一页更新一次。" : "没有做完的页。"}</p>
         )}
       </section>
+
+      {!live && run.env && <EnvLine env={run.env} />}
 
       {/* Slow pages */}
       {slowest.length > 1 && (
@@ -1221,6 +1332,52 @@ const RunView: React.FC<{
   );
 };
 
+/** What a run says, on top of its numbers: a sentence or two and what to try next. */
+const Conclusion: React.FC<{ advice: Suggestion[]; onTry?: (patch: Partial<TranslationSettings>) => void }> = ({ advice, onTry }) => (
+  <section className="space-y-2">
+    <h3 className="m-0 text-[13px] font-bold text-ink">结论</h3>
+    <ul className="m-0 list-none space-y-2 p-0">
+      {advice.map((item) => (
+        <li
+          key={item.text}
+          className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-4 py-2.5 text-[13px] leading-relaxed ${
+            item.tone === "warn"
+              ? "border-warn/30 bg-warn-soft text-warn"
+              : item.tone === "ok"
+                ? "border-ok/30 bg-ok-soft text-ok"
+                : "border-line bg-panel text-ink"
+          }`}
+        >
+          <span className="min-w-0 flex-1">{item.text}</span>
+          {item.action && onTry && (
+            <button
+              type="button"
+              onClick={() => onTry(item.action!.patch)}
+              className="shrink-0 rounded-lg border border-main/40 bg-panel px-2.5 py-1 text-xs font-semibold text-main hover:bg-main-soft"
+            >
+              {item.action.label}
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  </section>
+);
+
+/** The machine a run ran on, in one line. */
+const EnvLine: React.FC<{ env: RunEnv }> = ({ env }) => {
+  const tight = runWasTight(env);
+  return (
+    <p className={`m-0 text-xs leading-relaxed ${tight ? "text-warn" : "text-ink2"}`}>
+      跑的时候：可用内存 {gb(env.start.memoryAvailable)}（最少 {gb(env.minAvailable)}）/ 共 {gb(env.start.memoryTotal, 0)} · 交换空间最多{" "}
+      {gb(env.maxSwap ?? env.start.swapUsed, 0)}
+      {env.start.onPower === false ? " · 用电池" : ""}
+      {env.start.lowPower ? " · 低电量模式" : ""}
+      {env.warmup ? " · 先预热了模型" : " · 没有预热"} · 引擎 {env.start.engineVersion}
+    </p>
+  );
+};
+
 /** A page tile while the page runs: its step, how far along, and for how long. */
 const PageStepTile: React.FC<{ stage: StageId; ms: number; slow: boolean }> = ({ stage, ms, slow }) => {
   const at = RUN_STEPS.findIndex((s) => s.stage === stage);
@@ -1269,6 +1426,36 @@ const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => {
   const failed = (r: BenchRun) => r.pages.filter((p) => p.error).length;
   const samePages = a.pages.length === b.pages.length && a.pages.every((p, i) => p.pageId === b.pages[i]?.pageId);
   const settingsDiff = describeChanges(b.settings, a.settings);
+  const envNotes = envDifferences(a.env, b.env);
+  const perA = perPageMs(a);
+  const perB = perPageMs(b);
+  const change = perA && perB ? (perB - perA) / perA : null;
+  const verdict: { tone: "ok" | "warn" | "info"; text: string } | null =
+    change == null
+      ? null
+      : envNotes.length > 0
+        ? {
+            tone: "warn",
+            text: `两次跑的条件不一样：${envNotes.join("；")}。差别不一定来自设置。想比得准，把两组设置连着各跑一次。`,
+          }
+        : Math.abs(change) < NOISE_RATIO
+          ? {
+              tone: "info",
+              text:
+                settingsDiff.length > 0
+                  ? `差别在 ${Math.round(NOISE_RATIO * 100)}% 以内，属于正常波动：这几项改动对速度影响不大。`
+                  : `设置一样，差别在 ${Math.round(NOISE_RATIO * 100)}% 以内，属于正常波动。`,
+            }
+          : settingsDiff.length > 0
+            ? {
+                tone: "ok",
+                text: `第 ${b.number} 次比第 ${a.number} 次${change < 0 ? "快" : "慢"} ${Math.round(Math.abs(change) * 100)}%，两次条件一致，这个差别来自设置。`,
+              }
+            : {
+                tone: "warn",
+                text: `设置一样，却差了 ${Math.round(Math.abs(change) * 100)}%。记下的电脑状态看不出原因，可能是别的程序在抢资源。`,
+              };
+  const anyWarmup = !!(a.env?.warmup || b.env?.warmup);
   const rows: Array<{ label: string; a: number | null; b: number | null; main?: boolean }> = [
     { label: "平均每页", a: perPageMs(a), b: perPageMs(b), main: true },
     { label: "一共用了", a: a.wallMs, b: b.wallMs },
@@ -1276,7 +1463,20 @@ const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => {
   ];
   return (
     <div className="mx-auto max-w-[820px] space-y-5">
-      {Math.abs((stepsA.decode ?? 0) - (stepsB.decode ?? 0)) > 1000 && (
+      {verdict && (
+        <p
+          className={`m-0 rounded-xl border px-4 py-2.5 text-[13px] leading-relaxed ${
+            verdict.tone === "warn"
+              ? "border-warn/30 bg-warn-soft text-warn"
+              : verdict.tone === "ok"
+                ? "border-ok/30 bg-ok-soft text-ok"
+                : "border-line bg-panel text-ink"
+          }`}
+        >
+          {verdict.text}
+        </p>
+      )}
+      {!anyWarmup && Math.abs((stepsA.decode ?? 0) - (stepsB.decode ?? 0)) > 1000 && (
         <p className="m-0 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
           第 {(stepsA.decode ?? 0) > (stepsB.decode ?? 0) ? a.number : b.number} 次包含了加载模型的时间（读图、准备模型{" "}
           {duration(Math.max(stepsA.decode ?? 0, stepsB.decode ?? 0))}），所以显得慢。想比得准，可以把它再跑一次，或者看下面各步的用时。
@@ -1319,10 +1519,32 @@ const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => {
         <h3 className="m-0 text-[13px] font-bold text-ink">
           第 {b.number} 次和第 {a.number} 次的设置差别
         </h3>
-        {settingsDiff.length > 0 ? (
-          <ChangeList title="" changes={settingsDiff} />
+        {settingsDiff.length > 0 ? <ChangeList title="" changes={settingsDiff} /> : <p className="m-0 text-[13px] text-ink2">设置一样。</p>}
+      </section>
+      <section className="space-y-1.5">
+        <h3 className="m-0 text-[13px] font-bold text-ink">跑的时候的电脑</h3>
+        {a.env || b.env ? (
+          <table className="w-full border-collapse overflow-hidden rounded-xl border border-line bg-panel text-[13px]">
+            <tbody>
+              {(
+                [
+                  ["可用内存（开始 / 最少）", (e: RunEnv) => `${gb(e.start.memoryAvailable)} / ${gb(e.minAvailable)}`],
+                  ["交换空间（最多）", (e: RunEnv) => gb(e.maxSwap ?? e.start.swapUsed)],
+                  ["电源", (e: RunEnv) => (e.start.onPower === false ? "电池" : "插着电") + (e.start.lowPower ? " · 低电量模式" : "")],
+                  ["先预热模型", (e: RunEnv) => (e.warmup ? "是" : "否")],
+                  ["引擎版本", (e: RunEnv) => e.start.engineVersion],
+                ] as Array<[string, (e: RunEnv) => string]>
+              ).map(([label, show]) => (
+                <tr key={label} className="border-b border-line/60 last:border-0">
+                  <td className="px-3 py-1.5 text-ink">{label}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums text-ink2">{a.env ? show(a.env) : "没记录"}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums text-ink">{b.env ? show(b.env) : "没记录"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         ) : (
-          <p className="m-0 text-[13px] text-ink2">设置一样，差别来自机器当时的状态。</p>
+          <p className="m-0 text-[13px] text-ink2">这两次都是旧版本跑的，没记下当时的电脑状态。</p>
         )}
       </section>
     </div>
@@ -1332,7 +1554,7 @@ const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => {
 const Difference: React.FC<{ a: number | null; b: number | null }> = ({ a, b }) => {
   if (a == null || b == null || a <= 0) return <span className="text-ink2">—</span>;
   const change = (b - a) / a;
-  if (Math.abs(change) < 0.03) return <span className="text-ink2">差不多</span>;
+  if (Math.abs(change) < NOISE_RATIO) return <span className="text-ink2">差不多</span>;
   const pct = Math.round(Math.abs(change) * 100);
   return change < 0 ? <span className="font-semibold text-ok">快 {pct}%</span> : <span className="font-semibold text-warn">慢 {pct}%</span>;
 };

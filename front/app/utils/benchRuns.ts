@@ -4,6 +4,7 @@
  * page's times and a smaller copy of every page's result. Only the newest
  * MAX_BENCH_RUNS runs are kept.
  */
+import type { RunEnv } from "./machine";
 import type { TranslationSettings } from "@/types";
 import type { SettingChange } from "@/components/Playground/TrialSettings";
 
@@ -48,6 +49,8 @@ export interface BenchRun {
   /** Pages the run set out to do. */
   total: number;
   pages: BenchPage[];
+  /** The conditions it ran in; missing on runs from before they were recorded. */
+  env?: RunEnv;
 }
 
 interface StoredPicture {

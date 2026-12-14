@@ -14,6 +14,7 @@ import {
 import { createTranslationJob, fetchPageBlob, removePage, streamJobEvents, uploadPage } from "@/api/client";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { Button } from "@/ui/Button";
+import { fetchSystemLoad, gb, machineFit } from "@/utils/machine";
 
 type ReadyBackend = Extract<BackendState, { status: "ready" }>;
 type Step = 1 | 2 | 3;
@@ -79,11 +80,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({ backend, initialStep = 1
                 >
                   <span
                     className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
-                      state === "done"
-                        ? "bg-ok text-on-main"
-                        : state === "now"
-                          ? "bg-main text-on-main"
-                          : "border border-line text-ink2"
+                      state === "done" ? "bg-ok text-on-main" : state === "now" ? "bg-main text-on-main" : "border border-line text-ink2"
                     }`}
                   >
                     {state === "done" ? "✓" : s.n}
@@ -127,12 +124,30 @@ const Heading: React.FC<{ title: string; children: React.ReactNode }> = ({ title
 
 /* ---------- Step 1 ---------- */
 
-const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; onNext: () => void }> = ({
-  backend,
-  ready,
-  onNext,
-}) => {
-  const { textDetector, ocrModel, inpainter } = useSettings();
+/** Set once settings were sized to this machine; never applied twice. */
+const MACHINE_FIT_KEY = "mt.machineFit.v1";
+
+const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; onNext: () => void }> = ({ backend, ready, onNext }) => {
+  const { textDetector, ocrModel, inpainter, setMaxConcurrency, setDetectionResolution, setInpaintingSize } = useSettings();
+  const [fit, setFit] = useState<{ text: string; why: string } | null>(null);
+  // Once per machine: settings sized to it, so a first run neither crawls nor runs out of memory.
+  useEffect(() => {
+    if (!ready || localStorage.getItem(MACHINE_FIT_KEY)) return;
+    void fetchSystemLoad(ready).then((load) => {
+      if (!load || localStorage.getItem(MACHINE_FIT_KEY)) return;
+      const chosen = machineFit(load.memoryTotal);
+      setMaxConcurrency(chosen.maxConcurrency);
+      setDetectionResolution(chosen.detectionResolution);
+      setInpaintingSize(chosen.inpaintingSize);
+      localStorage.setItem(MACHINE_FIT_KEY, JSON.stringify({ at: Date.now(), memoryTotal: load.memoryTotal, chosen }));
+      setFit({
+        text: `内存 ${gb(load.memoryTotal, 0)} · 同时处理 ${chosen.maxConcurrency} 页 · 修图 ${chosen.inpaintingSize} px`,
+        why: `${chosen.why}。之后可以在设置里改，也可以用「调参实验室 › 多页跑分」试出最合适的。`,
+      });
+    });
+    // Setters are stable; run once when the engine is ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
   const [models, setModels] = useState<LocalModelStatus[] | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [system, setSystem] = useState<SystemInfo | null>(null);
@@ -218,6 +233,14 @@ const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; 
         <Row label="显卡">
           <span>{gpu}</span>
         </Row>
+        {fit && (
+          <>
+            <Row label="按这台电脑设好了">
+              <span className="text-right">{fit.text}</span>
+            </Row>
+            <p className="text-sm text-ink2">{fit.why}</p>
+          </>
+        )}
         {total > 0 && (
           <div
             className="h-2 rounded-full bg-ok-soft"
@@ -426,11 +449,7 @@ interface TrialResult {
   phases: Record<string, number>;
 }
 
-const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; onBack: () => void }> = ({
-  ready,
-  onImport,
-  onBack,
-}) => {
+const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; onBack: () => void }> = ({ ready, onImport, onBack }) => {
   const { buildTranslationConfig, translationReadiness, credentialFor, translator } = useSettings();
   const [original, setOriginal] = useState<string | null>(null);
   const [trial, setTrial] = useState<TrialResult | null>(null);
@@ -445,7 +464,7 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
       abortRef.current?.abort();
       urls.current.forEach((u) => URL.revokeObjectURL(u));
     },
-    []
+    [],
   );
 
   const track = (blob: Blob) => {
@@ -500,7 +519,7 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
           }
           if (["failed", "canceled", "interrupted"].includes(event.phase)) failure = event.error || "试翻没有完成";
         },
-        controller.signal
+        controller.signal,
       );
       if (controller.signal.aborted) return;
       if (failure) throw new Error(failure);
@@ -516,9 +535,7 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
   };
 
   const breakdown = trial
-    ? PHASE_GROUPS.map((g) => ({ label: g.label, ms: g.phases.reduce((n, p) => n + (trial.phases[p] ?? 0), 0) })).filter(
-        (g) => g.ms > 0
-      )
+    ? PHASE_GROUPS.map((g) => ({ label: g.label, ms: g.phases.reduce((n, p) => n + (trial.phases[p] ?? 0), 0) })).filter((g) => g.ms > 0)
     : [];
 
   return (
@@ -544,9 +561,7 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
             <>
               <div className="text-lg font-bold text-ok">跑通了，用时 {seconds(trial.totalMs)}</div>
               {breakdown.length > 0 && (
-                <div className="text-sm leading-loose text-ink2">
-                  {breakdown.map((g) => `${g.label} ${seconds(g.ms)}`).join(" · ")}
-                </div>
+                <div className="text-sm leading-loose text-ink2">{breakdown.map((g) => `${g.label} ${seconds(g.ms)}`).join(" · ")}</div>
               )}
               <p className="text-sm leading-relaxed text-ink2">第一次会慢一些，因为要加载模型；之后每页会快很多。</p>
               <Button variant="primary" size="lg" className="self-start" onClick={onImport}>
@@ -558,13 +573,7 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
             </>
           ) : (
             <>
-              <Button
-                variant="primary"
-                size="lg"
-                className="self-start"
-                onClick={() => inputRef.current?.click()}
-                disabled={!!running}
-              >
+              <Button variant="primary" size="lg" className="self-start" onClick={() => inputRef.current?.click()} disabled={!!running}>
                 {running ?? "选一张图试翻…"}
               </Button>
               {error && (

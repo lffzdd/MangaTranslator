@@ -1,0 +1,117 @@
+/**
+ * The machine a run happens on: how loaded it is, what settings suit it, and
+ * whether two runs met the same conditions.
+ */
+import type { ReadyBackend } from "@/api/client";
+import { backendHeaders } from "@/utils/backend";
+
+/** What /v1/system/load reports. Bytes; null where the engine could not tell. */
+export interface SystemLoad {
+  memoryTotal: number | null;
+  memoryAvailable: number | null;
+  swapUsed: number | null;
+  swapTotal: number | null;
+  onPower: boolean | null;
+  lowPower: boolean | null;
+  engineVersion: string;
+}
+
+/** The conditions a benchmark ran in. */
+export interface RunEnv {
+  /** At the start, after the warm-up page. */
+  start: SystemLoad;
+  /** The tightest it got while the run went on. */
+  minAvailable: number | null;
+  maxSwap: number | null;
+  /** Whether a warm-up page loaded the models first, outside the timing. */
+  warmup: boolean;
+}
+
+const GB = 1024 ** 3;
+
+export const gb = (bytes: number | null | undefined, digits = 1) => (bytes == null ? "—" : `${(bytes / GB).toFixed(digits)} GB`);
+
+export async function fetchSystemLoad(backend: ReadyBackend): Promise<SystemLoad | null> {
+  try {
+    const res = await fetch(`${backend.baseUrl}/v1/system/load`, { headers: backendHeaders(backend) });
+    return res.ok ? ((await res.json()) as SystemLoad) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Memory is short: the system is, or soon will be, swapping models to disk. */
+export function memoryTight(load: Pick<SystemLoad, "memoryAvailable" | "memoryTotal" | "swapUsed" | "swapTotal"> | null): boolean {
+  if (!load) return false;
+  if (load.memoryAvailable != null && load.memoryTotal) {
+    if (load.memoryAvailable / load.memoryTotal < 0.15) return true;
+  }
+  if (load.swapUsed != null && load.swapTotal) {
+    if (load.swapTotal > 2 * GB && load.swapUsed / load.swapTotal > 0.85) return true;
+  }
+  return false;
+}
+
+/** Whether memory was short at any point in a run. */
+export function runWasTight(env: RunEnv | undefined): boolean {
+  if (!env) return false;
+  return (
+    memoryTight(env.start) ||
+    memoryTight({
+      ...env.start,
+      memoryAvailable: env.minAvailable ?? env.start.memoryAvailable,
+      swapUsed: env.maxSwap ?? env.start.swapUsed,
+    })
+  );
+}
+
+/** Settings that suit a machine of this size, for its first start. */
+export function machineFit(memoryTotal: number | null): {
+  maxConcurrency: number;
+  detectionResolution: string;
+  inpaintingSize: string;
+  why: string;
+} {
+  const size = memoryTotal == null ? null : Math.round(memoryTotal / GB);
+  if (size == null)
+    return { maxConcurrency: 2, detectionResolution: "1536", inpaintingSize: "2048", why: "没能读到内存大小，用了中间的设置" };
+  if (size <= 8)
+    return {
+      maxConcurrency: 1,
+      detectionResolution: "1536",
+      inpaintingSize: "1024",
+      why: `这台电脑 ${size} GB 内存，一次只处理 1 页、修图用 1024 px，不容易卡`,
+    };
+  if (size <= 16)
+    return { maxConcurrency: 2, detectionResolution: "1536", inpaintingSize: "2048", why: `这台电脑 ${size} GB 内存，同时处理 2 页比较稳` };
+  if (size <= 32)
+    return { maxConcurrency: 3, detectionResolution: "1536", inpaintingSize: "2048", why: `这台电脑 ${size} GB 内存，可以同时处理 3 页` };
+  return { maxConcurrency: 4, detectionResolution: "2048", inpaintingSize: "2048", why: `这台电脑 ${size} GB 内存，可以同时处理 4 页` };
+}
+
+/**
+ * Why two runs may not be comparable, in words: the conditions differed enough
+ * that a difference in speed may come from the machine rather than the settings.
+ */
+export function envDifferences(a: RunEnv | undefined, b: RunEnv | undefined): string[] {
+  if (!a || !b) return ["有一次是旧版本跑的，没记下当时的电脑状态"];
+  const notes: string[] = [];
+  if (a.warmup !== b.warmup) notes.push("只有一次先预热了模型");
+  if (a.start.engineVersion !== b.start.engineVersion) notes.push(`引擎版本不同（${a.start.engineVersion} / ${b.start.engineVersion}）`);
+  if (a.start.onPower != null && b.start.onPower != null && a.start.onPower !== b.start.onPower) notes.push("一次插着电源、一次用电池");
+  if (a.start.lowPower !== b.start.lowPower && (a.start.lowPower || b.start.lowPower)) notes.push("有一次开着低电量模式");
+  const tightA = runWasTight(a);
+  const tightB = runWasTight(b);
+  if (tightA !== tightB) notes.push(`${tightA ? "前" : "后"}一次跑的时候内存紧张`);
+  else {
+    const swapA = a.maxSwap ?? a.start.swapUsed;
+    const swapB = b.maxSwap ?? b.start.swapUsed;
+    if (swapA != null && swapB != null && Math.abs(swapA - swapB) > 4 * GB) {
+      notes.push(`跑的时候交换空间差了 ${gb(Math.abs(swapA - swapB), 0)}（${gb(swapA, 0)} / ${gb(swapB, 0)}）`);
+    }
+  }
+  return notes;
+}
+
+/** Differences smaller than this are run-to-run noise, not a real change. */
+export const NOISE_RATIO = 0.08;

@@ -35,6 +35,15 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/health")
         self.assertEqual(response.json()["apiVersion"], "v1")
 
+    async def test_system_load_reports_memory_swap_and_engine_version(self) -> None:
+        response = await self.client.get("/v1/system/load")
+        self.assertEqual(response.status_code, 200)
+        load = response.json()
+        for key in ("memoryTotal", "memoryAvailable", "swapUsed", "swapTotal", "onPower", "lowPower", "engineVersion"):
+            self.assertIn(key, load)
+        self.assertGreater(load["memoryTotal"], 0)
+        self.assertTrue(load["engineVersion"])
+
     async def test_vite_dev_origin_can_complete_cors_preflight(self) -> None:
         response = await self.client.options(
             "/health",

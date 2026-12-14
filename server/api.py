@@ -300,6 +300,11 @@ def create_app(
         from server.diagnostics import get_system_info
         return await asyncio.to_thread(get_system_info)
 
+    @app.get("/v1/system/load")
+    async def system_load():
+        from server.system_load import get_system_load
+        return await asyncio.to_thread(get_system_load)
+
     @app.post("/v1/system/reveal-file")
     async def reveal_file(payload: RevealFilePayload):
         import subprocess
