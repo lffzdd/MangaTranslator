@@ -2032,7 +2032,8 @@
                 "db",
                 "candidates",
                 "fragments",
-                "crf"
+                "crf",
+                "textmap"
               ],
               "title": "Step",
               "type": "string"

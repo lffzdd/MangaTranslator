@@ -1826,7 +1826,7 @@ export interface operations {
             header?: never;
             path: {
                 page_id: string;
-                step: "prepared" | "mask" | "base" | "db" | "candidates" | "fragments" | "crf";
+                step: "prepared" | "mask" | "base" | "db" | "candidates" | "fragments" | "crf" | "textmap";
             };
             cookie?: never;
         };

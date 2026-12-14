@@ -246,7 +246,7 @@ def create_app(
     models = (model_dir or data_root / "models").resolve()
     storage = Storage(data_root)
     vault = CredentialVault()
-    runner = pipeline or PipelineRunner(models, os.getenv("MANGA_TRANSLATOR_DEVICE", "limited"))
+    runner = pipeline or PipelineRunner(models, os.getenv("MANGA_TRANSLATOR_DEVICE", "limited"), trials_dir=data_root / "lab-trials")
     jobs = JobManager(storage, vault, runner)
     recovered = storage.recover_interrupted_jobs()
     install_log_capture()
@@ -568,7 +568,7 @@ def create_app(
     @app.get("/v1/pages/{page_id}/steps/{step}")
     async def page_step_image(
         page_id: str,
-        step: Literal["prepared", "mask", "base", "db", "candidates", "fragments", "crf"],
+        step: Literal["prepared", "mask", "base", "db", "candidates", "fragments", "crf", "textmap"],
     ):
         """Intermediate files of a translated page. ``base`` (the canvas after
         inpainting) is kept for every page; the rest only for trials run with

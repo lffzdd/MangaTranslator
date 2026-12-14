@@ -680,6 +680,7 @@ class Storage:
         "candidates": "json",
         "fragments": "png",
         "crf": "png",
+        "textmap": "png",
     }
 
     @classmethod

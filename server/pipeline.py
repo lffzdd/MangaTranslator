@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import OrderedDict
 import asyncio
 import contextlib
 import io
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
 
 from server.credentials import Credential
+from server.lab_trials import TrialMissing, TrialStore
 from server.pipeline_limits import derive_pipeline_limits, load_spec
 from server.scheduler import StageScheduler, is_oom
 
@@ -82,6 +82,21 @@ def _detection_steps(trace: Any, image: Any, detector: Any) -> dict[str, bytes]:
     return steps
 
 
+def _text_map(mask_raw: Any, image: Any) -> bytes | None:
+    """The detector's text pixels as it saw them, at the page's size: how sure
+    it is that each pixel belongs to a character (white = sure)."""
+    import cv2
+    import numpy as np
+
+    height, width = image.shape[:2]
+    array = np.asarray(mask_raw)
+    if array.ndim == 3:
+        array = array[..., 0]
+    if array.dtype != np.uint8:
+        array = np.clip(array * (255 if array.max() <= 1 else 1), 0, 255).astype(np.uint8)
+    return _encode_gray(cv2.resize(array, (width, height), interpolation=cv2.INTER_LINEAR))
+
+
 def _encode_rgb(image: Any) -> bytes | None:
     import cv2
     import numpy as np
@@ -107,7 +122,8 @@ class PageOutput:
     #: ``db`` the detector's text probability map; ``candidates`` the regions
     #: detection considered (JSON); ``fragments`` the detector's text pixels
     #: (255 kept for a text line, 128 dropped); ``crf`` the kept pixels
-    #: snapped to the page's strokes, before widening.
+    #: snapped to the page's strokes, before widening; ``textmap`` the
+    #: detector's text pixels with how sure it is of each (grey PNG).
     steps: dict[str, bytes] | None = None
 
 
@@ -140,9 +156,11 @@ class _ActiveDownload:
 class PipelineRunner:
     """One explicit stage-aware adapter around the existing translation core."""
 
-    def __init__(self, model_dir: Path, device_mode: str = "auto") -> None:
+    def __init__(self, model_dir: Path, device_mode: str = "auto", trials_dir: Path | None = None) -> None:
         self.model_dir = model_dir
         self.device_mode = device_mode
+        #: Lab trials' state after each step (see server.lab_trials).
+        self.trials = TrialStore(trials_dir)
         # Strict lock acquisition order across the engine:
         # _model_warmup_lock -> model_lock -> gpu_lock
         self.gpu_lock = asyncio.Lock()
@@ -375,7 +393,7 @@ class PipelineEngine:
         self.core: Any = None
         self.stages: dict[str, StageScheduler[PageWork, PageWork]] = {}
         self.started = False
-        self._trials: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+        self.trials: TrialStore = getattr(runner, "trials", None) or TrialStore()
         self.model_idle_seconds = 15 * 60
         self._reaper: asyncio.Task[None] | None = None
 
@@ -611,80 +629,84 @@ class PipelineEngine:
         export_img.save(output, "PNG")
         return output.getvalue()
 
-    #: Stages a lab trial can be rerun from: everything before them is reused.
-    RESUMABLE_STAGES = ("mask", "inpainting", "render")
-    #: Lab trials whose steps are kept in memory for reruns.
-    MAX_CACHED_TRIALS = 4
-
-    def _remember_trial(self, trial_id: str, stage: str, work: PageWork) -> None:
-        """Keep what a lab trial's steps produced, so it can be rerun from a later step."""
-        import copy
-
-        ctx = work.context
-        if ctx is None or work.completed_early:
-            return
-        if stage == "translation":
-            entry = {"context": copy.deepcopy({k: v for k, v in ctx.items() if k not in ("result", "mask", "img_inpainted")})}
-            self._trials[trial_id] = entry
-        else:
-            entry = self._trials.get(trial_id)
-            if entry is None:
-                return
-            if stage == "mask":
-                entry["mask"] = copy.deepcopy(ctx.mask)
-                steps = ctx.get("lab_steps") or {}
-                entry["mask_steps"] = {k: steps[k] for k in ("fragments", "crf") if k in steps}
-            elif stage == "inpainting":
-                entry["img_inpainted"] = copy.deepcopy(ctx.img_inpainted)
-        self._trials.move_to_end(trial_id)
-        while len(self._trials) > self.MAX_CACHED_TRIALS:
-            self._trials.popitem(last=False)
-
-    def _restore_trial(self, work: PageWork, trial_id: str, stage: str) -> None:
-        import copy
-
-        entry = self._trials.get(trial_id)
-        needs = {"mask": (), "inpainting": ("mask",), "render": ("mask", "img_inpainted")}[stage]
-        if entry is None or any(name not in entry for name in needs):
-            raise RuntimeError("this trial's earlier steps are no longer kept; run the whole page again")
-        work.context.update(copy.deepcopy(entry["context"]))
-        work.context.mask = copy.deepcopy(entry["mask"]) if "mask" in needs else None
-        work.context.img_inpainted = copy.deepcopy(entry["img_inpainted"]) if "img_inpainted" in needs else None
-        if "mask" in needs:
-            work.context.lab_steps = {**(work.context.get("lab_steps") or {}), **entry.get("mask_steps", {})}
-        self._trials.move_to_end(trial_id)
+    STAGES = ("decode", "preprocess", "detection", "ocr", "merge", "translation", "mask", "inpainting", "render")
+    #: Steps a lab trial can be rerun from: the steps before them are reused.
+    RESUMABLE_STAGES = STAGES[2:]
+    #: Steps a lab trial can stop after; it can be continued later.
+    STOPPABLE_STAGES = STAGES[2:-1]
 
     async def execute(self, work: PageWork) -> PageOutput:
         # This is the page business workflow.  It has no locks, semaphores,
         # model references or batch decisions.
-        stages = ("decode", "preprocess", "detection", "ocr", "merge", "translation", "mask", "inpainting", "render")
+        stages = self.STAGES
         payload = work.job_config.payload
-        resume = payload.get("resumeFrom") if isinstance(payload.get("resumeFrom"), dict) else None
         trial_id = str(payload.get("trialId") or "") if payload.get("keepSteps") else ""
+        if trial_id and not self.trials.valid_id(trial_id):
+            raise ValueError("bad trialId")
+        stop_after = payload.get("stopAfter") if trial_id else None
+        if stop_after is not None and stop_after not in self.STOPPABLE_STAGES:
+            raise ValueError(f"cannot stop after '{stop_after}'")
+        resume = payload.get("resumeFrom") if isinstance(payload.get("resumeFrom"), dict) else None
         if resume:
             stage = resume.get("stage")
-            if stage not in self.RESUMABLE_STAGES or not resume.get("trialId"):
+            parent = str(resume.get("trialId") or "")
+            if stage not in self.RESUMABLE_STAGES or not self.trials.valid_id(parent):
                 raise ValueError(f"cannot rerun from '{stage}'")
-            parent = str(resume["trialId"])
+            before = stages[stages.index(stage) - 1]
             work = await self._submit("decode", work)
-            self._restore_trial(work, parent, stage)
-            # The rerun is a trial of its own: it starts from its parent's
-            # steps and keeps its own mask and canvas. Entries are never
-            # mutated in place, so sharing the parent's context is safe.
-            trial_id = trial_id or parent
-            if trial_id != parent:
-                self._trials[trial_id] = dict(self._trials[parent])
+            try:
+                state = await asyncio.to_thread(self.trials.load, parent, before)
+            except TrialMissing as error:
+                raise RuntimeError("this trial's earlier steps are no longer kept; run the whole page again") from error
+            work.context.update(state)
+            # The rerun is a trial of its own: it starts with its parent's
+            # steps and keeps its own from here on.
+            if trial_id and trial_id != parent:
+                await asyncio.to_thread(self.trials.fork, parent, trial_id, before)
             stages = stages[stages.index(stage):]
         for stage in stages:
             work = await self._submit(stage, work)
-            if trial_id:
-                self._remember_trial(trial_id, stage, work)
+            if not trial_id or work.completed_early or stage not in self.STAGES[1:-1]:
+                continue
+            try:
+                await asyncio.to_thread(self.trials.save, trial_id, stage, work.context)
+            except Exception:
+                # Keeping a trial's steps is a convenience: never fail the run.
+                logging.getLogger(__name__).warning("could not keep the trial's state after %s", stage, exc_info=True)
+            if stage == stop_after:
+                return await asyncio.to_thread(self._partial_output, work)
         if work.cancellation.is_set():
             raise asyncio.CancelledError
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
         result = await asyncio.to_thread(self._encode_png, work.context.result)
         return PageOutput(result, work.regions, work.base, work.steps)
+
+    def _partial_output(self, work: PageWork) -> PageOutput:
+        """A lab trial stopped after some step: the source page stands in for
+        the result, with what the steps so far found and kept."""
+        import numpy as np
+        from manga_translator.utils import TextBlock
+        from server.regions import build_document, encode_base
+
+        ctx, payload = work.context, work.job_config.payload
+        steps = dict(ctx.get("lab_steps") or {})
+        if ctx.get("mask") is not None:
+            steps["mask"] = _encode_mask(ctx.mask)
+        if (payload.get("colorizer") or payload.get("upscale")) and ctx.get("img_rgb") is not None:
+            steps["prepared"] = _encode_rgb(ctx.img_rgb)
+        regions = ctx.get("text_regions")
+        if regions is None:
+            # Before lines are merged, show every line as a region of its own.
+            regions = [
+                TextBlock([np.asarray(line.pts)], texts=[line.text or ""], font_size=getattr(line, "font_size", -1), prob=line.prob)
+                for line in ctx.get("textlines") or []
+            ]
+        height, width = ctx.img_rgb.shape[:2]
+        document = build_document(regions, work.core_config.render.model_dump(mode="json"), (width, height), tuple(ctx.input.size))
+        inpainted = ctx.get("img_inpainted")
+        base = encode_base(inpainted, ctx.img_alpha) if inpainted is not None else None
+        return PageOutput(self._encode_png(ctx.input), document, base, {k: v for k, v in steps.items() if v is not None})
 
     @staticmethod
     def _capture_regions(work: PageWork, inpainted: Any) -> tuple[dict[str, Any], bytes | None]:
@@ -794,6 +816,13 @@ class PipelineEngine:
                     logging.getLogger(__name__).warning("could not keep the detection steps", exc_info=True)
         for work, result in zip(works, results):
             work.context.textlines, work.context.mask_raw, work.context.mask = result
+            if work.job_config.payload.get("keepSteps") and work.context.mask_raw is not None:
+                try:
+                    textmap = await asyncio.to_thread(_text_map, work.context.mask_raw, work.context.img_rgb)
+                    if textmap is not None:
+                        work.context.lab_steps = {**(work.context.get("lab_steps") or {}), "textmap": textmap}
+                except Exception:
+                    logging.getLogger(__name__).warning("could not keep the text pixel map", exc_info=True)
             if not work.context.textlines:
                 work.context.result, work.completed_early = work.context.upscaled, True
         return works

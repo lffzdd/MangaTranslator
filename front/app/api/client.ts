@@ -340,7 +340,7 @@ export type RegionPatch = components["schemas"]["RegionPatchPayload"];
 export type PageRenderResult = components["schemas"]["PageRenderResponse"];
 
 /** Intermediate files of a translated page (see the engine's steps route); null when not kept. */
-export type PageStep = "prepared" | "mask" | "base" | "db" | "candidates" | "fragments" | "crf";
+export type PageStep = "prepared" | "mask" | "base" | "db" | "candidates" | "fragments" | "crf" | "textmap";
 
 export async function fetchPageStep(backend: ReadyBackend, pageId: string, step: PageStep): Promise<Blob | null> {
   const response = await fetch(`${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/steps/${step}`, {
