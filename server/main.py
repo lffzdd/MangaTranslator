@@ -10,6 +10,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# On Apple silicon PyTorch keeps freed GPU memory cached and, by default, lets
+# it grow past what the machine can spare; it then fills swap and every later
+# page slows down. Past this share of the GPU's recommended working set it
+# hands cached blocks back first. Both ratios must be set before torch loads;
+# how many pages go into one batch is decided by server.memory_budget.
+os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.6")
+# The hard limit, at the GPU's recommended working set (PyTorch's default lets
+# it reach 1.7 times that, deep into swap). Past it a step fails with "out of
+# memory", which the stage scheduler catches: it splits the batch, or empties
+# the cache and retries a single page, instead of the machine slowing to a crawl.
+os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "1.0")
+
 from server.api import create_app
 
 

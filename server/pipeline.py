@@ -169,6 +169,9 @@ class PipelineRunner:
         self.model_lock = asyncio.Lock()
         self._model_warmup_lock = asyncio.Lock()
         self._prepared_model_sets: set[str] = set()
+        from server.memory import default_model_idle_seconds
+        #: How long an unused model stays loaded; the app may change it.
+        self.model_idle_seconds = default_model_idle_seconds()
         self._engine: PipelineEngine | None = None
         self._engine_lock = asyncio.Lock()
         self._active_downloads: dict[tuple[str, str], _ActiveDownload] = {}
@@ -176,6 +179,18 @@ class PipelineRunner:
 
     def invalidate_prepared_models(self) -> None:
         self._prepared_model_sets.clear()
+
+    def set_model_idle_seconds(self, seconds: int) -> None:
+        self.model_idle_seconds = max(60, int(seconds))
+        if self._engine is not None:
+            self._engine.model_idle_seconds = self.model_idle_seconds
+
+    async def release_memory(self, *, models: bool = False, reason: str = "") -> dict[str, Any]:
+        """Give back the GPU cache, and with models=True every loaded model too."""
+        from server.memory import engine_memory
+        if self._engine is None or not self._engine.started:
+            return {"before": engine_memory(), "after": engine_memory(), "unloaded": []}
+        return await self._engine.release_memory(models_idle_for=0 if models else None, reason=reason)
 
     @staticmethod
     def _model_set_key(payload: dict[str, Any]) -> str:
@@ -394,8 +409,13 @@ class PipelineEngine:
         self.stages: dict[str, StageScheduler[PageWork, PageWork]] = {}
         self.started = False
         self.trials: TrialStore = getattr(runner, "trials", None) or TrialStore()
-        self.model_idle_seconds = 15 * 60
+        self.model_idle_seconds = getattr(runner, "model_idle_seconds", 15 * 60)
         self._reaper: asyncio.Task[None] | None = None
+        self._pressure_watch: asyncio.Task[None] | None = None
+        self._last_release = 0.0
+        from server.memory_budget import MemoryBudget
+        #: What each GPU step needs per page, and how many pages fit at once.
+        self.budget = MemoryBudget()
 
     @staticmethod
     def _preprocess_needs_gpu(works: Sequence[PageWork]) -> bool:
@@ -464,7 +484,7 @@ class PipelineEngine:
         self.stages = {
             name: StageScheduler(
                 name,
-                handler,
+                self._measured(name, handler) if batchable else handler,
                 queue_size=spec.stage_queue_size,
                 worker_concurrency=workers,
                 batch_size=spec.stage_batch_ceiling,
@@ -473,14 +493,74 @@ class PipelineEngine:
                 empty_cache=self._empty_cuda_cache,
                 execution_lock=lock,
                 needs_lock=needs_lock,
+                batch_cap=self._batch_cap(name) if batchable else None,
             )
             for name, (handler, workers, batchable, lock, needs_lock) in definitions.items()
         }
         await asyncio.gather(*(stage.start() for stage in self.stages.values()))
         self.started = True
         self._reaper = asyncio.create_task(self._reap_idle_models(), name="pipeline:model-reaper")
+        self._pressure_watch = asyncio.create_task(self._watch_memory_pressure(), name="pipeline:memory-pressure")
+
+    async def release_memory(self, *, models_idle_for: float | None = None, reason: str = "") -> dict[str, Any]:
+        """Empty the GPU cache; also unload models unused for models_idle_for seconds.
+
+        Waits for the GPU lock, so it never cuts into a page being worked on.
+        """
+        import gc
+        from server.memory import describe_bytes, engine_memory
+        before = engine_memory()
+        unloaded: list[str] = []
+        if models_idle_for is not None and self.core is not None:
+            now = time.time()
+            for tool, model in [key for key, used in list(self.core.model_usage.items()) if now - used >= models_idle_for]:
+                async with self.runner.model_lock, self.gpu:
+                    used = self.core.model_usage.get((tool, model))
+                    if used is None or time.time() - used < models_idle_for:
+                        continue
+                    await self.core.unload_model(tool, model)
+                    self.core.model_usage.pop((tool, model), None)
+                    self.runner.invalidate_prepared_models()
+                    unloaded.append(f"{tool}:{model}")
+        async with self.gpu:
+            gc.collect()
+            await self._empty_cuda_cache()
+        self._last_release = time.time()
+        after = engine_memory()
+        freed = (before["total"] or 0) - (after["total"] or 0)
+        if reason and (freed > 256 * 1024**2 or unloaded):
+            logging.getLogger(__name__).warning(
+                "%s，释放了 %s%s", reason, describe_bytes(max(0, freed)), f"，卸下 {len(unloaded)} 个模型" if unloaded else ""
+            )
+        return {"before": before, "after": after, "unloaded": unloaded}
+
+    async def _watch_memory_pressure(self) -> None:
+        """When the machine runs short, give back cache first, then idle models."""
+        from server.memory import GB, current_pressure, gpu_memory
+        while True:
+            await asyncio.sleep(5)
+            try:
+                level = await asyncio.to_thread(current_pressure)
+                if level == "normal" or time.time() - self._last_release < 30:
+                    continue
+                cached = gpu_memory()["cached"] or 0
+                if level == "critical":
+                    await self.release_memory(models_idle_for=60, reason="电脑内存很紧张")
+                elif cached > GB // 2:
+                    await self.release_memory(reason="电脑内存紧张")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.getLogger(__name__).warning("memory pressure check failed", exc_info=True)
 
     async def close(self) -> None:
+        if self._pressure_watch:
+            self._pressure_watch.cancel()
+            try:
+                await self._pressure_watch
+            except asyncio.CancelledError:
+                pass
+            self._pressure_watch = None
         if self._reaper:
             self._reaper.cancel()
             try:
@@ -539,7 +619,31 @@ class PipelineEngine:
         except Exception:
             pass
 
-    def _key(self, stage: str, work: PageWork) -> str:
+    def _measured(self, stage: str, handler: Callable[[list[PageWork]], Awaitable[list[Any]]]) -> Callable[[list[PageWork]], Awaitable[list[Any]]]:
+        """Runs a GPU step and records how much memory its pages needed."""
+        async def run(works: list[PageWork]) -> list[Any]:
+            active = [w for w in works if not w.completed_early and w.core_config is not None]
+            if not active:
+                return await handler(works)
+            result = await self.budget.measure(self._profile_key(stage, active[0]), len(active), lambda: handler(works))
+            # Runs under the GPU lock, between two steps: nothing is mid-computation.
+            if self.budget.cache_over_limit():
+                await self._empty_cuda_cache()
+            return result
+        return run
+
+    def _batch_cap(self, stage: str) -> Callable[[PageWork, int], int]:
+        def cap(work: PageWork, wanted: int) -> int:
+            if work.core_config is None:
+                return wanted
+            return self.budget.pages_that_fit(self._profile_key(stage, work), wanted)
+        return cap
+
+    def _profile_key(self, stage: str, work: PageWork) -> str:
+        """A step and the settings that decide its memory, not the page's own size."""
+        return self._key(stage, work, with_shape=False)
+
+    def _key(self, stage: str, work: PageWork, *, with_shape: bool = True) -> str:
         config = work.core_config
         if stage == "detection":
             detail: Any = config.detector.model_dump(mode="json")
@@ -555,7 +659,7 @@ class PipelineEngine:
             detail = self.runner._model_set_key(work.job_config.payload)
         shape = (
             tuple(work.context.img_rgb.shape[:2])
-            if (stage != "translation" and work.context is not None and work.context.img_rgb is not None)
+            if (with_shape and stage != "translation" and work.context is not None and work.context.img_rgb is not None)
             else None
         )
         return json.dumps({"stage": stage, "detail": detail, "shape": shape}, sort_keys=True, default=str)

@@ -33,7 +33,17 @@ import { SettingRowControl } from "@/screens/settings/SettingRowControl";
 import { FALLBACK_FONTS } from "@/config";
 import { loadLabTrials } from "@/utils/labTrials";
 import { estimateMs, suggestFor, type Suggestion } from "@/utils/benchAdvice";
-import { envDifferences, fetchSystemLoad, gb, memoryTight, NOISE_RATIO, runWasTight, type RunEnv, type SystemLoad } from "@/utils/machine";
+import {
+  envDifferences,
+  fetchSystemLoad,
+  gb,
+  memoryTight,
+  releaseEngineMemory,
+  NOISE_RATIO,
+  runWasTight,
+  type RunEnv,
+  type SystemLoad,
+} from "@/utils/machine";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import {
   MAX_BENCH_RUNS,
@@ -393,6 +403,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     };
     try {
       const config = buildConfigPayload(settings);
+      // Every run starts from the same state: no GPU cache left over from earlier work.
+      await releaseEngineMemory(readyBackend);
       const [warmClone] = await cloneLabPages(readyBackend, [targetPages[0].id]);
       if (warmClone) {
         clones.push(warmClone);
@@ -409,12 +421,19 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
       if (controller.signal.aborted) throw new DOMException("stopped", "AbortError");
       const startLoad = await fetchSystemLoad(readyBackend);
       if (startLoad) {
-        env = { start: startLoad, minAvailable: startLoad.memoryAvailable, maxSwap: startLoad.swapUsed, warmup: !!warmClone };
+        env = {
+          start: startLoad,
+          minAvailable: startLoad.memoryAvailable,
+          maxSwap: startLoad.swapUsed,
+          warmup: !!warmClone,
+          maxEngine: startLoad.engine?.total ?? null,
+        };
         loadTimer = window.setInterval(() => {
           void fetchSystemLoad(readyBackend).then((load) => {
             if (!load || !env) return;
             if (load.memoryAvailable != null) env.minAvailable = Math.min(env.minAvailable ?? load.memoryAvailable, load.memoryAvailable);
             if (load.swapUsed != null) env.maxSwap = Math.max(env.maxSwap ?? load.swapUsed, load.swapUsed);
+            if (load.engine?.total != null) env.maxEngine = Math.max(env.maxEngine ?? load.engine.total, load.engine.total);
           });
         }, 5000);
       }
@@ -1373,6 +1392,7 @@ const EnvLine: React.FC<{ env: RunEnv }> = ({ env }) => {
       {gb(env.maxSwap ?? env.start.swapUsed, 0)}
       {env.start.onPower === false ? " · 用电池" : ""}
       {env.start.lowPower ? " · 低电量模式" : ""}
+      {env.maxEngine != null ? ` · 引擎最多占 ${gb(env.maxEngine)}` : ""}
       {env.warmup ? " · 先预热了模型" : " · 没有预热"} · 引擎 {env.start.engineVersion}
     </p>
   );
@@ -1530,6 +1550,7 @@ const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => {
                 [
                   ["可用内存（开始 / 最少）", (e: RunEnv) => `${gb(e.start.memoryAvailable)} / ${gb(e.minAvailable)}`],
                   ["交换空间（最多）", (e: RunEnv) => gb(e.maxSwap ?? e.start.swapUsed)],
+                  ["引擎占用（开始 / 最多）", (e: RunEnv) => `${gb(e.start.engine?.total ?? null)} / ${gb(e.maxEngine ?? null)}`],
                   ["电源", (e: RunEnv) => (e.start.onPower === false ? "电池" : "插着电") + (e.start.lowPower ? " · 低电量模式" : "")],
                   ["先预热模型", (e: RunEnv) => (e.warmup ? "是" : "否")],
                   ["引擎版本", (e: RunEnv) => e.start.engineVersion],

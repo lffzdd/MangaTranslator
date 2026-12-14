@@ -75,6 +75,19 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
                 await self.manager._runtimes[job["id"]].task
         self.assertTrue(any("第 1 页在「文本检测」这一步已经" in line for line in logs.output), logs.output)
 
+    async def test_memory_is_released_once_no_job_is_running(self) -> None:
+        released: list[str] = []
+
+        async def release_memory(*, models: bool = False, reason: str = "") -> dict:
+            released.append(reason)
+            return {}
+
+        self.pipeline.release_memory = release_memory
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.manager._runtimes[job["id"]].task
+        await asyncio.sleep(0)
+        self.assertEqual(released, ["任务结束"])
+
     async def test_cancel_stops_one_job_without_blocking_the_next(self) -> None:
         self.pipeline.release.clear()
         job = self.manager.submit("p1", ["pg1"], {}, None)

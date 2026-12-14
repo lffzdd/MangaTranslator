@@ -13,11 +13,14 @@ T = TypeVar("T")
 R = TypeVar("R")
 BatchHandler = Callable[[Sequence[T]], Awaitable[Sequence[R]]]
 LockPredicate = Callable[[Sequence[T]], bool]
+#: How many pages like this one fit in memory now, out of how many are wanted.
+BatchCap = Callable[[T, int], int]
 
 
 def is_oom(error: BaseException) -> bool:
     message = str(error).lower()
-    return "out of memory" in message or "cuda oom" in message or "cuda error: out of memory" in message
+    # CUDA: "CUDA out of memory"; Apple silicon: "MPS backend out of memory".
+    return "out of memory" in message or "cuda oom" in message
 
 
 @dataclass(slots=True)
@@ -34,6 +37,7 @@ class _Request(Generic[T, R]):
     started_at: float | None = None
     execution_seconds: float = 0.0
     in_pending: bool = True
+    oom_retried: bool = False
 
 
 class StageScheduler(Generic[T, R]):
@@ -58,6 +62,7 @@ class StageScheduler(Generic[T, R]):
         empty_cache: Callable[[], Awaitable[None]] | None = None,
         execution_lock: asyncio.Lock | None = None,
         needs_lock: LockPredicate[T] | None = None,
+        batch_cap: BatchCap[T] | None = None,
     ) -> None:
         self.name = name
         self.handler = handler
@@ -69,6 +74,7 @@ class StageScheduler(Generic[T, R]):
         self.empty_cache = empty_cache
         self.execution_lock = execution_lock
         self.needs_lock = needs_lock
+        self.batch_cap = batch_cap
         self._tasks: list[asyncio.Task[None]] = []
         self._pending: deque[_Request[T, R]] = deque()
         self._condition: asyncio.Condition | None = None
@@ -213,6 +219,8 @@ class StageScheduler(Generic[T, R]):
 
             batch = [first]
             limit = min(self.batch_size, first.batch_limit)
+            if limit > 1 and self.batch_cap is not None:
+                limit = max(1, min(limit, self.batch_cap(first.value, limit)))
             if limit <= 1:
                 return batch
 
@@ -272,6 +280,13 @@ class StageScheduler(Generic[T, R]):
                 midpoint = len(active) // 2
                 await self._run_batch(active[:midpoint])
                 await self._run_batch(active[midpoint:])
+                return
+            if is_oom(error) and not active[0].oom_retried:
+                # One page over the limit: give back the cache and try it once more.
+                active[0].oom_retried = True
+                if self.empty_cache:
+                    await self.empty_cache()
+                await self._run_batch(active)
                 return
             for request in active:
                 if not request.future.done():

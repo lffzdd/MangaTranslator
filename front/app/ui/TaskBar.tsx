@@ -1,6 +1,7 @@
 import React from "react";
 import type { BackendState } from "@/utils/backend";
 import type { TaskState } from "@/types";
+import { EngineMemory } from "./EngineMemory";
 
 export interface TaskBarProps {
   backend: BackendState;
@@ -32,15 +33,7 @@ const STATE_LABEL: Partial<Record<TaskState, string>> = {
   finished: "已完成",
 };
 
-export const TaskBar: React.FC<TaskBarProps> = ({
-  backend,
-  task,
-  errorCount,
-  isLogOpen,
-  onToggleLog,
-  onDismissErrors,
-  onOpenTask,
-}) => {
+export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isLogOpen, onToggleLog, onDismissErrors, onOpenTask }) => {
   const ready = backend.status === "ready";
   const pct = task && task.total > 0 ? (task.done / task.total) * 100 : 0;
   const steps = task?.pageSteps ?? null;
@@ -104,6 +97,7 @@ export const TaskBar: React.FC<TaskBarProps> = ({
           </button>
         </span>
       )}
+      <EngineMemory backend={backend} />
       <button
         type="button"
         onClick={onToggleLog}

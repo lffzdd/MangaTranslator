@@ -26,6 +26,11 @@ _STEP_LABELS = {
 }
 
 
+def _log_release_failure(task: "asyncio.Task[Any]") -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logging.getLogger(__name__).warning("could not release memory after a job", exc_info=task.exception())
+
+
 def slow_step_message(position: int, phase: str, waited: float) -> str:
     return f"第 {position} 页在「{_STEP_LABELS.get(phase, phase)}」这一步已经 {int(waited)} 秒"
 from server.pipeline import JobConfig, PageOutput, PipelinePolicy, PipelineRunner
@@ -510,6 +515,13 @@ class JobManager:
         finally:
             if self._runtimes.get(job_id) is runtime:
                 self._runtimes.pop(job_id, None)
+            if not self._runtimes:
+                # Nothing else is running: give back the GPU cache the job left,
+                # so the next job (or the rest of the machine) starts with it free.
+                release = getattr(self.pipeline, "release_memory", None)
+                if release is not None:
+                    task = asyncio.create_task(release(reason="任务结束"))
+                    task.add_done_callback(_log_release_failure)
 
     async def _emit(
         self,

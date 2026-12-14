@@ -110,4 +110,13 @@ describe("machine", () => {
     expect(envDifferences(env(), env({}, { engineVersion: "0.3.0+def" }))[0]).toContain("引擎版本不同");
     expect(envDifferences(undefined, env())[0]).toContain("旧版本");
   });
+
+  it("explains the screenshot case: same start, engine peak and squeeze differ", () => {
+    const tenth = env({ minAvailable: 1.9 * GB, maxSwap: 6.5 * GB, maxEngine: 7.7 * GB });
+    const eleventh = env({ minAvailable: 0.5 * GB, maxSwap: 10.4 * GB, maxEngine: 14.8 * GB });
+    const notes = envDifferences(tenth, eleventh);
+    expect(notes[0]).toBe("跑的时候引擎最多占了 7.7 GB / 14.8 GB，后一次把内存挤满了");
+    expect(notes.some((n) => n.includes("后一次更紧"))).toBe(true);
+    expect(notes.some((n) => n.includes("交换空间差了"))).toBe(true);
+  });
 });

@@ -152,6 +152,14 @@ class JobResponse(BaseModel):
     pages: list[JobPageResponse]
 
 
+class MemoryReleasePayload(BaseModel):
+    models: bool = False
+
+
+class MemoryPolicyPayload(BaseModel):
+    modelIdleSeconds: int = Field(ge=60, le=24 * 3600)
+
+
 class CredentialPayload(BaseModel):
     provider: str
     secret: str
@@ -302,8 +310,30 @@ def create_app(
 
     @app.get("/v1/system/load")
     async def system_load():
+        from server.memory import memory_summary
         from server.system_load import get_system_load
-        return await asyncio.to_thread(get_system_load)
+        load = await asyncio.to_thread(get_system_load)
+        load["engine"] = memory_summary()
+        engine = getattr(runner, "_engine", None)
+        if engine is not None and getattr(engine, "budget", None) is not None:
+            load["engine"]["budget"] = await asyncio.to_thread(engine.budget.summary)
+        load["modelIdleSeconds"] = getattr(runner, "model_idle_seconds", None)
+        from server.memory import default_model_idle_seconds
+        load["modelIdleDefaultSeconds"] = default_model_idle_seconds(load.get("memoryTotal"))
+        return load
+
+    @app.post("/v1/system/release")
+    async def system_release(payload: MemoryReleasePayload):
+        release = getattr(runner, "release_memory", None)
+        if release is None:
+            return {"before": None, "after": None, "unloaded": []}
+        return await release(models=payload.models)
+
+    @app.put("/v1/system/memory-policy")
+    async def memory_policy(payload: MemoryPolicyPayload):
+        if hasattr(runner, "set_model_idle_seconds"):
+            runner.set_model_idle_seconds(payload.modelIdleSeconds)
+        return {"modelIdleSeconds": getattr(runner, "model_idle_seconds", payload.modelIdleSeconds)}
 
     @app.post("/v1/system/reveal-file")
     async def reveal_file(payload: RevealFilePayload):
