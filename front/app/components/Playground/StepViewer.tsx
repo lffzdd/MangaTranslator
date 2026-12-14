@@ -137,6 +137,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
 
   const regions = steps?.regions ?? [];
   const lineCount = regions.reduce((n, region) => n + region.lines.length, 0);
+  const reusedIndex = reusedBefore ? viewSteps.findIndex((v) => v.stage === reusedBefore) : -1;
   const notRun = at > ranUpTo;
   const pixels = current.stage === "detect" && detectView === "pixels" && !!steps?.textmapUrl;
   const image = notRun
@@ -172,49 +173,62 @@ export const StepViewer: React.FC<StepViewerProps> = ({
 
   return (
     <div ref={rootRef} className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
-      {/* Step bar, with how to look at the step on its right */}
-      <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex flex-wrap items-center gap-0.5" role="tablist" aria-label="处理步骤">
-          {viewSteps.map((step, i) => {
-            const s = STAGE_BY_ID[step.stage];
-            const active = i === at;
-            const skipped = i > ranUpTo;
-            return (
-              <React.Fragment key={step.stage}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => pick(i)}
-                  title={`${s.does}（← → 切换）`}
-                  className={`flex flex-col items-start rounded-lg px-2 py-1 text-left text-[12px] leading-tight ${
+      {/* The steps, read as one flow from 1 to 7: the one on view opens the panel below. */}
+      <div className="flex flex-none items-stretch" role="tablist" aria-label="处理步骤">
+        {viewSteps.map((step, i) => {
+          const s = STAGE_BY_ID[step.stage];
+          const active = i === at;
+          const skipped = i > ranUpTo;
+          const reused = !skipped && reusedIndex > i;
+          const last = i === viewSteps.length - 1;
+          return (
+            <button
+              key={step.stage}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => pick(i)}
+              title={`${s.does}（← → 切换）`}
+              className={`group relative flex min-w-0 flex-1 flex-col gap-1 rounded-t-lg px-2 pb-2 pt-1.5 text-left ${
+                active ? "" : "hover:bg-line/60"
+              }`}
+            >
+              <span className="flex w-full items-center">
+                <span
+                  className={`flex h-5 w-5 flex-none items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
                     active
                       ? "bg-main text-on-main"
                       : skipped
-                        ? "bg-panel/50 text-ink2 hover:bg-line/50"
-                        : "bg-panel text-ink hover:bg-line/70"
+                        ? "border border-dashed border-ink2/60 text-ink2"
+                        : reused
+                          ? "bg-line text-ink2"
+                          : "bg-main-soft text-main"
                   }`}
                 >
-                  <span className="font-bold">
-                    {s.n} {s.name}
-                  </span>
-                  <span className={`text-[10.5px] tabular-nums ${active ? "text-on-main/80" : "text-ink2"}`}>
-                    {skipped
-                      ? "没跑到"
-                      : reusedBefore && i < viewSteps.findIndex((v) => v.stage === reusedBefore)
-                        ? "沿用"
-                        : seconds(phaseBreakdown[step.phase]) || s.short}
-                  </span>
-                </button>
-              </React.Fragment>
-            );
-          })}
-        </div>
+                  {s.n}
+                </span>
+                {!last && (
+                  <span className={`mx-1.5 h-px flex-1 ${skipped || i + 1 > ranUpTo ? "border-t border-dashed border-line" : "bg-line"}`} />
+                )}
+              </span>
+              <span className={`truncate text-[12.5px] font-bold ${active ? "text-main" : skipped ? "text-ink2" : "text-ink"}`}>
+                {s.name}
+              </span>
+              <span className="truncate text-[11px] tabular-nums text-ink2">
+                {skipped ? "没跑到" : reused ? "沿用" : seconds(phaseBreakdown[step.phase]) || s.short}
+              </span>
+              {active && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-main" />}
+            </button>
+          );
+        })}
+      </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          {canOpen && (
+      {/* The step's panel: how to look at it, then the picture and what it means. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl rounded-tl-none border border-line">
+        <div className="flex min-h-[40px] flex-none flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+          {canOpen ? (
             <>
-              <Segmented
+              <ViewTabs
                 label="看什么"
                 value={inside ? "inside" : "result"}
                 onChange={(value) => setInside(value === "inside")}
@@ -224,180 +238,217 @@ export const StepViewer: React.FC<StepViewerProps> = ({
                 ]}
               />
               {current.stage === "detect" && !inside && steps?.textmapUrl && (
-                <Segmented
-                  label="第 1 步的两份输出"
-                  value={detectView}
-                  onChange={setDetectView}
-                  options={[
-                    { value: "boxes", label: "文字框" },
-                    { value: "pixels", label: "文字像素" },
-                  ]}
-                />
+                <>
+                  <span className="h-4 w-px bg-line" aria-hidden />
+                  <ViewTabs
+                    label="第 1 步的两份输出"
+                    value={detectView}
+                    onChange={setDetectView}
+                    options={[
+                      { value: "boxes", label: "文字框" },
+                      { value: "pixels", label: "文字像素" },
+                    ]}
+                  />
+                </>
               )}
             </>
-          )}
-        </div>
-      </div>
-      <div className="flex min-h-0 flex-1 gap-3">
-        {/* Picture with this step's marks */}
-        <div className="flex min-w-0 flex-1 flex-col items-center gap-2 overflow-y-auto">
-          {canOpen && inside && insideFiles && insideFiles.width > 0 ? (
-            <div className="w-full max-w-[900px]">
-              {current.stage === "detect" ? (
-                <DetectionInside files={insideFiles} big sub={sub} onSub={setSub} />
-              ) : current.stage === "mask" ? (
-                <MaskInside files={insideFiles} big sub={sub} onSub={setSub} />
-              ) : (
-                <InpaintInside files={insideFiles} big sub={sub} onSub={setSub} />
-              )}
-            </div>
           ) : (
-            <div className="flex min-h-0 w-full flex-1 items-start justify-center overflow-hidden">
-              {image ? (
-                <FitFrame src={image} alt={stage.name}>
-                  {current.stage === "mask" && steps?.maskOverlayUrl && (
-                    <img src={steps.maskOverlayUrl} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />
-                  )}
-                  {canvas && (showLines || showBoxes) && (
-                    <svg
-                      viewBox={`0 0 ${canvas.width} ${canvas.height}`}
-                      preserveAspectRatio="none"
-                      className="pointer-events-none absolute inset-0 h-full w-full"
-                      aria-hidden
-                    >
-                      {regions.map((region, index) =>
-                        showLines ? (
-                          region.lines.map((line, j) => (
-                            <polygon
-                              key={`${region.id}-${j}`}
-                              points={line.map((p) => p.join(",")).join(" ")}
-                              fill={hover === region.id ? "rgba(59,91,219,0.25)" : "rgba(59,91,219,0.08)"}
-                              stroke="#3b5bdb"
-                              strokeWidth={Math.max(1.5, canvas.width / 500)}
-                              vectorEffect="non-scaling-stroke"
-                            />
-                          ))
-                        ) : (
-                          <g key={region.id}>
-                            <rect
-                              x={region.bbox[0]}
-                              y={region.bbox[1]}
-                              width={region.bbox[2]}
-                              height={region.bbox[3]}
-                              fill={hover === region.id ? "rgba(217,72,15,0.22)" : "rgba(217,72,15,0.06)"}
-                              stroke="#d9480f"
-                              strokeWidth={2}
-                              vectorEffect="non-scaling-stroke"
-                            />
-                            <text
-                              x={region.bbox[0] + 4}
-                              y={region.bbox[1] + Math.max(16, canvas.width / 45)}
-                              fontSize={Math.max(14, canvas.width / 45)}
-                              fontWeight="bold"
-                              fill="#d9480f"
-                              stroke="white"
-                              strokeWidth={3}
-                              paintOrder="stroke"
-                            >
-                              {index + 1}
-                            </text>
-                          </g>
-                        ),
-                      )}
-                    </svg>
-                  )}
-                </FitFrame>
-              ) : (
-                <p className="max-w-sm text-center text-[13px] text-ink2">
-                  {notRun
-                    ? "这次试跑停在了前面，这一步还没跑。在左侧点「接着跑」就能看到。"
-                    : "这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。"}
-                </p>
-              )}
-            </div>
+            <span className="text-[12.5px] text-ink2">{notRun ? "这一版没跑到这一步" : "这一步的结果"}</span>
           )}
         </div>
-
-        {/* What this step is, and what it did on this page */}
-        <aside className="flex w-64 flex-none flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-4 text-[13px] leading-relaxed">
-          <div>
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="m-0 text-[15px] font-bold text-ink">
-                {stage.n}　{stage.name}
-              </h3>
-              {onExplain && (
-                <button type="button" onClick={() => onExplain(stage.id)} className="shrink-0 text-main hover:underline">
-                  详细说明 ›
-                </button>
-              )}
-            </div>
-            <p className="m-0 mt-1 text-ink">{stage.does}</p>
-            <p className="m-0 mt-1 text-ink2">产出：{stage.output}</p>
-          </div>
-
-          <div className="rounded-lg bg-sunk p-3">
-            <div className="mb-1.5 font-bold text-ink">这一页</div>
-            {!steps ? (
-              <span className="text-ink2">没有拿到这一步的数据。</span>
-            ) : current.stage === "prepare" ? (
-              <span>上色或放大后的页面。后面每一步都在这张图上做，框的位置也以它为准。</span>
-            ) : notRun ? (
-              <span className="text-ink2">这一步还没跑。</span>
-            ) : current.stage === "detect" ? (
-              <span>
-                {pixels
-                  ? "检测模型的另一份输出：每个像素是不是字，越白越确定。第 5 步「遮罩细化」从这里出发，决定擦掉哪些像素。"
-                  : `找到 ${lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。`}
-              </span>
-            ) : current.stage === "ocr" ? (
-              <RegionList regions={regions} hover={hover} onHover={setHover} show="source" />
-            ) : current.stage === "merge" ? (
-              <span>
-                {lineCount} 行合成了 {regions.length} 个区域（橙框，按编号）。一个气泡应该对应一个区域。
-              </span>
-            ) : current.stage === "translate" ? (
-              <RegionList regions={regions} hover={hover} onHover={setHover} show="both" />
-            ) : current.stage === "mask" ? (
-              <span>
-                {steps.maskOverlayUrl
-                  ? "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。"
-                  : "这次试跑没有留下遮罩图。"}
-              </span>
-            ) : current.stage === "inpaint" ? (
-              <span>擦掉原文后的画面。看看网点、画面上的字有没有补干净。</span>
+        <div className="flex min-h-0 flex-1">
+          {/* Picture with this step's marks */}
+          <div className="flex min-w-0 flex-1 flex-col items-center gap-2 overflow-y-auto p-3">
+            {canOpen && inside && insideFiles && insideFiles.width > 0 ? (
+              <div className="w-full max-w-[900px]">
+                {current.stage === "detect" ? (
+                  <DetectionInside files={insideFiles} big sub={sub} onSub={setSub} />
+                ) : current.stage === "mask" ? (
+                  <MaskInside files={insideFiles} big sub={sub} onSub={setSub} />
+                ) : (
+                  <InpaintInside files={insideFiles} big sub={sub} onSub={setSub} />
+                )}
+              </div>
             ) : (
-              <div className="flex flex-col gap-1">
-                {regions.map((region, i) => (
-                  <span key={region.id}>
-                    {i + 1}. {DIRECTION[region.direction] ?? region.direction}
-                  </span>
-                ))}
-                {regions.length === 0 && <span className="text-ink2">这一页没有排入文字。</span>}
+              <div className="flex min-h-0 w-full flex-1 items-start justify-center overflow-hidden">
+                {image ? (
+                  <FitFrame src={image} alt={stage.name}>
+                    {current.stage === "mask" && steps?.maskOverlayUrl && (
+                      <img src={steps.maskOverlayUrl} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />
+                    )}
+                    {canvas && (showLines || showBoxes) && (
+                      <svg
+                        viewBox={`0 0 ${canvas.width} ${canvas.height}`}
+                        preserveAspectRatio="none"
+                        className="pointer-events-none absolute inset-0 h-full w-full"
+                        aria-hidden
+                      >
+                        {regions.map((region, index) =>
+                          showLines ? (
+                            region.lines.map((line, j) => (
+                              <polygon
+                                key={`${region.id}-${j}`}
+                                points={line.map((p) => p.join(",")).join(" ")}
+                                fill={hover === region.id ? "rgba(59,91,219,0.25)" : "rgba(59,91,219,0.08)"}
+                                stroke="#3b5bdb"
+                                strokeWidth={Math.max(1.5, canvas.width / 500)}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                            ))
+                          ) : (
+                            <g key={region.id}>
+                              <rect
+                                x={region.bbox[0]}
+                                y={region.bbox[1]}
+                                width={region.bbox[2]}
+                                height={region.bbox[3]}
+                                fill={hover === region.id ? "rgba(217,72,15,0.22)" : "rgba(217,72,15,0.06)"}
+                                stroke="#d9480f"
+                                strokeWidth={2}
+                                vectorEffect="non-scaling-stroke"
+                              />
+                              <text
+                                x={region.bbox[0] + 4}
+                                y={region.bbox[1] + Math.max(16, canvas.width / 45)}
+                                fontSize={Math.max(14, canvas.width / 45)}
+                                fontWeight="bold"
+                                fill="#d9480f"
+                                stroke="white"
+                                strokeWidth={3}
+                                paintOrder="stroke"
+                              >
+                                {index + 1}
+                              </text>
+                            </g>
+                          ),
+                        )}
+                      </svg>
+                    )}
+                  </FitFrame>
+                ) : (
+                  <p className="max-w-sm text-center text-[13px] text-ink2">
+                    {notRun
+                      ? "这次试跑停在了前面，这一步还没跑。在左侧点「接着跑」就能看到。"
+                      : "这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。"}
+                  </p>
+                )}
               </div>
             )}
           </div>
 
-          {stage.symptoms.length > 0 && (
-            <details className="group">
-              <summary className="mb-1.5 flex cursor-pointer list-none items-center gap-1 font-bold text-ink [&::-webkit-details-marker]:hidden">
-                <span className="text-[10px] text-ink2 transition-transform group-open:rotate-90">▶</span>
-                看到这些，就调这里
-              </summary>
-              <ul className="m-0 flex list-none flex-col gap-2 p-0">
-                {stage.symptoms.map((symptom) => (
-                  <li key={symptom.see}>
-                    <span className="text-ink">{symptom.see}</span>
-                    <span className="block text-ink2">→ {symptom.fix}</span>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </aside>
+          {/* What this step is, and what it did on this page */}
+          <aside className="flex w-64 flex-none flex-col gap-3 overflow-y-auto border-l border-line bg-panel p-4 text-[13px] leading-relaxed">
+            <div>
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[15px] font-bold text-ink">
+                  {stage.n}　{stage.name}
+                </h3>
+                {onExplain && (
+                  <button type="button" onClick={() => onExplain(stage.id)} className="shrink-0 text-main hover:underline">
+                    详细说明 ›
+                  </button>
+                )}
+              </div>
+              <p className="m-0 mt-1 text-ink">{stage.does}</p>
+              <p className="m-0 mt-1 text-ink2">产出：{stage.output}</p>
+            </div>
+
+            <div className="rounded-lg bg-sunk p-3">
+              <div className="mb-1.5 font-bold text-ink">这一页</div>
+              {!steps ? (
+                <span className="text-ink2">没有拿到这一步的数据。</span>
+              ) : current.stage === "prepare" ? (
+                <span>上色或放大后的页面。后面每一步都在这张图上做，框的位置也以它为准。</span>
+              ) : notRun ? (
+                <span className="text-ink2">这一步还没跑。</span>
+              ) : current.stage === "detect" ? (
+                <span>
+                  {pixels
+                    ? "检测模型的另一份输出：每个像素是不是字，越白越确定。第 5 步「遮罩细化」从这里出发，决定擦掉哪些像素。"
+                    : `找到 ${lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。`}
+                </span>
+              ) : current.stage === "ocr" ? (
+                <RegionList regions={regions} hover={hover} onHover={setHover} show="source" />
+              ) : current.stage === "merge" ? (
+                <span>
+                  {lineCount} 行合成了 {regions.length} 个区域（橙框，按编号）。一个气泡应该对应一个区域。
+                </span>
+              ) : current.stage === "translate" ? (
+                <RegionList regions={regions} hover={hover} onHover={setHover} show="both" />
+              ) : current.stage === "mask" ? (
+                <span>
+                  {steps.maskOverlayUrl
+                    ? "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。"
+                    : "这次试跑没有留下遮罩图。"}
+                </span>
+              ) : current.stage === "inpaint" ? (
+                <span>擦掉原文后的画面。看看网点、画面上的字有没有补干净。</span>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  {regions.map((region, i) => (
+                    <span key={region.id}>
+                      {i + 1}. {DIRECTION[region.direction] ?? region.direction}
+                    </span>
+                  ))}
+                  {regions.length === 0 && <span className="text-ink2">这一页没有排入文字。</span>}
+                </div>
+              )}
+            </div>
+
+            {stage.symptoms.length > 0 && (
+              <details className="group">
+                <summary className="mb-1.5 flex cursor-pointer list-none items-center gap-1 font-bold text-ink [&::-webkit-details-marker]:hidden">
+                  <span className="text-[10px] text-ink2 transition-transform group-open:rotate-90">▶</span>
+                  看到这些，就调这里
+                </summary>
+                <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                  {stage.symptoms.map((symptom) => (
+                    <li key={symptom.see}>
+                      <span className="text-ink">{symptom.see}</span>
+                      <span className="block text-ink2">→ {symptom.fix}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </aside>
+        </div>
       </div>
     </div>
   );
 };
+
+/** Light text tabs for the options of the step on view. */
+function ViewTabs<T extends string>({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: T;
+  onChange: (value: T) => void;
+  options: Array<{ value: T; label: string }>;
+}) {
+  return (
+    <div className="flex flex-none gap-0.5 text-[12.5px]" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={`whitespace-nowrap rounded-md px-2 py-0.5 ${
+            value === option.value ? "bg-main-soft font-bold text-main" : "text-ink2 hover:bg-line/60 hover:text-ink"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** A row of mutually exclusive choices, styled like the lab's 查看方式. */
 export function Segmented<T extends string>({
