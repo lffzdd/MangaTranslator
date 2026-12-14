@@ -41,10 +41,7 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
   let input: React.ReactNode;
   switch (control.type) {
     case "select": {
-      const options =
-        control.options === "fonts"
-          ? fonts.map((f) => ({ value: f.path, label: f.name }))
-          : control.options;
+      const options = control.options === "fonts" ? fonts.map((f) => ({ value: f.path, label: f.name })) : control.options;
       const current = value === undefined || value === null ? "" : String(value);
       input = (
         <div className={box}>
@@ -71,9 +68,7 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
           onClick={() => onChange(!value)}
           className={`relative h-6 w-11 rounded-full transition-colors ${value ? "bg-main" : "bg-line"}`}
         >
-          <span
-            className={`absolute top-0.5 h-5 w-5 rounded-full bg-panel shadow transition-all ${value ? "left-[22px]" : "left-0.5"}`}
-          />
+          <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-panel shadow transition-all ${value ? "left-[22px]" : "left-0.5"}`} />
         </button>
       );
       break;
@@ -120,20 +115,26 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
         />
       );
       break;
-    case "model":
+    case "model": {
+      // The provider's models, in the app's own dropdown: all of them on open,
+      // narrowed by typing; a name not in the list can still be used.
+      const current = String(value ?? "");
+      const list = models?.models ?? [];
       input = (
         <span className={`flex ${box} flex-col items-end gap-1`}>
-          <input
+          <Select
             id={id}
-            list={`${id}-list`}
-            value={String(value ?? "")}
+            size="sm"
+            aria-label="模型名"
+            value={current}
             placeholder="还没有模型"
-            onChange={(e) => onChange(e.target.value)}
-            className={`${field} w-full placeholder:text-ink2/70`}
+            allowCustom
+            onChange={(next) => onChange(next)}
+            options={[
+              ...(current && !list.includes(current) ? [{ value: current, label: current, hint: "不在取到的列表里" }] : []),
+              ...list.map((m) => ({ value: m, label: m })),
+            ]}
           />
-          <datalist id={`${id}-list`}>
-            {models?.models.map((m) => <option key={m} value={m} />)}
-          </datalist>
           <button onClick={onRefreshModels} disabled={models?.busy} className="text-xs font-bold text-main hover:underline">
             {models?.busy ? "正在获取…" : models && models.models.length > 0 ? `刷新列表（${models.models.length} 个）` : "获取模型列表"}
           </button>
@@ -141,6 +142,7 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
         </span>
       );
       break;
+    }
     case "textarea":
       input = (
         <textarea
@@ -159,10 +161,7 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
   return (
     <div className={`flex border-b border-sunk ${stacked ? "gap-1.5 py-2" : "gap-3 py-2.5"} ${wide ? "flex-col" : "items-center"}`}>
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <span
-          aria-hidden
-          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${changed ? "bg-accent" : "bg-transparent"}`}
-        />
+        <span aria-hidden className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${changed ? "bg-accent" : "bg-transparent"}`} />
         <div className="flex min-w-0 flex-col">
           <span className="flex items-center gap-1.5">
             <label htmlFor={id} className="text-sm">
@@ -206,4 +205,3 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
     </div>
   );
 };
-

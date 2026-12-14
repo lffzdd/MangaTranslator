@@ -23,6 +23,10 @@ export interface SelectProps {
   className?: string;
   /** Adds a search box. On by default for long lists. */
   searchable?: boolean;
+  /** With the search box: what is typed can be used as is, even when it is not an option. */
+  allowCustom?: boolean;
+  /** Label of the choice that uses the typed text as is. */
+  customLabel?: (typed: string) => string;
 }
 
 const MENU_MAX_HEIGHT = 320;
@@ -38,6 +42,8 @@ export const Select: React.FC<SelectProps> = ({
   size = "md",
   className = "",
   searchable,
+  allowCustom,
+  customLabel = (typed) => `使用「${typed}」`,
   ...rest
 }) => {
   const ariaLabel = rest["aria-label"];
@@ -51,11 +57,16 @@ export const Select: React.FC<SelectProps> = ({
   const listId = useId();
 
   const current = options.find((option) => option.value === value);
-  const withSearch = searchable ?? options.length > 10;
+  const withSearch = allowCustom || (searchable ?? options.length > 10);
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? options.filter((o) => `${o.label} ${o.hint ?? ""} ${o.value}`.toLowerCase().includes(q)) : options;
-  }, [options, query]);
+    const typed = query.trim();
+    const q = typed.toLowerCase();
+    const matching = q ? options.filter((o) => `${o.label} ${o.hint ?? ""} ${o.value}`.toLowerCase().includes(q)) : options;
+    // Typed text that is no option yet can be used as is.
+    return allowCustom && typed && !options.some((o) => o.value === typed)
+      ? [{ value: typed, label: customLabel(typed), hint: "列表里没有，直接用这个名字" }, ...matching]
+      : matching;
+  }, [options, query, allowCustom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const place_ = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
@@ -180,7 +191,13 @@ export const Select: React.FC<SelectProps> = ({
         } ${pad} ${className}`}
       >
         <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-ink2"}`}>{current?.label ?? (value || placeholder)}</span>
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className={`flex-none text-ink2 transition-transform ${open ? "rotate-180" : ""}`}>
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          aria-hidden
+          className={`flex-none text-ink2 transition-transform ${open ? "rotate-180" : ""}`}
+        >
           <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
@@ -205,7 +222,7 @@ export const Select: React.FC<SelectProps> = ({
                   autoFocus
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索…"
+                  placeholder={allowCustom ? "搜索，或输入一个名字…" : "搜索…"}
                   aria-label="搜索选项"
                   className="h-8 w-full rounded-lg bg-sunk px-2.5 text-[13px] text-ink outline-none"
                 />
@@ -240,7 +257,7 @@ export const Select: React.FC<SelectProps> = ({
               })}
             </div>
           </div>,
-          document.body
+          document.body,
         )}
     </>
   );

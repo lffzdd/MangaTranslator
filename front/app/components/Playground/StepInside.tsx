@@ -171,8 +171,15 @@ interface SubStep {
 }
 
 /** Sub-step chips, the picture and its caption. */
-const SubSteps: React.FC<{ steps: SubStep[]; initial?: number }> = ({ steps, initial = 0 }) => {
-  const [at, setAt] = useState(initial);
+const SubSteps: React.FC<{ steps: SubStep[]; initial?: number; at?: number; onAt?: (index: number) => void }> = ({
+  steps,
+  initial = 0,
+  at: atProp,
+  onAt,
+}) => {
+  const [ownAt, setOwnAt] = useState(initial);
+  const at = atProp ?? ownAt;
+  const setAt = onAt ?? setOwnAt;
   const current = steps[Math.min(at, steps.length - 1)];
   return (
     <div className="flex min-h-0 w-full flex-col gap-2">
@@ -201,12 +208,20 @@ const SubSteps: React.FC<{ steps: SubStep[]; initial?: number }> = ({ steps, ini
   );
 };
 
+/** ``sub``/``onSub``: the open sub-step, when the caller keeps it. */
+interface InsideProps {
+  files: InsideFiles;
+  big?: boolean;
+  sub?: number;
+  onSub?: (index: number) => void;
+}
+
 const Missing: React.FC<{ what: string }> = ({ what }) => (
   <p className="m-0 rounded-lg bg-sunk p-4 text-[13px] text-ink2">这次试跑没有留下{what}。用新版引擎再试跑一次就能看到。</p>
 );
 
 /** Inside 1 文本检测: probability map → threshold → rectangles and scores → boxes. */
-export const DetectionInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ files, big }) => {
+export const DetectionInside: React.FC<InsideProps> = ({ files, big, sub, onSub }) => {
   const trace = files.candidates;
   const [threshold, setThreshold] = useState(trace?.textThreshold ?? 0.5);
   useEffect(() => setThreshold(trace?.textThreshold ?? 0.5), [trace]);
@@ -369,11 +384,11 @@ export const DetectionInside: React.FC<{ files: InsideFiles; big?: boolean }> = 
       ),
     });
   }
-  return <SubSteps steps={steps} />;
+  return <SubSteps steps={steps} at={sub} onAt={onSub} />;
 };
 
 /** Inside 5 遮罩细化: text pixels → kept by the boxes → snapped to strokes → widened. */
-export const MaskInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ files, big }) => {
+export const MaskInside: React.FC<InsideProps> = ({ files, big, sub, onSub }) => {
   const { width, height } = files;
   if (files.maskMethod === "fill") {
     return (
@@ -465,11 +480,11 @@ export const MaskInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ fi
       ),
     },
   ];
-  return <SubSteps steps={steps} initial={1} />;
+  return <SubSteps steps={steps} initial={1} at={sub ?? (onSub ? 1 : undefined)} onAt={onSub} />;
 };
 
 /** Inside 6 去字修复: what the model is given, and what it painted. */
-export const InpaintInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ files, big }) => {
+export const InpaintInside: React.FC<InsideProps> = ({ files, big, sub, onSub }) => {
   const { width, height } = files;
   if (!files.maskOverlayUrl || !files.inpaintedUrl) return <Missing what="修复前后的图" />;
   const holes: Painter = (out, [page, mask]) => {
@@ -513,5 +528,5 @@ export const InpaintInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({
       caption: <>模型只重画洞里的像素，洞外保持原样。</>,
     },
   ];
-  return <SubSteps steps={steps} />;
+  return <SubSteps steps={steps} at={sub} onAt={onSub} />;
 };

@@ -52,6 +52,8 @@ interface TrialSettingsProps {
 /** Every setting of one trial, grouped by pipeline step, each group folded until opened. */
 export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, baseline, onChange, focus, keyPicker, disabled }) => {
   const [open, setOpen] = useState<Set<string>>(() => new Set(["translate"]));
+  /** The group of the step on view in the middle, marked while it stays there. */
+  const [focused, setFocused] = useState<string | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>(FALLBACK_FONTS);
   const rootRef = useRef<HTMLDivElement>(null);
   const changed = changedKeys(value, baseline);
@@ -74,12 +76,11 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
     if (!focus) return;
     const group = SETTING_GROUPS.find((g) => g.stage === focus.stage);
     if (!group) return;
-    setOpen((current) => new Set(current).add(group.id));
+    // Only the step on view stays open: it is the one being tuned.
+    setOpen(new Set([group.id]));
+    setFocused(group.id);
     requestAnimationFrame(() => {
-      const element = rootRef.current?.querySelector(`[data-trial-group="${group.id}"]`);
-      element?.scrollIntoView({ block: "start", behavior: "smooth" });
-      element?.classList.add("ring-2", "ring-main/50");
-      window.setTimeout(() => element?.classList.remove("ring-2", "ring-main/50"), 900);
+      rootRef.current?.querySelector(`[data-trial-group="${group.id}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
     });
   }, [focus]);
 
@@ -98,7 +99,13 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
         const groupChanged = group.rows.filter((row) => changed.has(row.key)).length;
         const isOpen = open.has(group.id);
         return (
-          <section key={group.id} data-trial-group={group.id} className="scroll-mt-2 rounded-lg border border-line bg-panel transition-shadow">
+          <section
+            key={group.id}
+            data-trial-group={group.id}
+            className={`scroll-mt-2 rounded-lg border bg-panel transition-shadow ${
+              focused === group.id ? "border-main shadow-xs ring-1 ring-main" : "border-line"
+            }`}
+          >
             <button
               type="button"
               onClick={() => toggle(group.id)}
@@ -108,6 +115,11 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
               <span className={`text-[10px] text-ink2 transition-transform ${isOpen ? "rotate-90" : ""}`}>▶</span>
               <span className="text-[13px] font-bold text-ink">{group.name}</span>
               <span className="min-w-0 flex-1 truncate text-xs text-ink2">{group.note}</span>
+              {focused === group.id && (
+                <span className="shrink-0 rounded-full bg-main px-1.5 text-[11px] font-bold text-on-main" title="中间正在看这一步">
+                  正在看
+                </span>
+              )}
               {groupChanged > 0 && (
                 <span className="shrink-0 rounded-full bg-accent-soft px-1.5 text-[11px] font-bold text-accent-ink">改 {groupChanged}</span>
               )}
@@ -124,7 +136,9 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
                       changed={changed.has(row.key)}
                       fonts={fonts}
                       models={
-                        row.key === "llmModel" ? { models: getAvailableModels(value.translator).models, busy: false, error: null } : undefined
+                        row.key === "llmModel"
+                          ? { models: getAvailableModels(value.translator).models, busy: false, error: null }
+                          : undefined
                       }
                       onChange={(next) => onChange(row.key, next)}
                       onReset={() => onChange(row.key, baseline[row.key])}

@@ -31,6 +31,23 @@ export interface TrialSteps {
   dilation?: number;
 }
 
+/**
+ * How a trial is being looked at. It belongs to the person, not the trial:
+ * the lab keeps it while switching trials, so a new trial opens where the
+ * last one was being looked at.
+ */
+export interface StepView {
+  stage: StageId;
+  /** 拆开看这一步 instead of the step's result. */
+  inside: boolean;
+  /** Step 1's result: its text boxes, or its text pixels. */
+  detectView: "boxes" | "pixels";
+  /** The sub-step open in 拆开看, per step. */
+  sub: Partial<Record<StageId, number>>;
+}
+
+export const DEFAULT_STEP_VIEW: StepView = { stage: "detect", inside: false, detectView: "boxes", sub: {} };
+
 interface StepViewerProps {
   sourceUrl: string;
   resultUrl: string;
@@ -43,6 +60,9 @@ interface StepViewerProps {
   reusedBefore?: StageId;
   /** The trial stopped after this step: the later ones did not run. */
   stoppedAfter?: StageId;
+  /** How it is looked at; kept by the caller across trials. */
+  view?: StepView;
+  onViewChange?: (view: StepView) => void;
 }
 
 const PREPARE_STEP = { stage: "prepare" as StageId, phase: "preprocessing" };
@@ -69,30 +89,44 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   onStepChange,
   reusedBefore,
   stoppedAfter,
+  view: viewProp,
+  onViewChange,
 }) => {
   const viewSteps = steps?.preparedUrl ? [PREPARE_STEP, ...VIEW_STEPS] : VIEW_STEPS;
-  const [at, setAt] = useState(0);
-  const picked = useRef(false);
-  const onStepChangeRef = useRef(onStepChange);
-  onStepChangeRef.current = onStepChange;
-  useEffect(() => {
-    // Not on mount: opening a trial should not move the settings column.
-    if (!picked.current) return;
-    onStepChangeRef.current?.(viewSteps[at].stage);
-  }, [at]);
+  const [ownView, setOwnView] = useState<StepView>(DEFAULT_STEP_VIEW);
+  const view = viewProp ?? ownView;
+  const setView = onViewChange ?? setOwnView;
+  // The key handler is registered once; it reads the latest through refs.
+  const latest = useRef({ view, setView, viewSteps, onStepChange });
+  latest.current = { view, setView, viewSteps, onStepChange };
+  const found = viewSteps.findIndex((v) => v.stage === view.stage);
+  const at = found >= 0 ? found : 0;
   const pick = (next: number | ((i: number) => number)) => {
-    picked.current = true;
-    setAt(next);
+    const { view, setView, viewSteps, onStepChange } = latest.current;
+    const index = viewSteps.findIndex((v) => v.stage === view.stage);
+    const target = typeof next === "function" ? next(index >= 0 ? index : 0) : next;
+    const stage = viewSteps[target].stage;
+    if (stage === view.stage) return;
+    setView({ ...view, stage });
+    // Only when picked: opening a trial should not move the settings column.
+    onStepChange?.(stage);
   };
   const [hover, setHover] = useState<string | null>(null);
-  const [inside, setInside] = useState(false);
-  const [detectView, setDetectView] = useState<"boxes" | "pixels">("boxes");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inside = view.inside;
+  const setInside = (on: boolean) => setView({ ...view, inside: on });
+  const detectView = view.detectView;
+  const setDetectView = (next: "boxes" | "pixels") => setView({ ...view, detectView: next });
+  const sub = view.sub[view.stage];
+  const setSub = (index: number) => setView({ ...view, sub: { ...view.sub, [view.stage]: index } });
   const ranUpTo = stoppedAfter ? viewSteps.findIndex((v) => v.stage === stoppedAfter) : viewSteps.length - 1;
   const current = viewSteps[Math.min(at, viewSteps.length - 1)];
   const stage = STAGE_BY_ID[current.stage];
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // The lab stays mounted while another section is shown.
+      if (!rootRef.current?.offsetParent) return;
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [role=listbox]")) return;
       if (event.key === "ArrowRight") pick((i) => Math.min(viewSteps.length - 1, i + 1));
       if (event.key === "ArrowLeft") pick((i) => Math.max(0, i - 1));
@@ -137,71 +171,72 @@ export const StepViewer: React.FC<StepViewerProps> = ({
     : null;
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
-      {/* Step bar */}
-      <div className="flex flex-none flex-wrap items-center gap-0.5" role="tablist" aria-label="处理步骤">
-        {viewSteps.map((step, i) => {
-          const s = STAGE_BY_ID[step.stage];
-          const active = i === at;
-          const skipped = i > ranUpTo;
-          return (
-            <React.Fragment key={step.stage}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => pick(i)}
-                title={`${s.does}（← → 切换）`}
-                className={`flex flex-col items-start rounded-lg px-2 py-1 text-left text-[12px] leading-tight ${
-                  active
-                    ? "bg-main text-on-main"
-                    : skipped
-                      ? "bg-panel/50 text-ink2 hover:bg-line/50"
-                      : "bg-panel text-ink hover:bg-line/70"
-                }`}
-              >
-                <span className="font-bold">
-                  {s.n} {s.name}
-                </span>
-                <span className={`text-[10.5px] tabular-nums ${active ? "text-on-main/80" : "text-ink2"}`}>
-                  {skipped
-                    ? "没跑到"
-                    : reusedBefore && i < viewSteps.findIndex((v) => v.stage === reusedBefore)
-                      ? "沿用"
-                      : seconds(phaseBreakdown[step.phase]) || s.short}
-                </span>
-              </button>
-            </React.Fragment>
-          );
-        })}
-      </div>
+    <div ref={rootRef} className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
+      {/* Step bar, with how to look at the step on its right */}
+      <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-0.5" role="tablist" aria-label="处理步骤">
+          {viewSteps.map((step, i) => {
+            const s = STAGE_BY_ID[step.stage];
+            const active = i === at;
+            const skipped = i > ranUpTo;
+            return (
+              <React.Fragment key={step.stage}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => pick(i)}
+                  title={`${s.does}（← → 切换）`}
+                  className={`flex flex-col items-start rounded-lg px-2 py-1 text-left text-[12px] leading-tight ${
+                    active
+                      ? "bg-main text-on-main"
+                      : skipped
+                        ? "bg-panel/50 text-ink2 hover:bg-line/50"
+                        : "bg-panel text-ink hover:bg-line/70"
+                  }`}
+                >
+                  <span className="font-bold">
+                    {s.n} {s.name}
+                  </span>
+                  <span className={`text-[10.5px] tabular-nums ${active ? "text-on-main/80" : "text-ink2"}`}>
+                    {skipped
+                      ? "没跑到"
+                      : reusedBefore && i < viewSteps.findIndex((v) => v.stage === reusedBefore)
+                        ? "沿用"
+                        : seconds(phaseBreakdown[step.phase]) || s.short}
+                  </span>
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </div>
 
-      {/* Same height on every step, so the picture does not jump when switching steps. */}
-      <div className="-mt-1 flex min-h-[34px] flex-none flex-wrap items-center gap-2">
-        {canOpen && (
-          <>
-            <Segmented
-              label="看什么"
-              value={inside ? "inside" : "result"}
-              onChange={(value) => setInside(value === "inside")}
-              options={[
-                { value: "result", label: "这一步的结果" },
-                { value: "inside", label: "拆开看这一步" },
-              ]}
-            />
-            {current.stage === "detect" && !inside && steps?.textmapUrl && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {canOpen && (
+            <>
               <Segmented
-                label="第 1 步的两份输出"
-                value={detectView}
-                onChange={setDetectView}
+                label="看什么"
+                value={inside ? "inside" : "result"}
+                onChange={(value) => setInside(value === "inside")}
                 options={[
-                  { value: "boxes", label: "文字框" },
-                  { value: "pixels", label: "文字像素" },
+                  { value: "result", label: "这一步的结果" },
+                  { value: "inside", label: "拆开看这一步" },
                 ]}
               />
-            )}
-          </>
-        )}
+              {current.stage === "detect" && !inside && steps?.textmapUrl && (
+                <Segmented
+                  label="第 1 步的两份输出"
+                  value={detectView}
+                  onChange={setDetectView}
+                  options={[
+                    { value: "boxes", label: "文字框" },
+                    { value: "pixels", label: "文字像素" },
+                  ]}
+                />
+              )}
+            </>
+          )}
+        </div>
       </div>
       <div className="flex min-h-0 flex-1 gap-3">
         {/* Picture with this step's marks */}
@@ -209,11 +244,11 @@ export const StepViewer: React.FC<StepViewerProps> = ({
           {canOpen && inside && insideFiles && insideFiles.width > 0 ? (
             <div className="w-full max-w-[900px]">
               {current.stage === "detect" ? (
-                <DetectionInside files={insideFiles} big />
+                <DetectionInside files={insideFiles} big sub={sub} onSub={setSub} />
               ) : current.stage === "mask" ? (
-                <MaskInside files={insideFiles} big />
+                <MaskInside files={insideFiles} big sub={sub} onSub={setSub} />
               ) : (
-                <InpaintInside files={insideFiles} big />
+                <InpaintInside files={insideFiles} big sub={sub} onSub={setSub} />
               )}
             </div>
           ) : (
@@ -343,8 +378,11 @@ export const StepViewer: React.FC<StepViewerProps> = ({
           </div>
 
           {stage.symptoms.length > 0 && (
-            <div>
-              <div className="mb-1.5 font-bold text-ink">看到这些，就调这里</div>
+            <details className="group">
+              <summary className="mb-1.5 flex cursor-pointer list-none items-center gap-1 font-bold text-ink [&::-webkit-details-marker]:hidden">
+                <span className="text-[10px] text-ink2 transition-transform group-open:rotate-90">▶</span>
+                看到这些，就调这里
+              </summary>
               <ul className="m-0 flex list-none flex-col gap-2 p-0">
                 {stage.symptoms.map((symptom) => (
                   <li key={symptom.see}>
@@ -353,7 +391,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
                   </li>
                 ))}
               </ul>
-            </div>
+            </details>
           )}
         </aside>
       </div>
@@ -470,6 +508,26 @@ export async function maskToOverlay(blob: Blob): Promise<string> {
     data.data[i + 3] = on ? 140 : 0;
   }
   context.putImageData(data, 0, 0);
+  const out = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  return URL.createObjectURL(out!);
+}
+
+/** A page picture with an overlay painted on it, as one picture (for side-by-side compares). */
+export async function composite(baseUrl: string, overlayUrl: string): Promise<string> {
+  const load = (url: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    });
+  const [base, overlay] = await Promise.all([load(baseUrl), load(overlayUrl)]);
+  const canvas = document.createElement("canvas");
+  canvas.width = base.naturalWidth;
+  canvas.height = base.naturalHeight;
+  const context = canvas.getContext("2d")!;
+  context.drawImage(base, 0, 0);
+  context.drawImage(overlay, 0, 0, canvas.width, canvas.height);
   const out = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   return URL.createObjectURL(out!);
 }

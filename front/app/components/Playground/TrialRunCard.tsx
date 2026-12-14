@@ -146,3 +146,45 @@ export const TrialRunCard: React.FC<TrialRunCardProps> = ({ run, onStop, stoppin
     </div>
   );
 };
+
+/**
+ * A finished version's steps, as the run card showed them: which ones ran and
+ * how long each took, which were reused, which it stopped before.
+ */
+export const StepTimes: React.FC<{
+  phaseBreakdown: Record<string, number>;
+  /** The first step it ran; earlier ones were reused from ``parentLabel``. */
+  from?: StageId;
+  parentLabel?: string;
+  stoppedAfter?: StageId;
+}> = ({ phaseBreakdown, from, parentLabel, stoppedAfter }) => {
+  const fromIndex = from ? RUN_STEPS.findIndex((s) => s.stage === from) : 0;
+  const stopIndex = stoppedAfter ? RUN_STEPS.findIndex((s) => s.stage === stoppedAfter) : RUN_STEPS.length - 1;
+  return (
+    <ol className="m-0 flex list-none flex-col gap-0.5 p-0 text-[12.5px]">
+      {RUN_STEPS.map((step, index) => {
+        const stage = STAGE_BY_ID[step.stage];
+        const ms = step.phases.reduce((sum, phase) => sum + (phaseBreakdown[phase] ?? 0), 0);
+        const reused = index > 0 && index < fromIndex;
+        const skipped = index > stopIndex;
+        return (
+          <li key={step.stage} className={`flex items-center gap-2 px-1.5 py-0.5 ${skipped ? "text-ink2/70" : "text-ink"}`}>
+            <span className="flex h-4 w-4 flex-none items-center justify-center">
+              {skipped ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-line" />
+              ) : reused ? (
+                <Icon icon="carbon:redo" className="h-3 w-3 text-ink2" />
+              ) : (
+                <Icon icon="carbon:checkmark" className="h-3.5 w-3.5 text-ok" />
+              )}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{stage.n > 0 ? `${stage.n} ${stage.name}` : "读图、准备模型"}</span>
+            <span className="shrink-0 tabular-nums text-[11.5px] text-ink2">
+              {skipped ? "没跑到" : reused ? `沿用${parentLabel ?? ""}` : seconds(ms)}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+};
