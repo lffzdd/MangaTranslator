@@ -54,6 +54,34 @@ def _encode_mask(mask: Any) -> bytes | None:
     return encoded.tobytes() if ok else None
 
 
+def _encode_gray(image: Any) -> bytes | None:
+    import cv2
+    import numpy as np
+
+    ok, encoded = cv2.imencode(".png", np.asarray(image, dtype=np.uint8))
+    return encoded.tobytes() if ok else None
+
+
+def _detection_steps(trace: Any, image: Any, detector: Any) -> dict[str, bytes]:
+    """The lab's view of detection: the probability map (grey PNG, white =
+    surely text) and every candidate region with why it was kept or dropped."""
+    height, width = image.shape[:2]
+    probability = trace["probability"][:height, :width]
+    document = {
+        "width": width,
+        "height": height,
+        "textThreshold": detector.text_threshold,
+        "boxThreshold": detector.box_threshold,
+        "unclipRatio": detector.unclip_ratio,
+        "candidates": trace["candidates"],
+    }
+    steps = {"candidates": json.dumps(document, separators=(",", ":")).encode()}
+    encoded = _encode_gray(probability)
+    if encoded is not None:
+        steps["db"] = encoded
+    return steps
+
+
 def _encode_rgb(image: Any) -> bytes | None:
     import cv2
     import numpy as np
@@ -72,12 +100,15 @@ class PageOutput:
     result: bytes
     regions: dict[str, Any] | None = None
     base: bytes | None = None
-    #: The final inpainting mask (white = repainted), kept only when the job
-    #: config asks for ``keepSteps`` (lab trials that show each step).
-    mask: bytes | None = None
-    #: The page after colorizing/upscaling, the image every later step works
-    #: on; kept with ``keepSteps`` when a preprocessing step ran.
-    prepared: bytes | None = None
+    #: Intermediate files of a lab trial, kept only when the job config asks
+    #: for ``keepSteps``; names are Storage.STEP_FILES:
+    #: ``mask`` the final inpainting mask (white = repainted);
+    #: ``prepared`` the page after colorizing/upscaling, when that ran;
+    #: ``db`` the detector's text probability map; ``candidates`` the regions
+    #: detection considered (JSON); ``fragments`` the detector's text pixels
+    #: (255 kept for a text line, 128 dropped); ``crf`` the kept pixels
+    #: snapped to the page's strokes, before widening.
+    steps: dict[str, bytes] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,8 +344,7 @@ class PageWork:
     completed_early: bool = False
     regions: dict[str, Any] | None = None
     base: bytes | None = None
-    mask: bytes | None = None
-    prepared: bytes | None = None
+    steps: dict[str, bytes] | None = None
     execution_breakdown: dict[str, int] = field(default_factory=dict)
     queue_breakdown: dict[str, int] = field(default_factory=dict)
 
@@ -602,6 +632,8 @@ class PipelineEngine:
                 return
             if stage == "mask":
                 entry["mask"] = copy.deepcopy(ctx.mask)
+                steps = ctx.get("lab_steps") or {}
+                entry["mask_steps"] = {k: steps[k] for k in ("fragments", "crf") if k in steps}
             elif stage == "inpainting":
                 entry["img_inpainted"] = copy.deepcopy(ctx.img_inpainted)
         self._trials.move_to_end(trial_id)
@@ -618,6 +650,8 @@ class PipelineEngine:
         work.context.update(copy.deepcopy(entry["context"]))
         work.context.mask = copy.deepcopy(entry["mask"]) if "mask" in needs else None
         work.context.img_inpainted = copy.deepcopy(entry["img_inpainted"]) if "img_inpainted" in needs else None
+        if "mask" in needs:
+            work.context.lab_steps = {**(work.context.get("lab_steps") or {}), **entry.get("mask_steps", {})}
         self._trials.move_to_end(trial_id)
 
     async def execute(self, work: PageWork) -> PageOutput:
@@ -650,7 +684,7 @@ class PipelineEngine:
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
         result = await asyncio.to_thread(self._encode_png, work.context.result)
-        return PageOutput(result, work.regions, work.base, work.mask, work.prepared)
+        return PageOutput(result, work.regions, work.base, work.steps)
 
     @staticmethod
     def _capture_regions(work: PageWork, inpainted: Any) -> tuple[dict[str, Any], bytes | None]:
@@ -750,6 +784,14 @@ class PipelineEngine:
             )
         else:
             results = [await self.core.detect(works[0].core_config, works[0].context)]
+            work = works[0]
+            trace = self.core.detection_trace(work.core_config) if hasattr(self.core, "detection_trace") else None
+            if work.job_config.payload.get("keepSteps") and trace is not None:
+                try:
+                    work.context.lab_steps = await asyncio.to_thread(
+                        _detection_steps, trace, work.context.img_rgb, work.core_config.detector)
+                except Exception:
+                    logging.getLogger(__name__).warning("could not keep the detection steps", exc_info=True)
         for work, result in zip(works, results):
             work.context.textlines, work.context.mask_raw, work.context.mask = result
             if not work.context.textlines:
@@ -860,7 +902,16 @@ class PipelineEngine:
         for work in works:
             try:
                 if not work.completed_early and work.context.mask is None:
-                    work.context.mask = await self.core.refine_mask(work.core_config, work.context)
+                    keep = bool(work.job_config.payload.get("keepSteps"))
+                    trace: dict[str, Any] | None = {} if keep else None
+                    work.context.mask = await self.core.refine_mask(work.core_config, work.context, trace)
+                    if keep:
+                        steps = {k: v for k, v in (work.context.get("lab_steps") or {}).items() if k not in ("fragments", "crf")}
+                        for name, image in (trace or {}).items():
+                            encoded = await asyncio.to_thread(_encode_gray, image)
+                            if encoded is not None:
+                                steps[name] = encoded
+                        work.context.lab_steps = steps
                 output.append(work)
             except Exception as error:
                 output.append(error)
@@ -908,10 +959,12 @@ class PipelineEngine:
                         inpainted = ctx.img_inpainted.copy()
                     payload = work.job_config.payload
                     if payload.get("keepSteps"):
+                        steps = dict(ctx.get("lab_steps") or {})
                         if getattr(ctx, "mask", None) is not None:
-                            work.mask = await asyncio.to_thread(_encode_mask, ctx.mask)
+                            steps["mask"] = await asyncio.to_thread(_encode_mask, ctx.mask)
                         if (payload.get("colorizer") or payload.get("upscale")) and getattr(ctx, "img_rgb", None) is not None:
-                            work.prepared = await asyncio.to_thread(_encode_rgb, ctx.img_rgb)
+                            steps["prepared"] = await asyncio.to_thread(_encode_rgb, ctx.img_rgb)
+                        work.steps = {k: v for k, v in steps.items() if v is not None}
                     ctx.img_rendered = await self.core.render(c, ctx)
                     ctx.result = await asyncio.to_thread(dump_image, ctx.input, ctx.img_rendered, ctx.img_alpha)
                 await self.core.revert_upscale(c, ctx)

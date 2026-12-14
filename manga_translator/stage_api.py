@@ -82,6 +82,12 @@ class StageApi:
     async def detect(self, config: Config, ctx: Context) -> Any:
         return await self._core._run_detection(config, ctx)
 
+    def detection_trace(self, config: Config) -> Any:
+        """The last detection's probability map and candidate regions, when
+        the configured detector keeps them (see CommonDetector.detect)."""
+        from .detection import detector_cache
+        return getattr(detector_cache.get(config.detector.detector), "last_trace", None)
+
     async def ocr(self, config: Config, ctx: Context) -> Any:
         return await self._core._run_ocr(config, ctx)
 
@@ -91,8 +97,8 @@ class StageApi:
     async def translate_contexts(self, contexts: Sequence[tuple], batch_size: int) -> Any:
         return await self._core._batch_translate_contexts(list(contexts), batch_size)
 
-    async def refine_mask(self, config: Config, ctx: Context) -> Any:
-        return await self._core._run_mask_refinement(config, ctx)
+    async def refine_mask(self, config: Config, ctx: Context, trace: dict | None = None) -> Any:
+        return await self._core._run_mask_refinement(config, ctx, trace)
 
     async def inpaint(self, config: Config, ctx: Context) -> Any:
         return await self._core._run_inpainting(config, ctx)

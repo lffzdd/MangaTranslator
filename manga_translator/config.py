@@ -363,6 +363,8 @@ class Config(BaseModel):
     """Positive morphology-kernel size used to clean text residues from the erase mask."""
     mask_dilation_offset: int = 20
     """By how much to extend the text mask to remove left-over text pixels of the original image."""
+    mask_method: Literal['fit_text', 'fill'] = 'fit_text'
+    """Erase the text's strokes (fit_text) or each text line's whole box (fill)."""
     _filter_text = None
 
     @property

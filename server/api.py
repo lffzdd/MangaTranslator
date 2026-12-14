@@ -566,10 +566,17 @@ def create_app(
             raise _no_regions(page_id) from error
 
     @app.get("/v1/pages/{page_id}/steps/{step}")
-    async def page_step_image(page_id: str, step: Literal["prepared", "mask", "base"]):
-        """Intermediate images of a translated page: the preprocessed page and
-        the inpainting mask (kept only for trials run with keepSteps), and the
-        canvas after inpainting."""
+    async def page_step_image(
+        page_id: str,
+        step: Literal["prepared", "mask", "base", "db", "candidates", "fragments", "crf"],
+    ):
+        """Intermediate files of a translated page. ``base`` (the canvas after
+        inpainting) is kept for every page; the rest only for trials run with
+        keepSteps: ``prepared`` the preprocessed page, ``db`` the detector's
+        text probability map, ``candidates`` the regions detection considered
+        (JSON), ``fragments`` the detector's text pixels (255 kept, 128
+        dropped), ``crf`` those pixels snapped to the strokes, and ``mask`` the
+        final inpainting mask."""
         try:
             if step == "base":
                 data = await asyncio.to_thread(storage.read_page_base, page_id)
@@ -579,7 +586,8 @@ def create_app(
             raise _not_found("page", page_id) from error
         if data is None:
             raise HTTPException(404, detail=f"page '{page_id}' has no {step} image")
-        return Response(content=data, media_type="image/png", headers=PAGE_FILE_HEADERS)
+        media_type = "application/json" if step == "candidates" else "image/png"
+        return Response(content=data, media_type=media_type, headers=PAGE_FILE_HEADERS)
 
     @app.get("/v1/pages/{page_id}/thumbnail/{variant}")
     async def page_thumbnail(page_id: str, variant: Literal["original", "result"]):

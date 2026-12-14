@@ -776,6 +776,114 @@
         "title": "TextRegionResponse",
         "type": "object"
       },
+      "TranslatorCheckPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "title": "Config",
+            "type": "object"
+          },
+          "credentialHandle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentialhandle"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": [
+          "config"
+        ],
+        "title": "TranslatorCheckPayload",
+        "type": "object"
+      },
+      "TranslatorCheckResponse": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "latencyMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latencyms"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "sample": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TranslatorCheckSample"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "translator": {
+            "title": "Translator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "translator",
+          "error",
+          "latencyMs",
+          "sample"
+        ],
+        "title": "TranslatorCheckResponse",
+        "type": "object"
+      },
+      "TranslatorCheckSample": {
+        "properties": {
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "translation": {
+            "title": "Translation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "translation"
+        ],
+        "title": "TranslatorCheckSample",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -1898,6 +2006,62 @@
         "summary": "Render Page"
       }
     },
+    "/v1/pages/{page_id}/steps/{step}": {
+      "get": {
+        "description": "Intermediate files of a translated page. ``base`` (the canvas after\ninpainting) is kept for every page; the rest only for trials run with\nkeepSteps: ``prepared`` the preprocessed page, ``db`` the detector's\ntext probability map, ``candidates`` the regions detection considered\n(JSON), ``fragments`` the detector's text pixels (255 kept, 128\ndropped), ``crf`` those pixels snapped to the strokes, and ``mask`` the\nfinal inpainting mask.",
+        "operationId": "page_step_image_v1_pages__page_id__steps__step__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "title": "Page Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step",
+            "required": true,
+            "schema": {
+              "enum": [
+                "prepared",
+                "mask",
+                "base",
+                "db",
+                "candidates",
+                "fragments",
+                "crf"
+              ],
+              "title": "Step",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Page Step Image"
+      }
+    },
     "/v1/pages/{page_id}/thumbnail/{variant}": {
       "get": {
         "operationId": "page_thumbnail_v1_pages__page_id__thumbnail__variant__get",
@@ -2474,6 +2638,49 @@
           }
         },
         "summary": "Reveal File"
+      }
+    },
+    "/v1/translators/check": {
+      "post": {
+        "operationId": "check_translator_connection_v1_translators_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/TranslatorCheckPayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslatorCheckResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Translator Connection"
       }
     },
     "/v1/volumes/{volume_id}": {

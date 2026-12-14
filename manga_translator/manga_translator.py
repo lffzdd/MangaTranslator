@@ -791,10 +791,11 @@ class MangaTranslator:
         context_type = "original text" if use_original_text else "translation results"
         return f"Here are the previous {context_type} for reference:\n" + "\n".join(numbered)
 
-    async def _run_mask_refinement(self, config: Config, ctx: Context):
+    async def _run_mask_refinement(self, config: Config, ctx: Context, trace: dict | None = None):
         kernel_size = self.kernel_size if self.kernel_size is not None else config.kernel_size
-        return await dispatch_mask_refinement(ctx.text_regions, ctx.img_rgb, ctx.mask_raw, 'fit_text',
-                                              config.mask_dilation_offset, config.ocr.ignore_bubble, self.verbose, kernel_size)
+        return await dispatch_mask_refinement(ctx.text_regions, ctx.img_rgb, ctx.mask_raw, config.mask_method,
+                                              config.mask_dilation_offset, config.ocr.ignore_bubble, self.verbose, kernel_size,
+                                              trace=trace)
 
     async def _run_inpainting(self, config: Config, ctx: Context):
         current_time = time.time()

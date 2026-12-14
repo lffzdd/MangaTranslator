@@ -25,6 +25,35 @@ def det_batch_forward_default(batch: np.ndarray, device: str):
         mask = mask.cpu().numpy()
     return db, mask
 
+def _trace(image_shape, prob, resized_shape, ratio_w, ratio_h, candidates):
+    """What the lab shows of this detection: the probability map at the
+    image's size and every candidate region in image pixels."""
+    height, width = image_shape
+    pred_h, pred_w = prob.shape
+    # pred pixel -> resized canvas pixel -> image pixel
+    scale_x = resized_shape[1] / pred_w * ratio_w
+    scale_y = resized_shape[0] / pred_h * ratio_h
+    crop = prob[:max(1, int(np.ceil(height / scale_y))), :max(1, int(np.ceil(width / scale_x)))]
+    heat = cv2.resize(np.clip(crop * 255, 0, 255).astype(np.uint8), (width, height), interpolation=cv2.INTER_LINEAR)
+
+    def scaled(points, sx, sy):
+        return [[int(round(x * sx)), int(round(y * sy))] for x, y in points]
+
+    regions = []
+    for record in candidates:
+        item = {
+            "contour": scaled(record["contour"], scale_x, scale_y),
+            "rect": scaled(record["rect"], scale_x, scale_y),
+            "score": round(record["score"], 3),
+        }
+        if "box" in record:
+            item["box"] = scaled(record["box"], ratio_w, ratio_h)
+        else:
+            item["dropped"] = record.get("dropped", "score")
+        regions.append(item)
+    return {"probability": heat, "candidates": regions}
+
+
 class DefaultDetector(OfflineDetector):
     # The desktop engine uses this capability instead of guessing from the
     # model name.  The implementation below performs one tensor forward for
@@ -84,7 +113,9 @@ class DefaultDetector(OfflineDetector):
         mask = mask[0, 0, :, :]
         det = dbnet_utils.SegDetectorRepresenter(text_threshold, box_threshold, unclip_ratio=unclip_ratio)
         # boxes, scores = det({'shape': [(img_resized.shape[0], img_resized.shape[1])]}, db)
-        boxes, scores = det({'shape':[(img_resized_h, img_resized_w)]}, db)
+        candidates = []
+        boxes, scores = det({'shape':[(img_resized_h, img_resized_w)]}, db, trace=candidates)
+        self.last_trace = _trace(image.shape[:2], db[0, 0], (img_resized_h, img_resized_w), ratio_w, ratio_h, candidates)
         boxes, scores = boxes[0], scores[0]
         if boxes.size == 0:
             polys = []

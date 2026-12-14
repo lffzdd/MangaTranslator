@@ -13,7 +13,12 @@ class CommonDetector(InfererModule):
                      invert: bool, gamma_correct: bool, rotate: bool, auto_rotate: bool = False, verbose: bool = False):
         '''
         Returns textblock list and text mask.
+
+        A detector may leave ``last_trace`` (probability map and candidate
+        regions, for the lab); it is cleared here and dropped whenever the
+        image was rotated, since the trace would not line up with the page.
         '''
+        self.last_trace = None
 
         # Apply filters
         img_h, img_w = image.shape[:2]
@@ -60,6 +65,7 @@ class CommonDetector(InfererModule):
                                          rotate=(not rotate), auto_rotate=False, verbose=verbose)
         if rotate:
             textlines, raw_mask, mask = self._remove_rotation(textlines, raw_mask, mask, img_w, img_h)
+            self.last_trace = None
 
         return textlines, raw_mask, mask
 

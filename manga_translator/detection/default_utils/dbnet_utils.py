@@ -13,7 +13,7 @@ class SegDetectorRepresenter():
         self.max_candidates = max_candidates
         self.unclip_ratio = unclip_ratio
 
-    def __call__(self, batch, pred, is_output_polygon=False):
+    def __call__(self, batch, pred, is_output_polygon=False, trace=None):
         '''
         batch: (image, polygons, ignore_tags
         batch: a dict produced by dataloaders.
@@ -37,7 +37,7 @@ class SegDetectorRepresenter():
             if is_output_polygon:
                 boxes, scores = self.polygons_from_bitmap(pred[batch_index], segmentation[batch_index], width, height)
             else:
-                boxes, scores = self.boxes_from_bitmap(pred[batch_index], segmentation[batch_index], width, height)
+                boxes, scores = self.boxes_from_bitmap(pred[batch_index], segmentation[batch_index], width, height, trace)
             boxes_batch.append(boxes)
             scores_batch.append(scores)
         return boxes_batch, scores_batch
@@ -94,10 +94,13 @@ class SegDetectorRepresenter():
             scores.append(score)
         return boxes, scores
 
-    def boxes_from_bitmap(self, pred, _bitmap, dest_width, dest_height):
+    def boxes_from_bitmap(self, pred, _bitmap, dest_width, dest_height, trace=None):
         '''
         _bitmap: single map with shape (H, W),
             whose values are binarized as {0, 1}
+        trace: when a list, every candidate region is appended to it as a dict
+            (contour and rectangle in ``pred`` pixels, the final box in
+            ``dest`` pixels), with why it was dropped, for the lab.
         '''
 
         assert len(_bitmap.shape) == 2
@@ -122,12 +125,21 @@ class SegDetectorRepresenter():
                 continue
             points = np.array(points)
             score = self.box_score_fast(pred, contour)
+            record = None
+            if trace is not None:
+                outline = cv2.approxPolyDP(contour.reshape(-1, 1, 2).astype(np.int32), 1.0, True).reshape(-1, 2)
+                record = {"contour": outline.tolist(), "rect": points.tolist(), "score": float(score)}
+                trace.append(record)
             if self.box_thresh > score:
+                if record is not None:
+                    record["dropped"] = "score"
                 continue
 
             box = self.unclip(points, unclip_ratio=self.unclip_ratio).reshape(-1, 1, 2)
             box, sside = self.get_mini_boxes(box)
             if sside < self.min_size + 2:
+                if record is not None:
+                    record["dropped"] = "small"
                 continue
             box = np.array(box)
             if not isinstance(dest_width, int):
@@ -141,6 +153,8 @@ class SegDetectorRepresenter():
             box = np.array(box)
             boxes[index, :, :] = box.astype(np.int64)
             scores[index] = score
+            if record is not None:
+                record["box"] = box.astype(np.int64).tolist()
         return boxes, scores
 
     def unclip(self, box, unclip_ratio=1.8):

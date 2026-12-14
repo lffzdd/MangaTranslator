@@ -658,7 +658,7 @@ class Storage:
             page["originalPath"],
             page["resultPath"],
             *self._region_paths(page["projectId"], page_id),
-            *(self._step_path(page["projectId"], page_id, step) for step in self.STEP_IMAGES),
+            *(self._step_path(page["projectId"], page_id, step) for step in self.STEP_FILES),
         ):
             if relative:
                 path = self.resolve_file(relative)
@@ -671,17 +671,25 @@ class Storage:
     def _region_paths(project_id: str, page_id: str) -> tuple[str, str]:
         return f"projects/{project_id}/regions/{page_id}.json", f"projects/{project_id}/base/{page_id}.png"
 
-    #: Intermediate images a lab trial may keep (see PageOutput).
-    STEP_IMAGES = ("mask", "prepared")
+    #: Intermediate files a lab trial may keep (see PageOutput.steps), with
+    #: their file type.
+    STEP_FILES = {
+        "mask": "png",
+        "prepared": "png",
+        "db": "png",
+        "candidates": "json",
+        "fragments": "png",
+        "crf": "png",
+    }
 
-    @staticmethod
-    def _step_path(project_id: str, page_id: str, step: str) -> str:
-        return f"projects/{project_id}/steps/{page_id}.{step}.png"
+    @classmethod
+    def _step_path(cls, project_id: str, page_id: str, step: str) -> str:
+        return f"projects/{project_id}/steps/{page_id}.{step}.{cls.STEP_FILES[step]}"
 
     def save_page_step(self, page_id: str, step: str, data: bytes | None) -> None:
-        """Keep an intermediate image of a trial that asked for it; drop any older one."""
-        if step not in self.STEP_IMAGES:
-            raise ValueError(f"unknown step image '{step}'")
+        """Keep an intermediate file of a trial that asked for it; drop any older one."""
+        if step not in self.STEP_FILES:
+            raise ValueError(f"unknown step file '{step}'")
         page = self.get_page(page_id)
         relative = self._step_path(page["projectId"], page_id, step)
         if data is None:
@@ -690,8 +698,8 @@ class Storage:
             self._write_verified(relative, data)
 
     def read_page_step(self, page_id: str, step: str) -> bytes | None:
-        if step not in self.STEP_IMAGES:
-            raise ValueError(f"unknown step image '{step}'")
+        if step not in self.STEP_FILES:
+            raise ValueError(f"unknown step file '{step}'")
         page = self.get_page(page_id)
         path = self.resolve_file(self._step_path(page["projectId"], page_id, step))
         return path.read_bytes() if path.is_file() else None

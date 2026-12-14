@@ -60,7 +60,9 @@ def extend_rect(x, y, w, h, max_x, max_y, extend_size):
     h1 = min(h + extend_size * 2, max_y - y1 - 1)
     return x1, y1, w1, h1
 
-def complete_mask_fill(text_lines: List[Tuple[int, int, int, int]]):
+def complete_mask_fill(text_lines: List[Tuple[int, int, int, int]], shape: Tuple[int, int]):
+    """Fill every text line's box: erase whole rectangles instead of strokes."""
+    final_mask = np.zeros(shape, dtype=np.uint8)
     for (x, y, w, h) in text_lines:
         final_mask = cv2.rectangle(final_mask, (x, y), (x + w, y + h), (255), -1)
     return final_mask
@@ -93,7 +95,11 @@ def refine_mask(rgbimg, rawmask):
     crf_mask = np.array(res * 255, dtype=np.uint8)
     return crf_mask
 
-def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilateral], keep_threshold = 1e-2, dilation_offset = 0,kernel_size=3):
+def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilateral], keep_threshold = 1e-2, dilation_offset = 0,kernel_size=3, trace=None):
+    """``trace``, when a dict, receives two images for the lab: ``fragments``
+    (the detector's text pixels: 255 kept for a text line, 128 dropped) and
+    ``crf`` (the kept pixels after snapping to the page's real strokes,
+    before they are widened)."""
     if not textlines:
         return None
     bboxes = [txtln.aabb.xywh for txtln in textlines]
@@ -101,6 +107,7 @@ def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilater
     for (x, y, w, h) in bboxes:
         cv2.rectangle(mask, (x, y), (x + w, y + h), (0), 1)
     num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
+    kept_labels = []
 
     M = len(textlines)
     textline_ccs = [np.zeros_like(mask) for _ in range(M)]
@@ -150,6 +157,7 @@ def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilater
                 continue
 
         textline_ccs[avg][y1:y1+h1, x1:x1+w1][labels[y1:y1+h1, x1:x1+w1] == label] = 255
+        kept_labels.append(label)
         # if avg == 0:
         # print(avg)
         # cv2.imshow('ccs', image_resize(textline_ccs[avg], height = 800))
@@ -159,6 +167,13 @@ def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilater
         textline_rects[avg, 2] = max(textline_rects[avg, 2], x1 + w1)
         textline_rects[avg, 3] = max(textline_rects[avg, 3], y1 + h1)
         valid = True
+
+    if trace is not None:
+        fragments = np.where(labels > 0, 128, 0).astype(np.uint8)
+        if kept_labels:
+            fragments[np.isin(labels, kept_labels)] = 255
+        trace["fragments"] = fragments
+        trace["crf"] = np.zeros_like(mask)
 
     if not valid:
         return None
@@ -187,6 +202,8 @@ def complete_mask(img: np.ndarray, mask: np.ndarray, textlines: List[Quadrilater
         # cv2.imshow('cc after', image_resize(cc_region, height = 800))
         # cv2.waitKey(0)
         cc[y1: y1 + h1, x1: x1 + w1] = cc_region
+        if trace is not None:
+            trace["crf"][y1: y1 + h1, x1: x1 + w1] |= cc_region
         # cc = cv2.dilate(cc, kern)
         x2, y2, w2, h2 = extend_rect(x1, y1, w1, h1, img.shape[1], img.shape[0], -(-dilate_size // 2))
         cc[y2:y2+h2, x2:x2+w2] = cv2.dilate(cc[y2:y2+h2, x2:x2+w2], kern)

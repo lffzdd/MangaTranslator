@@ -17,6 +17,7 @@ def _dispatch_sync(
     ignore_bubble: int = 0,
     verbose: bool = False,
     kernel_size: int = 3,
+    trace: dict | None = None,
 ) -> np.ndarray:
     if not isinstance(kernel_size, int) or isinstance(kernel_size, bool) or kernel_size < 1:
         raise ValueError('kernel_size must be a positive integer')
@@ -36,10 +37,14 @@ def _dispatch_sync(
             textlines.append(q)
 
     final_mask = (
-        complete_mask(img_resized, mask_resized, textlines, dilation_offset=dilation_offset, kernel_size=kernel_size)
+        complete_mask(img_resized, mask_resized, textlines, dilation_offset=dilation_offset, kernel_size=kernel_size, trace=trace)
         if method == 'fit_text'
-        else complete_mask_fill([txtln.aabb.xywh for txtln in textlines])
+        else complete_mask_fill([txtln.aabb.xywh for txtln in textlines], mask_resized.shape[:2])
     )
+    if trace is not None:
+        size = (raw_image.shape[1], raw_image.shape[0])
+        for name, image in list(trace.items()):
+            trace[name] = cv2.resize(image, size, interpolation=cv2.INTER_NEAREST)
     if final_mask is None:
         final_mask = np.zeros((raw_image.shape[0], raw_image.shape[1]), dtype=np.uint8)
     else:
@@ -75,6 +80,7 @@ async def dispatch(
     ignore_bubble: int = 0,
     verbose: bool = False,
     kernel_size: int = 3,
+    trace: dict | None = None,
 ) -> np.ndarray:
     return await asyncio.to_thread(
         _dispatch_sync,
@@ -86,4 +92,5 @@ async def dispatch(
         ignore_bubble,
         verbose,
         kernel_size,
+        trace,
     )

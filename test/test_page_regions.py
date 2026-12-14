@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from server.api import create_app
-from server.pipeline import PageOutput, PipelineEngine, PipelineRunner
+from server.pipeline import JobConfig, PageOutput, PipelineEngine, PipelineRunner
 from server.regions import (
     RegionError,
     RevisionConflict,
@@ -177,8 +177,10 @@ class RenderStageCaptureTests(unittest.IsolatedAsyncioTestCase):
             core_config=Config(),
             context=Context(input=Image.new("RGB", (400, 300)), text_regions=[text_block()],
                             img_inpainted=clean.copy(), img_alpha=None),
+            job_config=JobConfig({}, None),
             regions=None,
             base=None,
+            steps=None,
         )
 
         [done] = await engine._render([work])
