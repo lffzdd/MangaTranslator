@@ -20,11 +20,11 @@ import { useProjectManager } from "@/hooks/useProjectManager";
 import { useTranslationTask } from "@/hooks/useTranslationTask";
 import { useProjectScopedSettings } from "@/hooks/useProjectScopedSettings";
 import { connectBackend, openStandaloneLogsWindow, fetchLogs, type BackendState } from "@/utils/backend";
-import {
-  configureEngineRepository,
-} from "@/utils/indexedDb";
+import { configureEngineRepository } from "@/utils/indexedDb";
 import type { ComicProject } from "@/types";
-import { loadRecentWorks, pickNavWorks, removeRecentWork, touchRecentWork } from "@/utils/recentWorks";
+import { forgetWorkSpot, recallWorkSpot } from "@/utils/workMemory";
+import { useBackgroundJobs } from "@/hooks/useBackgroundJobs";
+import { loadRecentWorks, pickNavWorks, placeNavWork, removeRecentWork, touchRecentWork } from "@/utils/recentWorks";
 import type { NavWork } from "@/ui/SideNav";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
 
@@ -46,15 +46,17 @@ interface AppContentProps {
 
 const ONBOARDED_KEY = "manga_studio_onboarded";
 
-const AppContent: React.FC<AppContentProps> = ({
-  backend,
-  setBackend,
-}) => {
+const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
   // Navigation & View Mode
   const [activeTab, setActiveTab] = useState<"workspace" | "lab">("workspace");
+  /** The lab is mounted on first visit and then kept, like the workspace. */
+  const [labVisited, setLabVisited] = useState(false);
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [pendingDelete, setPendingDelete] = useState<ComicProject | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentWorks);
+  /** The side nav's order: by last opened at launch, then steady for the session. */
+  const [navOrder, setNavOrder] = useState<string[]>(recentIds);
+  const navListedRef = useRef<string[]>([]);
   const [libraryHighlight, setLibraryHighlight] = useState<{ id: string; nonce: number } | null>(null);
   // 待处理 opened a work: open the volume that holds the failed pages.
   const wantFailedVolumeRef = useRef(false);
@@ -87,7 +89,10 @@ const AppContent: React.FC<AppContentProps> = ({
     };
     void pollLogs();
     const t = setInterval(pollLogs, 2500);
-    return () => { isMounted = false; clearInterval(t); };
+    return () => {
+      isMounted = false;
+      clearInterval(t);
+    };
   }, [backend, isStandalone, errorsSeenAt]);
 
   const dismissErrors = useCallback(() => {
@@ -141,9 +146,7 @@ const AppContent: React.FC<AppContentProps> = ({
     credentialHandle: credentialFor(translator) ?? undefined,
     vramProfile,
     onProjectUpdated: (updatedProj: ComicProject) => {
-      projectManager.setProjects((prev) =>
-        prev.map((p) => (p.id === updatedProj.id ? updatedProj : p))
-      );
+      projectManager.setProjects((prev) => prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)));
       void projectManager.refreshVolumeStats(updatedProj.id).catch(() => {});
     },
     onFinishedImageAdded: () => {},
@@ -182,7 +185,6 @@ const AppContent: React.FC<AppContentProps> = ({
   // Settings belong to the open project; the lab never writes into one.
   useProjectScopedSettings(activeProject?.id ?? null, activeTab === "workspace");
 
-
   const handleRemediationAction = useCallback(
     (action: Exclude<ErrorRecoveryAction, null>) => {
       if (action === "low-vram") {
@@ -200,23 +202,22 @@ const AppContent: React.FC<AppContentProps> = ({
         setInspectorIntent({ nonce, view: "advanced", group: "detect" });
       }
     },
-    [setVramProfile, setImportNotice]
+    [setVramProfile, setImportNotice],
   );
 
   // A paused job still owns its volume: it resumes there.
   const runningVolumeIdForProject =
-    (isProcessing || taskState === "paused") && activeProject && activeProjectIdInTask === activeProject.id
-      ? activeVolumeIdInTask
-      : null;
+    (isProcessing || taskState === "paused") && activeProject && activeProjectIdInTask === activeProject.id ? activeVolumeIdInTask : null;
 
-  // A work opens straight into a volume: the one being translated, else the
-  // first unfinished one, else the first.
+  // A work opens straight into a volume: the one it was left on this session,
+  // else the one being translated, else the first unfinished one, else the first.
   useEffect(() => {
     if (activeTab !== "workspace" || viewMode !== "project_home" || !activeProject || volumes.length === 0) return;
     const wantFailed = wantFailedVolumeRef.current;
     wantFailedVolumeRef.current = false;
     const preferred =
       (wantFailed && volumes.find((v) => (v.failedCount ?? 0) > 0)) ||
+      (!wantFailed && volumes.find((v) => v.id === recallWorkSpot(activeProject.id)?.volumeId)) ||
       (runningVolumeIdForProject && volumes.find((v) => v.id === runningVolumeIdForProject)) ||
       volumes.find((v) => v.finishedCount < v.pageCount) ||
       volumes[0];
@@ -227,6 +228,7 @@ const AppContent: React.FC<AppContentProps> = ({
   useEffect(() => {
     if (viewMode === "dashboard" || !activeProject) return;
     setRecentIds((ids) => touchRecentWork(ids, activeProject.id));
+    setNavOrder((order) => placeNavWork(order, navListedRef.current, activeProject.id));
   }, [viewMode, activeProject?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // First run: nothing in the library and the guide never finished or skipped.
@@ -259,13 +261,29 @@ const AppContent: React.FC<AppContentProps> = ({
     return n;
   }, [files, fileStatuses]);
 
+  // Leaving a volume while it is translated: its job goes on in the engine,
+  // and is watched from here until it ends.
+  const { backgroundJobs, watchProject } = useBackgroundJobs(backend);
+  const foregroundLive = isProcessing || taskState === "paused";
+  const followedRef = useRef<{ projectId: string | null; volumeId: string | null; live: boolean }>({ projectId: null, volumeId: null, live: false });
+  useEffect(() => {
+    const before = followedRef.current;
+    if (before.live && before.projectId && (before.projectId !== activeProjectIdInTask || before.volumeId !== activeVolumeIdInTask)) {
+      watchProject(before.projectId);
+    }
+    followedRef.current = { projectId: activeProjectIdInTask, volumeId: activeVolumeIdInTask, live: foregroundLive };
+  }, [activeProjectIdInTask, activeVolumeIdInTask, foregroundLive, watchProject]);
+  // The open volume's own task, when it runs, is shown from the page events instead.
+  const background = [...backgroundJobs.values()].filter((job) => !(foregroundLive && job.projectId === activeProjectIdInTask));
+
   if (isStandalone) {
     return <StandaloneLogsView backend={backend} />;
   }
 
-  const workOpen = activeTab === "workspace" && viewMode !== "dashboard" && !!activeProject;
-  const navCurrent: NavTarget =
-    activeTab === "lab" ? "lab" : isInspectorOpen ? "settings" : workOpen ? "work" : "library";
+  const workMounted = viewMode !== "dashboard" && !!activeProject;
+  const workOpen = activeTab === "workspace" && workMounted;
+  if (activeTab === "lab" && !labVisited) setLabVisited(true);
+  const navCurrent: NavTarget = activeTab === "lab" ? "lab" : isInspectorOpen ? "settings" : workOpen ? "work" : "library";
 
   const handleNavigate = (target: NavTarget) => {
     switch (target) {
@@ -283,7 +301,7 @@ const AppContent: React.FC<AppContentProps> = ({
         setIsInspectorOpen(false);
         // The open work if it has failed pages, else the most recent one that does.
         const failedOf = (project: ComicProject) =>
-          project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : project.failedCount ?? 0;
+          project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : (project.failedCount ?? 0);
         const order = [activeProject?.id, ...recentIds, ...projects.map((p) => p.id)];
         const target = order.map((id) => projects.find((p) => p.id === id)).find((p) => p && failedOf(p) > 0);
         if (target && (target.id !== activeProject?.id || viewMode === "dashboard")) {
@@ -317,8 +335,8 @@ const AppContent: React.FC<AppContentProps> = ({
             taskState !== "running"
               ? null
               : live.length === 0
-              ? null
-              : live[0].download ?? `第 ${live[0].index + 1} 页 ${live[0].step}${live.length > 1 ? ` 等 ${live.length} 页` : ""}`;
+                ? null
+                : (live[0].download ?? `第 ${live[0].index + 1} 页 ${live[0].step}${live.length > 1 ? ` 等 ${live.length} 页` : ""}`);
           // Progress of this run (e.g. 30 retried pages), not of the whole volume.
           if (batchTiming && batchTiming.totalCount > 0) {
             // A one-page run (「翻译此页」): the bar follows that page's steps instead.
@@ -340,27 +358,46 @@ const AppContent: React.FC<AppContentProps> = ({
           const failed = files.filter((f) => pageBucket(fileStatuses.get(f.id)?.status) === "error").length;
           return { title: taskProject.title, done: taskDone, failed, total: files.length, state: taskState, step };
         })()
-      : null;
+      : (() => {
+          const job = background[0];
+          const project = job && projects.find((p) => p.id === job.projectId);
+          if (!job || !project) return null;
+          return {
+            title: project.title,
+            done: job.done,
+            failed: job.failed,
+            total: job.total,
+            state: (job.paused ? "paused" : "running") as typeof taskState,
+            step: null,
+          };
+        })();
+  const taskBarProjectId = taskProject && foregroundLive ? activeProjectIdInTask : (background[0]?.projectId ?? activeProjectIdInTask);
 
   // Works listed under 作品库 in the side nav.
-  const runningProjectId = isProcessing || taskState === "paused" ? activeProjectIdInTask : null;
-  const navWorks: NavWork[] = pickNavWorks(projects, recentIds, {
+  const runningProjectId = foregroundLive ? activeProjectIdInTask : (background[0]?.projectId ?? null);
+  // What the nav lists on its own (not counting the open work): opening one of
+  // these keeps it in place.
+  navListedRef.current = pickNavWorks(projects, navOrder, { runningId: runningProjectId, openId: null }).map((p) => p.id);
+  const navWorks: NavWork[] = pickNavWorks(projects, navOrder, {
     runningId: runningProjectId,
     openId: workOpen && activeProject ? activeProject.id : null,
   }).map((project) => ({
     id: project.id,
     title: project.title,
     active: workOpen && project.id === activeProject?.id,
-    failed: project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : project.failedCount ?? 0,
+    failed: project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : (project.failedCount ?? 0),
     progress:
-      project.id === runningProjectId && taskInfo
+      foregroundLive && project.id === activeProjectIdInTask && taskInfo
         ? { done: taskInfo.done, total: taskInfo.total, paused: taskState === "paused" }
-        : null,
+        : (() => {
+            const job = background.find((b) => b.projectId === project.id);
+            return job ? { done: job.done, total: job.total, paused: job.paused } : null;
+          })(),
   }));
   const todoCount = projects.reduce(
     (sum, project) =>
-      sum + (project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : project.failedCount ?? 0),
-    0
+      sum + (project.id === activeProject?.id ? Math.max(project.failedCount ?? 0, failedCount) : (project.failedCount ?? 0)),
+    0,
   );
 
   const inspectorPanel = isInspectorOpen ? (
@@ -388,7 +425,7 @@ const AppContent: React.FC<AppContentProps> = ({
           todoCount={todoCount}
           onOpenWork={(id) => {
             setOnboarding(null);
-            if (workOpen && activeProject?.id === id) {
+            if (workMounted && activeProject?.id === id) {
               handleNavigate("work");
               return;
             }
@@ -396,7 +433,10 @@ const AppContent: React.FC<AppContentProps> = ({
             setIsInspectorOpen(false);
             void loadProjectHome(id);
           }}
-          onRemoveRecent={(id) => setRecentIds((ids) => removeRecentWork(ids, id))}
+          onRemoveRecent={(id) => {
+            setRecentIds((ids) => removeRecentWork(ids, id));
+            setNavOrder((order) => order.filter((other) => other !== id));
+          }}
           onShowInLibrary={(id) => {
             handleNavigate("library");
             setLibraryHighlight({ id, nonce: Date.now() });
@@ -426,75 +466,86 @@ const AppContent: React.FC<AppContentProps> = ({
           )}
           {onboarding ? (
             <Onboarding key={onboarding.step} backend={backend} initialStep={onboarding.step} onDone={finishOnboarding} />
-          ) : activeTab === "lab" ? (
-            <PlaygroundView
-              backend={backend}
-              projects={projects}
-              activeProjectId={activeProject?.id || null}
-              intent={labIntent}
-              onOpenSettings={(group) => {
-                setActiveTab("workspace");
-                setIsInspectorOpen(true);
-                setInspectorIntent({ nonce: Date.now(), view: "advanced", group });
-              }}
-            />
-          ) : workOpen ? (
-            <Workspace
-              backend={backend.status === "ready" ? backend : null}
-              project={activeProject!}
-              volumes={volumes}
-              activeVolumeId={activeVolumeId}
-              files={files}
-              fileStatuses={fileStatuses}
-              isLoadingPages={isLoadingPages || (viewMode === "project_home" && volumes.length > 0)}
-              batchTiming={batchTiming}
-              taskState={activeProjectIdInTask === activeProject!.id ? taskState : "idle"}
-              isProcessing={isProcessing}
-              runningVolumeId={runningVolumeIdForProject}
-              canStartTranslation={translationReadiness.canStart}
-              startBlockedReason={translationReadiness.blockedReason ?? null}
-              settingsSummary={summarizeSettings(currentSettings)}
-              requestedFilter={requestedFilter}
-              notice={importNotice}
-              onDismissNotice={() => setImportNotice(null)}
-              onOpenSettings={() => setIsInspectorOpen(true)}
-              onBackToLibrary={() => handleNavigate("library")}
-              onRemediationAction={handleRemediationAction}
-              onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
-              onAddVolumeInputs={handleAddVolumeInputs}
-              onRenameVolume={(volumeId, name) => void handleRenameVolume(volumeId, name)}
-              onReorderVolume={(volumeId, toIndex) => void handleReorderVolume(volumeId, toIndex)}
-              onDeleteVolume={(volumeId) => void handleDeleteVolume(volumeId)}
-              onRenameProject={(title) => void handleRenameProject(activeProject!.id, title)}
-              onChangeOutputFormat={handleChangeOutputFormat}
-              onStart={(targets) => void start(targets)}
-              onPause={pause}
-              onResume={resume}
-              onCancel={cancel}
-              onRetryFailed={retryFailed}
-              onRecoverInterrupted={recoverInterrupted}
-              onRetranslatePage={(file) => void testSinglePage(file)}
-              onRemovePage={(id) => void removeFile(id)}
-            />
           ) : (
-            <Library
-              highlight={libraryHighlight}
-              projects={projects}
-              isLoading={isLoadingProjects}
-              runningProjectId={isProcessing || taskState === "paused" ? activeProjectIdInTask : null}
-              runningState={taskState === "paused" ? "paused" : isProcessing ? "running" : null}
-              notice={importNotice}
-              onDismissNotice={() => setImportNotice(null)}
-              onOpenProject={(id) => void loadProjectHome(id)}
-              onAnalyzeImport={analyzeImport}
-              onCreateWork={(result, title) => handleDashboardImport(result, title)}
-              onAddVolumes={(projectId, source) => handleAddVolumeInputs(source, projectId)}
-              onCreateEmpty={async (title) => {
-                await handleCreateProject(title, "cbz");
-              }}
-              onRenameProject={(id, title) => void handleRenameProject(id, title)}
-              onDeleteProject={(id) => setPendingDelete(projects.find((p) => p.id === id) ?? null)}
-            />
+            <>
+              {/* The lab and the workspace stay mounted while the other is shown,
+                  so each keeps what was open (a page, a trial, the step on view). */}
+              {labVisited && (
+                <div className={activeTab === "lab" ? "contents" : "hidden"}>
+                  <PlaygroundView
+                    backend={backend}
+                    projects={projects}
+                    activeProjectId={activeProject?.id || null}
+                    intent={labIntent}
+                    onOpenSettings={(group) => {
+                      setActiveTab("workspace");
+                      setIsInspectorOpen(true);
+                      setInspectorIntent({ nonce: Date.now(), view: "advanced", group });
+                    }}
+                  />
+                </div>
+              )}
+              <div className={activeTab === "lab" ? "hidden" : "contents"}>
+                {workMounted ? (
+                  <Workspace
+                    backend={backend.status === "ready" ? backend : null}
+                    project={activeProject!}
+                    volumes={volumes}
+                    activeVolumeId={activeVolumeId}
+                    files={files}
+                    fileStatuses={fileStatuses}
+                    isLoadingPages={isLoadingPages || (viewMode === "project_home" && volumes.length > 0)}
+                    batchTiming={batchTiming}
+                    taskState={activeProjectIdInTask === activeProject!.id ? taskState : "idle"}
+                    isProcessing={isProcessing}
+                    runningVolumeId={runningVolumeIdForProject}
+                    canStartTranslation={translationReadiness.canStart}
+                    startBlockedReason={translationReadiness.blockedReason ?? null}
+                    settingsSummary={summarizeSettings(currentSettings)}
+                    requestedFilter={requestedFilter}
+                    notice={importNotice}
+                    onDismissNotice={() => setImportNotice(null)}
+                    onOpenSettings={() => setIsInspectorOpen(true)}
+                    onBackToLibrary={() => handleNavigate("library")}
+                    onRemediationAction={handleRemediationAction}
+                    onSelectVolume={(volumeId) => void handleSelectVolume(volumeId)}
+                    onAddVolumeInputs={handleAddVolumeInputs}
+                    onRenameVolume={(volumeId, name) => void handleRenameVolume(volumeId, name)}
+                    onReorderVolume={(volumeId, toIndex) => void handleReorderVolume(volumeId, toIndex)}
+                    onDeleteVolume={(volumeId) => void handleDeleteVolume(volumeId)}
+                    onRenameProject={(title) => void handleRenameProject(activeProject!.id, title)}
+                    onChangeOutputFormat={handleChangeOutputFormat}
+                    onStart={(targets) => void start(targets)}
+                    onPause={pause}
+                    onResume={resume}
+                    onCancel={cancel}
+                    onRetryFailed={retryFailed}
+                    onRecoverInterrupted={recoverInterrupted}
+                    onRetranslatePage={(file) => void testSinglePage(file)}
+                    onRemovePage={(id) => void removeFile(id)}
+                  />
+                ) : (
+                  <Library
+                    highlight={libraryHighlight}
+                    projects={projects}
+                    isLoading={isLoadingProjects}
+                    runningProjectId={isProcessing || taskState === "paused" ? activeProjectIdInTask : null}
+                    runningState={taskState === "paused" ? "paused" : isProcessing ? "running" : null}
+                    notice={importNotice}
+                    onDismissNotice={() => setImportNotice(null)}
+                    onOpenProject={(id) => void loadProjectHome(id)}
+                    onAnalyzeImport={analyzeImport}
+                    onCreateWork={(result, title) => handleDashboardImport(result, title)}
+                    onAddVolumes={(projectId, source) => handleAddVolumeInputs(source, projectId)}
+                    onCreateEmpty={async (title) => {
+                      await handleCreateProject(title, "cbz");
+                    }}
+                    onRenameProject={(id, title) => void handleRenameProject(id, title)}
+                    onDeleteProject={(id) => setPendingDelete(projects.find((p) => p.id === id) ?? null)}
+                  />
+                )}
+              </div>
+            </>
           )}
         </main>
 
@@ -511,6 +562,7 @@ const AppContent: React.FC<AppContentProps> = ({
           onConfirm={() => {
             const id = pendingDelete.id;
             setPendingDelete(null);
+            forgetWorkSpot(id);
             void handleDeleteProject(id);
           }}
         />
@@ -535,10 +587,10 @@ const AppContent: React.FC<AppContentProps> = ({
         onToggleLog={toggleLogDock}
         onDismissErrors={dismissErrors}
         onOpenTask={() => {
-          if (!activeProjectIdInTask) return;
+          if (!taskBarProjectId) return;
           setActiveTab("workspace");
-          if (viewMode === "dashboard" || activeProject?.id !== activeProjectIdInTask) {
-            void loadProjectHome(activeProjectIdInTask);
+          if (viewMode === "dashboard" || activeProject?.id !== taskBarProjectId) {
+            void loadProjectHome(taskBarProjectId);
           }
         }}
       />
@@ -568,8 +620,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const backendSessionKey =
-    backend.status === "ready" ? `${backend.baseUrl}|${backend.nonce ?? ""}` : null;
+  const backendSessionKey = backend.status === "ready" ? `${backend.baseUrl}|${backend.nonce ?? ""}` : null;
 
   useEffect(() => {
     // The engine's SQLite store is the only project repository; legacy
@@ -579,10 +630,7 @@ export const App: React.FC = () => {
 
   return (
     <SettingsProvider backendSessionKey={backendSessionKey}>
-      <AppContent
-        backend={backend}
-        setBackend={setBackend}
-      />
+      <AppContent backend={backend} setBackend={setBackend} />
     </SettingsProvider>
   );
 };

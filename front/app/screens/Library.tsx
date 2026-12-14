@@ -208,6 +208,9 @@ const ProjectCard: React.FC<{
   );
 };
 
+/** The library's order for this session (kept across visits; reset on launch). */
+const sessionOrder: string[] = [];
+
 export const Library: React.FC<LibraryProps> = ({
   highlight,
   projects,
@@ -252,7 +255,13 @@ export const Library: React.FC<LibraryProps> = ({
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = q ? projects.filter((p) => p.title.toLowerCase().includes(q)) : projects;
-    return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+    // Newest change first, but only as of the first time a work is seen this
+    // session: translating or opening one does not reshuffle the grid.
+    for (const project of [...projects].sort((a, b) => a.updatedAt - b.updatedAt)) {
+      if (!sessionOrder.includes(project.id)) sessionOrder.unshift(project.id);
+    }
+    const place = (id: string) => sessionOrder.indexOf(id);
+    return [...list].sort((a, b) => place(a.id) - place(b.id));
   }, [projects, query]);
 
   const importFiles = async (files: File[]) => {

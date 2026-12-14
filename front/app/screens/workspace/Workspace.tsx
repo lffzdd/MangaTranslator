@@ -22,6 +22,7 @@ import { ProgressMap, type MapRow } from "./ProgressMap";
 import { livePages, PIPELINE, stageCounts } from "./liveSteps";
 import { VolumeRail } from "./VolumeRail";
 import { ProofView } from "../proof/ProofView";
+import { recallWorkSpot, rememberWorkSpot } from "@/utils/workMemory";
 import { ExportDialog } from "./ExportDialog";
 import type { ReadyBackend } from "@/api/client";
 import { pageKind, type PageKind } from "./pageKind";
@@ -146,29 +147,63 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   // 「待处理」 in the nav: leave proofreading and show the failed pages from the top.
   useEffect(() => {
     if (!requestedFilter) return;
+    restoreRef.current = null;
     setProofIndex(null);
     setFilter(requestedFilter.filter);
     window.setTimeout(() => gridRef.current?.scrollTo({ top: 0 }), 50);
   }, [requestedFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new volume or project starts clean. Proofreading stays open across a volume
-  // switch (on the new volume's first page) and closes with another project.
-  const shownProjectRef = useRef(project.id);
+  // switch (on the new volume's first page) and closes with another project,
+  // unless that project was left on an open page this session: it reopens there.
+  const shownProjectRef = useRef<string | null>(null);
+  const shownVolumeRef = useRef<string | null>(null);
+  /** A page to reopen once the volume's pages have loaded. */
+  const restoreRef = useRef<string | null>(null);
   useEffect(() => {
     const sameProject = shownProjectRef.current === project.id;
+    // A work opens on no volume, then its volume is picked: that is still arriving.
+    const arriving = !sameProject || shownVolumeRef.current === null;
     shownProjectRef.current = project.id;
+    shownVolumeRef.current = activeVolumeId;
     // Keep 待处理's filter only for the switch it caused (its nonce is the click time).
     const justRequested = requestedFilter && Date.now() - requestedFilter.nonce < 5000;
     setFilter((current) => (justRequested && current === requestedFilter.filter ? current : "all"));
     setSelectedIds(new Set());
     lastSelectedRef.current = null;
     setErrorDetailsOpen(false);
+    const spot = arriving ? recallWorkSpot(project.id) : undefined;
+    restoreRef.current = !justRequested && spot?.volumeId === activeVolumeId ? spot.pageId : null;
     setProofIndex((current) => (sameProject && current !== null ? 0 : null));
     gridRef.current?.scrollTo({ top: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, activeVolumeId]);
 
   useEffect(() => setTitleDraft(project.title), [project.title]);
+
+  // Reopen the remembered page when its volume's pages arrive (a few seconds at most).
+  useEffect(() => {
+    const pageId = restoreRef.current;
+    if (!pageId) return;
+    const index = files.findIndex((file) => file.id === pageId);
+    if (index >= 0) {
+      restoreRef.current = null;
+      setProofIndex(index);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (restoreRef.current === pageId) restoreRef.current = null;
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [files]);
+
+  // Remember where this work is left, for coming back to it this session.
+  useEffect(() => {
+    if (restoreRef.current || !activeVolumeId) return;
+    const pageId = proofIndex === null ? null : (files[proofIndex]?.id ?? null);
+    if (proofIndex !== null && !pageId) return;
+    rememberWorkSpot(project.id, { volumeId: activeVolumeId, pageId });
+  }, [project.id, activeVolumeId, proofIndex, files]);
 
   const kinds = useMemo(
     () => files.map((file) => pageKind(fileStatuses.get(file.id)?.status, paused)),

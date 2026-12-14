@@ -192,6 +192,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
 
   // ---- Fit the page into the stage
   const stageRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState({ w: 800, h: 600 });
   useEffect(() => {
     const el = stageRef.current;
@@ -289,6 +290,8 @@ export const ProofView: React.FC<ProofViewProps> = ({
   // ---- Keyboard: J/K or arrows to turn pages, Esc to close, ⌘S / ⌘Enter to apply.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // The workspace stays mounted while another section is shown.
+      if (!rootRef.current?.offsetParent) return;
       const typing = event.target instanceof Element && event.target.closest("input, textarea, select");
       if ((event.metaKey || event.ctrlKey) && (event.key === "s" || event.key === "Enter")) {
         event.preventDefault();
@@ -417,7 +420,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
     : null;
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div ref={rootRef} className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Page bar */}
         <div className="flex h-[52px] flex-none items-center gap-2.5 border-b border-line px-4">
