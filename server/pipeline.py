@@ -13,7 +13,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
 from server.credentials import Credential
 from server.lab_trials import TrialMissing, TrialStore
 from server.pipeline_limits import derive_pipeline_limits, load_spec
-from server.scheduler import StageScheduler, is_oom
+from server.scheduler import DeviceArbiter, StageScheduler, is_oom
 
 
 # The optional metadata channel is intentionally internal to the pipeline.  It
@@ -169,7 +169,8 @@ class PipelineRunner:
         self.trials = TrialStore(trials_dir)
         # Strict lock acquisition order across the engine:
         # _model_warmup_lock -> model_lock -> gpu_lock
-        self.gpu_lock = asyncio.Lock()
+        # One owner for the GPU: stages ask it for turns (see DeviceArbiter).
+        self.gpu_lock = DeviceArbiter()
         # Model status/download, warmup, and idle-model reclamation must not
         # overlap: they all mutate process-global model wrappers.
         self.model_lock = asyncio.Lock()
@@ -502,6 +503,10 @@ class PipelineEngine:
                 execution_lock=lock,
                 needs_lock=needs_lock,
                 batch_cap=self._batch_cap(name) if batchable else None,
+                # Later in the pipeline goes first on the GPU; the GPU-only steps
+                # take their turn before choosing their batch.
+                priority=list(definitions).index(name),
+                claim_device_first=batchable,
             )
             for name, (handler, workers, batchable, lock, needs_lock) in definitions.items()
         }
@@ -655,7 +660,9 @@ class PipelineEngine:
         def cap(work: PageWork, wanted: int) -> int:
             if work.core_config is None:
                 return wanted
-            return self.budget.pages_that_fit(self._profile_key(stage, work), wanted)
+            from server.memory_budget import share_for
+            share = share_for(work.policy.vram_profile if work.policy else None)
+            return self.budget.pages_that_fit(self._profile_key(stage, work), wanted, share)
         return cap
 
     def _profile_key(self, stage: str, work: PageWork) -> str:

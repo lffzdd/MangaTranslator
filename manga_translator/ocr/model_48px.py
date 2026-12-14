@@ -836,6 +836,13 @@ class OCR(nn.Module):
             expanded_topk_indices = batch_topk_indices.unsqueeze(-1).expand(-1, -1, new_out_idx.shape[-1])  # Shape [N, k, seq_len + 1]
             out_idx = torch.gather(new_out_idx, 1, expanded_topk_indices).reshape(-1, step + 2)  # [N * k, seq_len + 1]
             log_probs = batch_topk_log_probs.view(-1, 1)  # Reshape to [N * k, 1]
+            # Each kept hypothesis continues one parent beam: carry that parent's
+            # decoder history with it, or the next step attends to another beam's.
+            parent_rows = (
+                torch.arange(N_remaining, device=img.device).unsqueeze(1) * beams_k
+                + torch.div(batch_topk_indices, beams_k, rounding_mode="floor")
+            ).view(-1)
+            cached_activations = cached_activations.index_select(0, parent_rows)
 
             # Check for finished sequences
             finished = (out_idx[:, -1] == end_tok)  # Check if the last token is the end token

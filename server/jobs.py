@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from server.credentials import CredentialVault
+from server.memory_budget import share_for
 
 #: A page this long in one step gets a line in the log, then one a minute.
 SLOW_STEP_SECONDS = 30
@@ -407,7 +408,7 @@ class JobManager:
                         settled = True
                         self.admission.settled(cost)
 
-                await self.admission.acquire(cost, policy.in_flight)
+                await self.admission.acquire(cost, policy.in_flight, share_for(policy.vram_profile))
                 try:
                     await runtime.wait_if_paused()
                     if runtime.cancellation.is_set():

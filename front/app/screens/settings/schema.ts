@@ -9,7 +9,11 @@ import {
 } from "@/config";
 import type { TranslationSettings, TranslatorKey } from "@/types";
 import type { StageId } from "@/pipeline/stages";
-import { ADVANCED_BATCH_SLIDER_MAX, MAX_CONCURRENCY, MIN_PIPELINE_VALUE } from "@/utils/pipelineLimits";
+import {
+  ADVANCED_BATCH_SLIDER_MAX,
+  MAX_CONCURRENCY,
+  MIN_PIPELINE_VALUE,
+} from "@/utils/pipelineLimits";
 
 export type SettingKey = keyof TranslationSettings;
 
@@ -48,12 +52,20 @@ export interface SettingGroup {
   rows: SettingRow[];
 }
 
-const opts = (values: Array<string | number>, label = (v: string) => v): Option[] =>
+const opts = (
+  values: Array<string | number>,
+  label = (v: string) => v,
+): Option[] =>
   values.map((v) => ({ value: String(v), label: label(String(v)) }));
 
-const usesLlm = (s: TranslationSettings) => ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(s.translator);
+const usesLlm = (s: TranslationSettings) =>
+  ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(
+    s.translator,
+  );
 
-export const TRANSLATOR_OPTIONS: Option[] = (Object.keys(translatorLabels) as TranslatorKey[]).map((key) => ({
+export const TRANSLATOR_OPTIONS: Option[] = (
+  Object.keys(translatorLabels) as TranslatorKey[]
+).map((key) => ({
   value: key,
   label: translatorLabels[key],
 }));
@@ -432,12 +444,12 @@ export const SETTING_GROUPS: SettingGroup[] = [
           type: "select",
           options: [
             { value: "auto", label: "自动" },
-            { value: "high", label: "高速（显存大）" },
+            { value: "high", label: "全速（专心翻译时）" },
             { value: "low", label: "省显存（逐页处理）" },
           ],
         },
         keywords: "显存 vram",
-        help: "自动：引擎按内存决定放几页进来、显卡一批算几页。省内存：一次只处理 1 页、每页后清空显存，最慢但最稳。高速：显卡一批最多可以放更多页。",
+        help: "自动：引擎最多用这台电脑六成的内存，给浏览器和别的软件留出空间，按内存决定放几页进来、显卡一批算几页。全速：电脑专门用来翻译时选，引擎可以用到八成五，显卡一批也能放更多页；系统仍然会留 1.5 GB，也不会超过显卡的安全上限。省内存：一次只处理 1 页、每页后清空显存，最慢但最稳。",
       },
       {
         key: "maxConcurrency",
@@ -470,13 +482,18 @@ export const SETTING_GROUPS: SettingGroup[] = [
 export const ALL_ROWS: SettingRow[] = SETTING_GROUPS.flatMap((g) => g.rows);
 
 export function sameValue(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-  if ((a === undefined || a === "") && (b === undefined || b === "")) return true;
+  if (Array.isArray(a) || Array.isArray(b))
+    return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  if ((a === undefined || a === "") && (b === undefined || b === ""))
+    return true;
   return a === b;
 }
 
 /** Rows whose value differs from the baseline the user started from. */
-export function changedKeys(settings: TranslationSettings, baseline: Partial<TranslationSettings>): Set<SettingKey> {
+export function changedKeys(
+  settings: TranslationSettings,
+  baseline: Partial<TranslationSettings>,
+): Set<SettingKey> {
   const out = new Set<SettingKey>();
   for (const row of ALL_ROWS) {
     if (!(row.key in baseline)) continue;
@@ -485,10 +502,22 @@ export function changedKeys(settings: TranslationSettings, baseline: Partial<Tra
   return out;
 }
 
-export function matchesQuery(row: SettingRow, group: SettingGroup, query: string): boolean {
+export function matchesQuery(
+  row: SettingRow,
+  group: SettingGroup,
+  query: string,
+): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [row.label, row.hint, row.help, row.keywords, group.name, group.note, String(row.key)]
+  return [
+    row.label,
+    row.hint,
+    row.help,
+    row.keywords,
+    group.name,
+    group.note,
+    String(row.key),
+  ]
     .filter(Boolean)
     .some((text) => text!.toLowerCase().includes(q));
 }

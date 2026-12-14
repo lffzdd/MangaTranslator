@@ -8,7 +8,7 @@ from server.admission import AdaptiveLimiter, AdmissionGate, is_rate_limited, pa
 class AdmissionGateTest(unittest.IsolatedAsyncioTestCase):
     async def test_lets_pages_in_while_they_fit_and_always_one(self) -> None:
         room = {"bytes": 100}
-        gate = AdmissionGate(room=lambda: room["bytes"], recheck=0.01)
+        gate = AdmissionGate(room=lambda _share: room["bytes"], recheck=0.01)
         await gate.acquire(60, cap=8)
         second = asyncio.create_task(gate.acquire(60, cap=8))
         await asyncio.sleep(0.03)
@@ -17,11 +17,11 @@ class AdmissionGateTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(second, 1)
         self.assertEqual(gate.admitted, 2)
 
-        none_left = AdmissionGate(room=lambda: 0)
+        none_left = AdmissionGate(room=lambda _share: 0)
         await asyncio.wait_for(none_left.acquire(10**9, cap=8), 1)  # the first page always gets in
 
     async def test_the_count_cap_bounds_the_queues(self) -> None:
-        gate = AdmissionGate(room=lambda: 10**12, recheck=0.01)
+        gate = AdmissionGate(room=lambda _share: 10**12, recheck=0.01)
         await gate.acquire(1, cap=2)
         await gate.acquire(1, cap=2)
         third = asyncio.create_task(gate.acquire(1, cap=2))
@@ -31,7 +31,7 @@ class AdmissionGateTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(third, 1)
 
     async def test_decoded_pages_stop_counting_as_pending(self) -> None:
-        gate = AdmissionGate(room=lambda: 10**12)
+        gate = AdmissionGate(room=lambda _share: 10**12)
         await gate.acquire(50, cap=8)
         gate.settled(50)
         self.assertEqual(gate.pending_bytes, 0)

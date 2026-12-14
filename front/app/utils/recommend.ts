@@ -15,6 +15,18 @@ const GB = 1024 ** 3;
 
 /** Mirrors server/memory_budget.py. */
 export const ENGINE_SHARE = 0.6;
+/** The share by 显存模式: 全速 is for a machine left to translating. */
+const ENGINE_SHARES: Record<string, number> = {
+  auto: ENGINE_SHARE,
+  low: ENGINE_SHARE,
+  high: 0.85,
+};
+
+export function engineShare(vramProfile?: string | null): number {
+  return (
+    ENGINE_SHARES[String(vramProfile ?? "auto").toLowerCase()] ?? ENGINE_SHARE
+  );
+}
 const CACHE_KEEP = 0.1;
 
 /**
@@ -64,11 +76,22 @@ export interface Candidate {
 const megapixels = (side: number) => (side * side) / 1e6;
 
 /** What one page needs at its most demanding GPU step. */
-export function perPagePeak(settings: Candidate, inpainter = "lama_large"): number {
+export function perPagePeak(
+  settings: Candidate,
+  inpainter = "lama_large",
+): number {
   const { detection, ocr, inpainting } = MEASURED.steps;
-  const det = detection.fixed + detection.perMegapixel * megapixels(Number(settings.detectionResolution) || 1536);
+  const det =
+    detection.fixed +
+    detection.perMegapixel *
+      megapixels(Number(settings.detectionResolution) || 1536);
   // Models not measured yet are counted as Lama Large, the largest measured.
-  const inp = inpainter === "none" ? 0 : inpainting.fixed + inpainting.perMegapixel * megapixels(Number(settings.inpaintingSize) || 2048);
+  const inp =
+    inpainter === "none"
+      ? 0
+      : inpainting.fixed +
+        inpainting.perMegapixel *
+          megapixels(Number(settings.inpaintingSize) || 2048);
   return Math.max(det, ocr.fixed, inp);
 }
 
@@ -84,19 +107,30 @@ export function estimateMemory(
   settings: Candidate,
   machine: MachineMemory,
   inpainter = "lama_large",
+  share = ENGINE_SHARE,
 ): { peak: number; budget: number; fits: boolean } | null {
   const gpu = perPagePeak(settings, inpainter);
   if (machine.vramTotal) {
     // A separate graphics card: weights and batches live in its own memory.
     const budget = machine.vramTotal * 0.85;
     const fixed = MEASURED.weights + CACHE_KEEP * machine.vramTotal;
-    const batch = Math.max(1, Math.min(AUTO_BATCH_CAP, Math.floor((budget - fixed) / gpu)));
+    const batch = Math.max(
+      1,
+      Math.min(AUTO_BATCH_CAP, Math.floor((budget - fixed) / gpu)),
+    );
     return { peak: fixed + gpu * batch, budget, fits: fixed + gpu <= budget };
   }
   if (!machine.memoryTotal) return null;
-  const budget = ENGINE_SHARE * machine.memoryTotal;
-  const fixed = MEASURED.process + MEASURED.weights + CACHE_KEEP * machine.memoryTotal + MEASURED.cpuSteps;
-  const batch = Math.max(1, Math.min(AUTO_BATCH_CAP, Math.floor((budget - fixed) / gpu)));
+  const budget = share * machine.memoryTotal;
+  const fixed =
+    MEASURED.process +
+    MEASURED.weights +
+    CACHE_KEEP * machine.memoryTotal +
+    MEASURED.cpuSteps;
+  const batch = Math.max(
+    1,
+    Math.min(AUTO_BATCH_CAP, Math.floor((budget - fixed) / gpu)),
+  );
   return { peak: fixed + gpu * batch, budget, fits: fixed + gpu <= budget };
 }
 
@@ -106,7 +140,10 @@ const CANDIDATES: Candidate[] = [
   { detectionResolution: "1536", inpaintingSize: "2048" },
   { detectionResolution: "1536", inpaintingSize: "1024" },
 ];
-const LAST_RESORT: Candidate = { detectionResolution: "1024", inpaintingSize: "1024" };
+const LAST_RESORT: Candidate = {
+  detectionResolution: "1024",
+  inpaintingSize: "1024",
+};
 
 export interface Recommendation extends Candidate {
   peak: number | null;
@@ -116,12 +153,23 @@ export interface Recommendation extends Candidate {
 
 const gbText = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`;
 
-export function recommendSettings(machine: MachineMemory, inpainter = "lama_large"): Recommendation {
+export function recommendSettings(
+  machine: MachineMemory,
+  inpainter = "lama_large",
+): Recommendation {
   const total = machine.vramTotal ?? machine.memoryTotal;
   if (!total) {
-    return { detectionResolution: "1536", inpaintingSize: "2048", peak: null, budget: null, why: "没能读到内存大小，用了中间的设置" };
+    return {
+      detectionResolution: "1536",
+      inpaintingSize: "2048",
+      peak: null,
+      budget: null,
+      why: "没能读到内存大小，用了中间的设置",
+    };
   }
-  const kind = machine.vramTotal ? `显卡 ${Math.round(machine.vramTotal / GB)} GB 显存` : `这台电脑 ${Math.round(total / GB)} GB 内存`;
+  const kind = machine.vramTotal
+    ? `显卡 ${Math.round(machine.vramTotal / GB)} GB 显存`
+    : `这台电脑 ${Math.round(total / GB)} GB 内存`;
   for (const candidate of CANDIDATES) {
     const { fits, ...memory } = estimateMemory(candidate, machine, inpainter)!;
     if (fits) {
@@ -132,7 +180,11 @@ export function recommendSettings(machine: MachineMemory, inpainter = "lama_larg
       };
     }
   }
-  const { fits: _fits, ...memory } = estimateMemory(LAST_RESORT, machine, inpainter)!;
+  const { fits: _fits, ...memory } = estimateMemory(
+    LAST_RESORT,
+    machine,
+    inpainter,
+  )!;
   return {
     ...LAST_RESORT,
     ...memory,

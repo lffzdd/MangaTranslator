@@ -6,7 +6,74 @@ import unittest
 
 from server.pipeline import PipelinePolicy
 from server.pipeline_limits import load_spec
-from server.scheduler import StageScheduler
+from server.scheduler import DeviceArbiter, StageScheduler
+
+
+class DeviceArbiterTests(unittest.IsolatedAsyncioTestCase):
+    async def _wait_in_line(self, device: DeviceArbiter, priority: int, order: list[int]) -> None:
+        async with device.turn(priority):
+            order.append(priority)
+
+    async def test_free_device_goes_to_the_stage_furthest_along(self) -> None:
+        device = DeviceArbiter()
+        order: list[int] = []
+        await device.acquire()
+        waiters = [asyncio.create_task(self._wait_in_line(device, p, order)) for p in (1, 6, 2)]
+        await asyncio.sleep(0)
+        device.release()
+        await asyncio.gather(*waiters)
+        self.assertEqual(order, [6, 2, 1])
+
+    async def test_a_long_wait_lifts_a_stage_so_it_never_starves(self) -> None:
+        device = DeviceArbiter()
+        device.AGING_S = 0.01
+        order: list[int] = []
+        await device.acquire()
+        early = asyncio.create_task(self._wait_in_line(device, 1, order))
+        await asyncio.sleep(0.05)  # five levels' worth of waiting
+        late = asyncio.create_task(self._wait_in_line(device, 3, order))
+        await asyncio.sleep(0)
+        device.release()
+        await asyncio.gather(early, late)
+        self.assertEqual(order, [1, 3])
+
+    async def test_a_cancelled_waiter_gives_its_place_back(self) -> None:
+        device = DeviceArbiter()
+        await device.acquire()
+        gone = asyncio.create_task(device.acquire(5))
+        await asyncio.sleep(0)
+        gone.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await gone
+        device.release()
+        self.assertFalse(device.locked())
+        async with device:
+            self.assertTrue(device.locked())
+        self.assertFalse(device.locked())
+
+    async def test_pages_that_queue_while_the_device_is_busy_run_as_one_batch(self) -> None:
+        device = DeviceArbiter()
+        calls: list[list[int]] = []
+
+        async def handler(items: list[int]) -> list[int]:
+            calls.append(list(items))
+            return items
+
+        stage = StageScheduler(
+            "gpu", handler, queue_size=8, batch_size=4, batch_wait_ms=0, supports_batch=True,
+            execution_lock=device, priority=2, claim_device_first=True,
+        )
+        await stage.start()
+        try:
+            await device.acquire()  # another stage holds the GPU
+            pages = [asyncio.create_task(stage.submit(i, "same")) for i in range(3)]
+            await asyncio.sleep(0.01)
+            self.assertEqual(calls, [])
+            device.release()
+            self.assertEqual(await asyncio.gather(*pages), [0, 1, 2])
+            self.assertEqual(calls, [[0, 1, 2]])
+        finally:
+            await stage.close()
 
 
 class StageSchedulerTests(unittest.IsolatedAsyncioTestCase):

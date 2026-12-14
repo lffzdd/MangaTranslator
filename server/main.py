@@ -21,6 +21,9 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.6")
 # memory", which the stage scheduler catches: it splits the batch, or empties
 # the cache and retries a single page, instead of the machine slowing to a crawl.
 os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "1.0")
+# NVIDIA: grow memory in segments that can be extended, instead of fixed blocks,
+# so pages of different sizes do not fragment the cache (PyTorch's own remedy).
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from server.api import create_app
 
@@ -52,6 +55,8 @@ def parse_arguments() -> argparse.Namespace:
 
 def build_app(args: argparse.Namespace):
     os.environ["MANGA_TRANSLATOR_DEVICE"] = args.device
+    from server.memory import limit_cuda_memory
+    limit_cuda_memory()
     return create_app(
         data_dir=args.data_dir,
         model_dir=args.model_dir or args.data_dir / "models",

@@ -2,7 +2,10 @@ import asyncio
 import unittest
 
 from server.memory import GB
-from server.memory_budget import SAFETY_MARGIN, Machine, MemoryBudget, PeakSampler
+from unittest import mock
+
+from server.memory import limit_cuda_memory
+from server.memory_budget import SAFETY_MARGIN, Machine, MemoryBudget, PeakSampler, share_for
 from server.scheduler import StageScheduler
 
 
@@ -26,6 +29,19 @@ class MemoryBudgetTest(unittest.TestCase):
         b.record("inpainting", 1, int(2 * GB / SAFETY_MARGIN))  # 2 GB a page
         self.assertEqual(b.pages_that_fit("inpainting", 8), 3)
         self.assertEqual(b.pages_that_fit("inpainting", 2), 2)
+
+    def test_high_speed_mode_may_use_more_of_an_idle_machine(self) -> None:
+        b, _ = budget(available=14 * GB)  # auto: 0.6*16 - 2 = 7.6 GB; high: 0.85*16 - 2 = 11.6 GB
+        b.record("inpainting", 1, int(2 * GB / SAFETY_MARGIN))
+        self.assertEqual(b.pages_that_fit("inpainting", 8, share_for("auto")), 3)
+        self.assertEqual(b.pages_that_fit("inpainting", 8, share_for("high")), 5)
+        self.assertEqual(share_for("low"), share_for("auto"))
+        self.assertEqual(share_for(None), share_for("auto"))
+
+    def test_high_speed_mode_still_leaves_the_system_its_reserve(self) -> None:
+        b, _ = budget(available=6 * GB)  # free: 6 - 1.5 = 4.5 GB
+        b.record("inpainting", 1, int(2 * GB / SAFETY_MARGIN))
+        self.assertEqual(b.pages_that_fit("inpainting", 8, share_for("high")), 2)
 
     def test_the_budget_shrinks_when_the_machine_runs_short(self) -> None:
         b, state = budget()
@@ -123,3 +139,22 @@ class SchedulerBudgetTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CudaLimitTest(unittest.TestCase):
+    def test_every_nvidia_card_gets_the_hard_limit(self) -> None:
+        import torch
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+                mock.patch.object(torch.cuda, "device_count", return_value=2), \
+                mock.patch.object(torch.cuda, "set_per_process_memory_fraction") as limit:
+            self.assertTrue(limit_cuda_memory(0.95))
+        self.assertEqual(limit.call_args_list, [mock.call(0.95, 0), mock.call(0.95, 1)])
+
+    def test_no_nvidia_card_changes_nothing(self) -> None:
+        import torch
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=False), \
+                mock.patch.object(torch.cuda, "set_per_process_memory_fraction") as limit:
+            self.assertFalse(limit_cuda_memory())
+        limit.assert_not_called()

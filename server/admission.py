@@ -36,7 +36,7 @@ def page_cost(source: bytes) -> int:
         return 64 * 1024**2  # unreadable header: count it as a large page
 
 
-def default_room() -> int | None:
+def default_room(share: float | None = None) -> int | None:
     """Memory pages may still take: the engine's share less what it holds, within what is free."""
     from server.memory import engine_memory
     from server.memory_budget import SYSTEM_RESERVE, UTILIZATION, read_machine
@@ -45,7 +45,8 @@ def default_room() -> int | None:
     if machine is None:
         return None
     held = engine_memory().get("total") or 0
-    return max(0, min(int(UTILIZATION * machine.total) - held, machine.available - SYSTEM_RESERVE))
+    share = UTILIZATION if share is None else share
+    return max(0, min(int(share * machine.total) - held, machine.available - SYSTEM_RESERVE))
 
 
 class AdmissionGate:
@@ -57,7 +58,7 @@ class AdmissionGate:
     stage queues bounded.
     """
 
-    def __init__(self, room: Callable[[], int | None] = default_room, recheck: float = RECHECK_SECONDS) -> None:
+    def __init__(self, room: Callable[[float | None], int | None] = default_room, recheck: float = RECHECK_SECONDS) -> None:
         self._room = room
         self._recheck = recheck
         self._cond: asyncio.Condition | None = None
@@ -69,18 +70,19 @@ class AdmissionGate:
             self._cond = asyncio.Condition()
         return self._cond
 
-    def _fits(self, cost: int, cap: int) -> bool:
+    def _fits(self, cost: int, cap: int, share: float | None) -> bool:
         if self.admitted == 0:
             return True
         if self.admitted >= cap:
             return False
-        room = self._room()
+        room = self._room(share)
         return room is None or self.pending_bytes + cost <= room
 
-    async def acquire(self, cost: int, cap: int) -> None:
+    async def acquire(self, cost: int, cap: int, share: float | None = None) -> None:
+        """Wait for room; `share` is the engine's share of memory for this job (显存模式)."""
         cond = self._condition()
         async with cond:
-            while not self._fits(cost, cap):
+            while not self._fits(cost, cap, share):
                 try:
                     await asyncio.wait_for(cond.wait(), self._recheck)
                 except asyncio.TimeoutError:

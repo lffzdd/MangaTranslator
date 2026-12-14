@@ -206,7 +206,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
                 payload,
                 None,
             )
-        self.manager.admission = AdmissionGate(room=lambda: 0, recheck=0.01)
+        self.manager.admission = AdmissionGate(room=lambda _share: 0, recheck=0.01)
         active = 0
         max_active = 0
 

@@ -23,6 +23,77 @@ def is_oom(error: BaseException) -> bool:
     return "out of memory" in message or "cuda oom" in message
 
 
+class DeviceArbiter:
+    """The one owner of a compute device: whoever runs on it asks here for a turn.
+
+    Stages used to grab a shared lock first come, first served, each with a
+    batch already chosen before it waited. Here the device decides: when it
+    is free it gives the turn to the waiting stage furthest along the pipeline,
+    so pages already under way finish first and their memory comes back sooner.
+    A waiter gains one level for every AGING_S seconds it waits, so no stage
+    starves. A stage that claims its turn first forms its batch only then,
+    taking every page that queued while the device was busy.
+
+    ``async with arbiter:`` still works like the old lock, at top priority:
+    model loads and other short work everything else is waiting on.
+    """
+
+    AGING_S = 5.0
+    URGENT = 1_000
+
+    def __init__(self, slots: int = 1) -> None:
+        self.slots = max(1, slots)
+        self._busy = 0
+        self._seq = 0
+        self._waiters: list[tuple[int, float, int, asyncio.Future[None]]] = []
+
+    def locked(self) -> bool:
+        return self._busy >= self.slots
+
+    async def acquire(self, priority: int = URGENT) -> None:
+        if self._busy < self.slots and not self._waiters:
+            self._busy += 1
+            return
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._seq += 1
+        waiter = (priority, time.perf_counter(), self._seq, future)
+        self._waiters.append(waiter)
+        try:
+            await future
+        except asyncio.CancelledError:
+            if waiter in self._waiters:
+                self._waiters.remove(waiter)
+            elif future.done() and not future.cancelled():
+                self.release()  # granted just as the waiter was cancelled
+            raise
+
+    def release(self) -> None:
+        self._busy = max(0, self._busy - 1)
+        now = time.perf_counter()
+        while self._busy < self.slots and self._waiters:
+            best = max(self._waiters, key=lambda w: (w[0] + (now - w[1]) / self.AGING_S, -w[2]))
+            self._waiters.remove(best)
+            if best[3].done():
+                continue
+            self._busy += 1
+            best[3].set_result(None)
+
+    @contextlib.asynccontextmanager
+    async def turn(self, priority: int):
+        await self.acquire(priority)
+        try:
+            yield
+        finally:
+            self.release()
+
+    async def __aenter__(self) -> "DeviceArbiter":
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.release()
+
+
 @dataclass(slots=True)
 class _Request(Generic[T, R]):
     value: T
@@ -60,9 +131,11 @@ class StageScheduler(Generic[T, R]):
         batch_wait_ms: int = 12,
         supports_batch: bool = False,
         empty_cache: Callable[[], Awaitable[None]] | None = None,
-        execution_lock: asyncio.Lock | None = None,
+        execution_lock: asyncio.Lock | DeviceArbiter | None = None,
         needs_lock: LockPredicate[T] | None = None,
         batch_cap: BatchCap[T] | None = None,
+        priority: int = 0,
+        claim_device_first: bool = False,
     ) -> None:
         self.name = name
         self.handler = handler
@@ -75,6 +148,11 @@ class StageScheduler(Generic[T, R]):
         self.execution_lock = execution_lock
         self.needs_lock = needs_lock
         self.batch_cap = batch_cap
+        # With a device arbiter: this stage's place in the queue for the device,
+        # and whether to take the turn before choosing the batch (stages that
+        # always run on the device) or after (stages that only sometimes do).
+        self.priority = priority
+        self.claim_device_first = claim_device_first and isinstance(execution_lock, DeviceArbiter)
         self._tasks: list[asyncio.Task[None]] = []
         self._pending: deque[_Request[T, R]] = deque()
         self._condition: asyncio.Condition | None = None
@@ -201,7 +279,20 @@ class StageScheduler(Generic[T, R]):
         self._pending = remaining
         return limit, removed_any
 
-    async def _collect_batch(self) -> list[_Request[T, R]]:
+    async def _wait_for_work(self) -> bool:
+        """Wait until something is queued, without taking it. False once closed."""
+        condition = self._get_condition()
+        async with condition:
+            while True:
+                if self._prune_cancelled_locked():
+                    condition.notify_all()
+                if self._pending:
+                    return True
+                if self._closed:
+                    return False
+                await condition.wait()
+
+    async def _collect_batch(self, *, block: bool = True) -> list[_Request[T, R]]:
         condition = self._get_condition()
         loop = asyncio.get_running_loop()
         async with condition:
@@ -213,7 +304,7 @@ class StageScheduler(Generic[T, R]):
                     first.in_pending = False
                     condition.notify_all()
                     break
-                if self._closed:
+                if self._closed or not block:
                     return []
                 await condition.wait()
 
@@ -228,7 +319,9 @@ class StageScheduler(Generic[T, R]):
             if removed:
                 condition.notify_all()
 
-            if len(batch) >= limit or self.batch_wait_s <= 0 or self._closed:
+            # Holding the device turn already: everything that queued while it
+            # was busy is in the batch, and waiting longer would idle the device.
+            if len(batch) >= limit or self.batch_wait_s <= 0 or self._closed or not block:
                 return batch
 
             deadline = loop.time() + self.batch_wait_s
@@ -302,19 +395,23 @@ class StageScheduler(Generic[T, R]):
                         request.future.set_result(result)
                     self._record_timing(request)
 
-    async def _execute(self, batch: list[_Request[T, R]]) -> None:
+    async def _execute(self, batch: list[_Request[T, R]], *, holding_turn: bool = False) -> None:
         if all(request.future.cancelled() for request in batch):
             return
 
         async def run_with_optional_lock() -> None:
-            use_lock = self.execution_lock is not None and (
+            use_lock = not holding_turn and self.execution_lock is not None and (
                 self.needs_lock is None
                 or self.needs_lock([request.value for request in batch if not request.future.cancelled()])
             )
             if use_lock:
                 assert self.execution_lock is not None
-                async with self.execution_lock:
-                    await self._run_batch(batch)
+                if isinstance(self.execution_lock, DeviceArbiter):
+                    async with self.execution_lock.turn(self.priority):
+                        await self._run_batch(batch)
+                else:
+                    async with self.execution_lock:
+                        await self._run_batch(batch)
             else:
                 await self._run_batch(batch)
 
@@ -363,8 +460,20 @@ class StageScheduler(Generic[T, R]):
         request.on_timing(queue_ms, execution_ms)
 
     async def _worker(self) -> None:
+        if self.claim_device_first:
+            await self._device_worker()
+            return
         while True:
             batch = await self._collect_batch()
             if not batch:
                 return
             await self._execute(batch)
+
+    async def _device_worker(self) -> None:
+        """Take the device turn first, then the batch: whatever is queued by then."""
+        assert isinstance(self.execution_lock, DeviceArbiter)
+        while await self._wait_for_work():
+            async with self.execution_lock.turn(self.priority):
+                batch = await self._collect_batch(block=False)
+                if batch:
+                    await self._execute(batch, holding_turn=True)

@@ -28,6 +28,15 @@ T = TypeVar("T")
 #: Share of the machine's memory the engine may use in all (vLLM calls this
 #: gpu_memory_utilization; on Apple silicon the GPU shares system memory).
 UTILIZATION = 0.6
+#: The share by 显存模式. 自动 leaves room for a browser and other programs;
+#: 全速 is for a machine left to translating. Either way SYSTEM_RESERVE stays
+#: free and the hard limit (MPS watermark, CUDA fraction) still holds.
+SHARES = {"auto": UTILIZATION, "low": UTILIZATION, "high": 0.85}
+
+
+def share_for(vram_profile: str | None) -> float:
+    return SHARES.get(str(vram_profile or "auto").lower(), UTILIZATION)
+
 #: Kept free for the system and other programs however much is available.
 SYSTEM_RESERVE = int(1.5 * GB)
 #: Sampling can miss a short peak; count each page as this much more.
@@ -145,7 +154,7 @@ class MemoryBudget:
         self.per_page: dict[str, int] = {}
         self.measured_runs: dict[str, int] = {}
 
-    def headroom(self) -> int | None:
+    def headroom(self, share: float = UTILIZATION) -> int | None:
         """Memory a batch may use now, or None when it can't be told."""
         machine = self._machine()
         if machine is None:
@@ -154,7 +163,7 @@ class MemoryBudget:
         in_use, cached = gpu.get("inUse") or 0, gpu.get("cached") or 0
         held = self._process() + in_use
         # The engine's own cache is free for the next batch to reuse.
-        within_share = int(UTILIZATION * machine.total) - held
+        within_share = int(share * machine.total) - held
         within_free = machine.available + cached - SYSTEM_RESERVE
         return max(0, min(within_share, within_free))
 
@@ -168,13 +177,13 @@ class MemoryBudget:
             return cached > GB // 4  # the machine is short: keep almost nothing
         return cached > CACHE_KEEP * machine.total
 
-    def pages_that_fit(self, profile: str, wanted: int) -> int:
+    def pages_that_fit(self, profile: str, wanted: int, share: float = UTILIZATION) -> int:
         if wanted <= 1:
             return 1
         need = self.per_page.get(profile)
         if need is None:
             return 1  # not measured yet: one page, which is the measurement
-        room = self.headroom()
+        room = self.headroom(share)
         if room is None:
             return wanted
         return max(1, min(wanted, int(room // max(1, need))))

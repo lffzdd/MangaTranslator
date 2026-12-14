@@ -151,3 +151,24 @@ def describe_bytes(value: int | None) -> str:
 
 def memory_summary() -> dict[str, Any]:
     return {**engine_memory(), "pressure": current_pressure()}
+
+
+#: NVIDIA's hard limit, the counterpart of the MPS high watermark: a share of
+#: the card's own memory. Past it a step fails with "out of memory", which the
+#: stage scheduler handles, instead of the Windows driver spilling into system
+#: memory and every page slowing to a crawl.
+CUDA_MEMORY_FRACTION = 0.95
+
+
+def limit_cuda_memory(fraction: float = CUDA_MEMORY_FRACTION) -> bool:
+    """Cap this process's share of every NVIDIA card. False when there is none."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        for device in range(torch.cuda.device_count()):
+            torch.cuda.set_per_process_memory_fraction(fraction, device)
+        return True
+    except Exception:  # an unusual build must not stop the engine starting
+        return False
