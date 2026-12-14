@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import { SinglePageLab } from "./SinglePageLab";
-import { BatchBenchmarkLab } from "./BatchBenchmarkLab";
+import { BatchBenchmarkLab, type OpenInSingle } from "./BatchBenchmarkLab";
 import { PipelineGuide } from "./PipelineGuide";
 import type { StageId } from "@/pipeline/stages";
 import type { BackendState } from "@/utils/backend";
@@ -19,6 +19,11 @@ interface PlaygroundViewProps {
 
 export type LabTab = "single" | "batch" | "guide";
 
+/** What another tab asks 单页对比 to open: a step's settings (optionally with the sample page), or a page with settings. */
+export type LabRequest =
+  | { stage: StageId; withSample: boolean; nonce: number }
+  | (OpenInSingle & { nonce: number });
+
 export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   backend,
   projects,
@@ -33,7 +38,11 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
     setSubTab(intent.tab);
     if (intent.stage) setGuideStage(intent.stage);
   }, [intent]);
-  const [labRequest, setLabRequest] = useState<{ stage: StageId; withSample: boolean; nonce: number } | null>(null);
+  const [labRequest, setLabRequest] = useState<LabRequest | null>(null);
+  const [batchVisited, setBatchVisited] = useState(subTab === "batch");
+  useEffect(() => {
+    if (subTab === "batch") setBatchVisited(true);
+  }, [subTab]);
   const explain = (stage: StageId) => {
     setGuideStage(stage);
     setSubTab("guide");
@@ -132,7 +141,20 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
           request={labRequest}
         />
       </div>
-      {subTab === "batch" && <BatchBenchmarkLab backend={backend} projects={projects} activeProjectId={activeProjectId} />}
+      {/* Kept mounted once opened, so a run goes on while another tab is open. */}
+      {batchVisited && (
+        <div className={subTab === "batch" ? "contents" : "hidden"}>
+          <BatchBenchmarkLab
+            backend={backend}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            onOpenInSingle={(open: OpenInSingle) => {
+              setLabRequest({ ...open, nonce: Date.now() });
+              setSubTab("single");
+            }}
+          />
+        </div>
+      )}
       {subTab === "guide" && (
         <PipelineGuide
           stage={guideStage}

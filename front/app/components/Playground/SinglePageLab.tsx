@@ -29,6 +29,7 @@ import {
 import { DEFAULT_STEP_VIEW, StepViewer, composite, maskToOverlay, type StepView, type TrialSteps } from "./StepViewer";
 import type { DetectionTrace } from "./StepInside";
 import { sampleFile } from "./PipelineSample";
+import type { LabRequest } from "./PlaygroundView";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import { SETTING_GROUPS, changedKeys } from "@/screens/settings/schema";
 import { credentialFor } from "@/utils/credentials";
@@ -205,7 +206,7 @@ interface SinglePageLabProps {
   /** Opens the explainer at a step. */
   onExplain?: (stage: StageId) => void;
   /** From the explainer: open this step's settings, optionally with the sample page loaded. */
-  request?: { stage: StageId; withSample: boolean; nonce: number } | null;
+  request?: LabRequest | null;
 }
 
 export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request, backend, projects, activeProjectId }) => {
@@ -233,6 +234,24 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
   }, []);
   useEffect(() => {
     if (!request) return;
+    if ("page" in request) {
+      // From 多页跑分: that page, with that run's settings on the left.
+      const { page, settings, settingsName } = request;
+      carryRef.current = true;
+      setBaseline({ id: "carried", name: settingsName, settings });
+      setTrial(settings);
+      setTrialCredential(null);
+      const { projectId, volumeId } = pickRef.current;
+      if (page.projectId !== projectId) {
+        pendingPickRef.current = { volumeId: page.volumeId, pageId: page.pageId };
+        setSelectedProjectId(page.projectId);
+      } else if (page.volumeId && page.volumeId !== volumeId) {
+        pendingPickRef.current = { volumeId: page.volumeId, pageId: page.pageId };
+        setSelectedVolumeId(page.volumeId);
+      }
+      void hydrateSourceFromPage(page.pageId, page.name);
+      return;
+    }
     setSettingsFocus({ stage: request.stage, nonce: request.nonce });
     if (!request.withSample) return;
     let alive = true;
@@ -405,7 +424,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
         // A version run before these loaded stays on top.
         setSnapshots((current) => [...current, ...restored.filter((r) => !current.some((c) => c.id === r.id))]);
         // Open the page worked on last, unless a page was asked for.
-        if (restored.length > 0 && !request?.withSample) openRecordPage(restored[0]);
+        if (restored.length > 0 && !(request && ("page" in request || request.withSample))) openRecordPage(restored[0]);
         setRestored(true);
       })
       .catch((error) => {
@@ -585,9 +604,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     [snapshots, sourceHash],
   );
   const openedFor = useRef<string | null>(null);
+  /** Set when a page is opened with settings to keep (from 多页跑分). */
+  const carryRef = useRef(false);
   useEffect(() => {
     if (!sourceHash || !restored || openedFor.current === sourceHash) return;
     openedFor.current = sourceHash;
+    if (carryRef.current) {
+      // Opened with settings of its own: keep them; show the page's newest version if it has one.
+      carryRef.current = false;
+      setActiveSnapshotId(record[0]?.id ?? null);
+      setCompareSnapshotId(null);
+      return;
+    }
     if (record.length > 0) {
       openVersion(record[0]);
     } else {

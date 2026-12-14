@@ -8,6 +8,7 @@ export interface PhaseTimingBarProps {
 }
 
 const PHASE_CONFIG: Record<string, { label: string; color: string; bgClass: string; textClass: string }> = {
+  decode: { label: "读图、准备模型", color: "#cbd5e1", bgClass: "bg-line", textClass: "text-ink2" },
   preprocessing: { label: "预处理", color: "#94a3b8", bgClass: "bg-ink2", textClass: "text-ink2" },
   detection: { label: "文本检测", color: "#f59e0b", bgClass: "bg-warn", textClass: "text-warn" },
   ocr: { label: "文字识别", color: "#3b82f6", bgClass: "bg-main", textClass: "text-main" },
