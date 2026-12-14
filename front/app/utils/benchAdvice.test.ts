@@ -62,16 +62,17 @@ describe("suggestFor", () => {
     expect(advice[0].action?.patch).toEqual({ inpaintingSize: "1024" });
   });
 
-  it("puts short memory first and offers fewer pages at once", () => {
+  it("puts short memory first and offers a smaller inpainting size", () => {
     const tight = run({ inpainting: 6000, ocr: 1000 }, {}, { env: env({ minAvailable: 1 * GB, maxSwap: 7.8 * GB }) });
     const advice = suggestFor(tight);
     expect(advice[0].tone).toBe("warn");
-    expect(advice[0].action?.patch).toEqual({ maxConcurrency: 1 });
+    // Pages in flight follow memory on their own; the size is what the user can change.
+    expect(advice[0].action?.patch).toEqual({ inpaintingSize: "1024" });
   });
 
-  it("offers more pages at once when translation waits dominate and memory is fine", () => {
-    const advice = suggestFor(run({ translation: 6000, ocr: 1000 }, { inpaintingSize: "1024" }));
-    expect(advice.some((a) => a.action?.patch.maxConcurrency === 3)).toBe(true);
+  it("offers more translation requests at once when translation waits dominate", () => {
+    const advice = suggestFor(run({ translation: 6000, ocr: 1000 }, { inpaintingSize: "1024", maxConcurrency: 4 }));
+    expect(advice.some((a) => a.action?.patch.maxConcurrency === 8)).toBe(true);
   });
 
   it("says there is nothing obvious to change when steps are balanced", () => {
@@ -93,9 +94,9 @@ describe("estimateMs", () => {
 
 describe("machine", () => {
   it("sizes settings to the memory", () => {
-    expect(machineFit(8 * GB).maxConcurrency).toBe(1);
-    expect(machineFit(16 * GB).maxConcurrency).toBe(2);
-    expect(machineFit(64 * GB).maxConcurrency).toBe(4);
+    expect(machineFit(8 * GB).inpaintingSize).toBe("1024");
+    expect(machineFit(16 * GB)).toMatchObject({ detectionResolution: "1536", inpaintingSize: "1024" });
+    expect(machineFit(64 * GB)).toMatchObject({ detectionResolution: "2048", inpaintingSize: "2048" });
   });
 
   it("calls memory tight on little free memory or a nearly full swap", () => {

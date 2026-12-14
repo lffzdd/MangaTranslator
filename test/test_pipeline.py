@@ -279,7 +279,8 @@ class ProcessEngineTests(unittest.IsolatedAsyncioTestCase):
         await stage.start()
         engine.stages = {"translation": stage}
         try:
-            slots = asyncio.Semaphore(2)
+            from server.admission import AdaptiveLimiter
+            slots = AdaptiveLimiter(2)
             policy = PipelinePolicy(max_concurrency=2, batch_size=2, worker_concurrency=1, vram_profile="auto", in_flight=4)
 
             async def progress(*_args):
@@ -300,6 +301,46 @@ class ProcessEngineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*(engine._submit("translation", w) for w in works))
             self.assertEqual(max_active, 2)
         finally:
+            await stage.close()
+
+    async def test_a_rate_limited_page_waits_halves_the_limit_and_tries_again(self) -> None:
+        import asyncio
+        from manga_translator.utils import Context
+        import server.pipeline as pipeline_module
+        from server.admission import AdaptiveLimiter
+        from server.pipeline import PageWork, PipelineEngine, PipelinePolicy, PipelineRunner
+        from server.scheduler import StageScheduler
+
+        engine = PipelineEngine(PipelineRunner(Path("models")))
+        calls = 0
+
+        async def flaky_translate(works):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("Error code: 429 - Too Many Requests")
+            return list(works)
+
+        stage = StageScheduler("translation", flaky_translate, queue_size=4, worker_concurrency=4, supports_batch=False)
+        await stage.start()
+        engine.stages = {"translation": stage}
+        limiter = AdaptiveLimiter(4)
+        old_pause = pipeline_module.TRANSLATION_RATE_LIMIT_PAUSE
+        pipeline_module.TRANSLATION_RATE_LIMIT_PAUSE = 0.01
+        try:
+            async def progress(*_args):
+                return None
+
+            gate = asyncio.Event()
+            gate.set()
+            work = PageWork(b"", JobConfig({}, None), None, progress, asyncio.Event(), gate,
+                            policy=PipelinePolicy(4, 1, 1, "auto", 8), translation_slots=limiter)
+            work.core_config = SimpleNamespace(translator=SimpleNamespace(model_dump=lambda mode="json": {}))
+            work.context = Context(result=None)
+            self.assertIs(await engine._submit("translation", work), work)
+            self.assertEqual((calls, limiter.limit), (2, 2))
+        finally:
+            pipeline_module.TRANSLATION_RATE_LIMIT_PAUSE = old_pause
             await stage.close()
 
     async def test_translator_cache_isolates_prompt_temperature_and_paces_ratelimit(self) -> None:
@@ -368,6 +409,10 @@ class LowVramSessionTests(unittest.IsolatedAsyncioTestCase):
         emptied: list[str] = []
 
         class FakeEngine:
+            def translation_limiter(self, service, ceiling):
+                from server.admission import AdaptiveLimiter
+                return AdaptiveLimiter(ceiling)
+
             async def execute(self, work):
                 return b"out"
 

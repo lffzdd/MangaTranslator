@@ -153,6 +153,12 @@ class _ActiveDownload:
     task: asyncio.Task[None] | None = None
 
 
+#: A page the translation service rate-limits tries again this many times,
+#: pausing longer each time, before it fails.
+TRANSLATION_RATE_LIMIT_RETRIES = 3
+TRANSLATION_RATE_LIMIT_PAUSE = 5.0
+
+
 class PipelineRunner:
     """One explicit stage-aware adapter around the existing translation core."""
 
@@ -235,7 +241,8 @@ class PipelineRunner:
     async def open_session(self, payload: dict[str, Any]) -> "PipelineSession":
         await self.start()
         assert self._engine is not None
-        return PipelineSession(self._engine, PipelinePolicy.from_payload(payload))
+        service = str((payload.get("translator") or {}).get("translator", "")) if isinstance(payload.get("translator"), dict) else ""
+        return PipelineSession(self._engine, PipelinePolicy.from_payload(payload), service)
 
     async def render_page(self, document: dict[str, Any], base: bytes) -> bytes:
         """Run only the rendering stage for an edited page; no models needed."""
@@ -369,7 +376,7 @@ class PageWork:
     cancellation: asyncio.Event
     resume_gate: asyncio.Event
     policy: "PipelinePolicy | None" = None
-    translation_slots: asyncio.Semaphore | None = None
+    translation_slots: Any = None  # server.admission.AdaptiveLimiter
     image: Any = None
     core_config: Any = None
     translator: Any = None
@@ -413,6 +420,7 @@ class PipelineEngine:
         self._reaper: asyncio.Task[None] | None = None
         self._pressure_watch: asyncio.Task[None] | None = None
         self._last_release = 0.0
+        self._translation_limiters: dict[str, Any] = {}
         from server.memory_budget import MemoryBudget
         #: What each GPU step needs per page, and how many pages fit at once.
         self.budget = MemoryBudget()
@@ -501,6 +509,15 @@ class PipelineEngine:
         self.started = True
         self._reaper = asyncio.create_task(self._reap_idle_models(), name="pipeline:model-reaper")
         self._pressure_watch = asyncio.create_task(self._watch_memory_pressure(), name="pipeline:memory-pressure")
+
+    def translation_limiter(self, service: str, ceiling: int) -> Any:
+        from server.admission import AdaptiveLimiter
+        limiter = self._translation_limiters.get(service)
+        if limiter is None:
+            limiter = self._translation_limiters[service] = AdaptiveLimiter(ceiling)
+        else:
+            limiter.set_ceiling(ceiling)
+        return limiter
 
     async def release_memory(self, *, models_idle_for: float | None = None, reason: str = "") -> dict[str, Any]:
         """Empty the GPU cache; also unload models unused for models_idle_for seconds.
@@ -625,7 +642,9 @@ class PipelineEngine:
             active = [w for w in works if not w.completed_early and w.core_config is not None]
             if not active:
                 return await handler(works)
-            result = await self.budget.measure(self._profile_key(stage, active[0]), len(active), lambda: handler(works))
+            result = await self.budget.measure(
+                self._profile_key(stage, active[0]), len(active), lambda: handler(works), empty_cache=self._empty_cuda_cache
+            )
             # Runs under the GPU lock, between two steps: nothing is mid-computation.
             if self.budget.cache_over_limit():
                 await self._empty_cuda_cache()
@@ -683,46 +702,61 @@ class PipelineEngine:
         phase = {"preprocess": "preprocessing", "merge": "text_merge", "render": "rendering"}.get(stage, stage)
         await work.checkpoint(phase)
         if stage == "translation" and work.translation_slots is not None and not work.completed_early:
-            while True:
-                slot_wait_start = time.perf_counter()
-                need_repark = False
-                async with work.translation_slots:
-                    slot_wait_ms = max(0, round((time.perf_counter() - slot_wait_start) * 1000))
-                    if slot_wait_ms > 0:
-                        work.record_stage_timing(phase, slot_wait_ms, 0)
-                    if work.cancellation.is_set():
-                        raise asyncio.CancelledError
-                    if not work.resume_gate.is_set():
-                        # Release the translation slot before parking so paused
-                        # pages neither dispatch new LLM calls nor starve others.
-                        need_repark = True
-                    else:
-                        return await self.stages[stage].submit(
-                            work,
-                            self._key(stage, work),
-                            batch_limit=1,
-                            on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
-                        )
-                if need_repark:
-                    await work.checkpoint(phase)
-                    if not work.resume_gate.is_set():
-                        # Fallback for direct callers whose progress hook does not
-                        # gate on resume_gate: proceed instead of busy-looping.
-                        async with work.translation_slots:
-                            if work.cancellation.is_set():
-                                raise asyncio.CancelledError
-                            return await self.stages[stage].submit(
-                                work,
-                                self._key(stage, work),
-                                batch_limit=1,
-                                on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
-                            )
+            return await self._submit_translation(work, phase)
         return await self.stages[stage].submit(
             work,
             self._key(stage, work),
             batch_limit=work.policy.batch_size if self._can_batch(stage, work) else 1,
             on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
         )
+
+    async def _submit_translation(self, work: PageWork, phase: str) -> PageWork:
+        """One request per page, as many at once as the service's limiter allows.
+
+        When the service rate-limits, the limiter halves and the page tries
+        again after a pause; only a page refused every time fails.
+        """
+        from server.admission import is_rate_limited
+
+        limiter = work.translation_slots
+        for attempt in range(TRANSLATION_RATE_LIMIT_RETRIES + 1):
+            while True:
+                slot_wait_start = time.perf_counter()
+                need_repark = False
+                async with limiter:
+                    slot_wait_ms = max(0, round((time.perf_counter() - slot_wait_start) * 1000))
+                    if slot_wait_ms > 0:
+                        work.record_stage_timing(phase, slot_wait_ms, 0)
+                    if work.cancellation.is_set():
+                        raise asyncio.CancelledError
+                    if not work.resume_gate.is_set():
+                        # Release the slot before parking so paused pages
+                        # neither dispatch new requests nor starve others.
+                        need_repark = True
+                    else:
+                        try:
+                            result = await self.stages["translation"].submit(
+                                work,
+                                self._key("translation", work),
+                                batch_limit=1,
+                                on_timing=lambda queued, execution: work.record_stage_timing(phase, queued, execution),
+                            )
+                        except Exception as error:
+                            if not is_rate_limited(error) or attempt == TRANSLATION_RATE_LIMIT_RETRIES:
+                                raise
+                            limiter.rate_limited()
+                            break  # pause outside the slot, then try again
+                        limiter.succeeded()
+                        return result
+                if need_repark:
+                    await work.checkpoint(phase)
+                    if not work.resume_gate.is_set():
+                        # A progress hook that does not gate on resume_gate:
+                        # proceed rather than busy-loop.
+                        await work.resume_gate.wait()
+                    continue
+            await asyncio.sleep(TRANSLATION_RATE_LIMIT_PAUSE * (attempt + 1))
+        raise RuntimeError("unreachable")
 
     @staticmethod
     def _encode_png(image: Any) -> bytes:
@@ -1117,9 +1151,11 @@ class PipelineEngine:
 class PipelineSession:
     """Job-scoped policy view over the process-wide pipeline engine."""
 
-    def __init__(self, engine: PipelineEngine, policy: PipelinePolicy) -> None:
+    def __init__(self, engine: PipelineEngine, policy: PipelinePolicy, service: str = "") -> None:
         self.engine, self.policy = engine, policy
-        self._translation_slots = asyncio.Semaphore(max(1, policy.max_concurrency))
+        # Per service and process-wide: what one job learns about a service's
+        # rate limit, the next job starts from.
+        self._translation_slots = engine.translation_limiter(service, policy.max_concurrency)
 
     async def start(self) -> None:
         await self.engine.start()

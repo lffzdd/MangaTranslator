@@ -26,6 +26,14 @@ _STEP_LABELS = {
 }
 
 
+def _source_cost(path: Any) -> int:
+    from server.admission import page_cost
+
+    with open(path, "rb") as handle:
+        head = handle.read()
+    return page_cost(head)
+
+
 def _log_release_failure(task: "asyncio.Task[Any]") -> None:
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).warning("could not release memory after a job", exc_info=task.exception())
@@ -108,6 +116,9 @@ class JobManager:
         self.storage = storage
         self.vault = vault
         self.pipeline = pipeline
+        from server.admission import AdmissionGate
+        #: Lets pages into the pipeline by memory; shared by every job.
+        self.admission = AdmissionGate()
         # Upper bound for how long pause waits for in-flight pages to park.
         # One long GPU stage is not interruptible, so this must not be infinite.
         self.pause_quiesce_seconds = 5.0
@@ -359,10 +370,10 @@ class JobManager:
             pages = job["pages"]
             config = job["config"] or {}
             session = await self.pipeline.open_session(config) if hasattr(self.pipeline, "open_session") else None
-            # in_flight is larger than GPU concurrency so pages waiting on
-            # cloud translation do not starve detection/OCR.
+            # No page keeps a place from first step to last: each stage limits
+            # itself, and the entrance lets a page in while there is memory for
+            # it (in_flight only bounds the queues).
             policy = PipelinePolicy.from_payload(config)
-            page_slots = asyncio.Semaphore(policy.in_flight)
             completion_lock = asyncio.Lock()
             completed = 0
             # Each running page's step and when it began, so a page that sits in
@@ -387,7 +398,17 @@ class JobManager:
             async def process_page(page_ref: dict[str, Any]) -> None:
                 nonlocal completed
                 page_id = page_ref["pageId"]
-                async with page_slots:
+                cost = await asyncio.to_thread(self._page_cost, page_id)
+                settled = False
+
+                def page_settled() -> None:
+                    nonlocal settled
+                    if not settled:
+                        settled = True
+                        self.admission.settled(cost)
+
+                await self.admission.acquire(cost, policy.in_flight)
+                try:
                     await runtime.wait_if_paused()
                     if runtime.cancellation.is_set():
                         raise asyncio.CancelledError
@@ -428,6 +449,8 @@ class JobManager:
                             now = time.time()
                             residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
                             current_phase_name, phase_start = phase, now
+                            if phase not in ("decode", "preprocessing"):
+                                page_settled()  # decoded: its memory is the engine's own now
                             active_steps[_page_id] = (positions.get(_page_id, 0), phase, now)
                             await runtime.park()
                             if runtime.cancellation.is_set():
@@ -481,6 +504,8 @@ class JobManager:
                         finally:
                             active_steps.pop(page_id, None)
                             runtime.leave_page()
+                finally:
+                    await self.admission.release(cost, settled=settled)
 
             tasks = [asyncio.create_task(process_page(page_ref)) for page_ref in pages]
             watcher = asyncio.create_task(watch_slow_steps())
@@ -522,6 +547,14 @@ class JobManager:
                 if release is not None:
                     task = asyncio.create_task(release(reason="任务结束"))
                     task.add_done_callback(_log_release_failure)
+
+    def _page_cost(self, page_id: str) -> int:
+        try:
+            return _source_cost(self.storage.read_page_file(page_id, "original"))
+        except Exception:
+            from server.admission import page_cost
+
+            return page_cost(b"")
 
     async def _emit(
         self,

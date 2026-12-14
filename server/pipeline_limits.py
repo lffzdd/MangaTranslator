@@ -22,7 +22,6 @@ class PipelineLimitSpec:
     auto_batch_cap: int
     max_batch_size: int
     advanced_batch_slider_max: int
-    in_flight_factor: int
     max_in_flight: int
     max_worker_concurrency: int
     stage_queue_size: int
@@ -35,6 +34,16 @@ class PipelineLimitSpec:
 
 @dataclass(frozen=True, slots=True)
 class DerivedPipelineLimits:
+    """Each limit is for one resource and nothing else.
+
+    - concurrency: translation requests at once (the service's limit), the
+      starting ceiling of translation's adaptive limiter.
+    - batch_size: the most pages in one GPU batch; the memory budget decides
+      how many of those fit at a time.
+    - in_flight: the most pages inside the pipeline at once. Within it, pages
+      are let in by memory (server.admission); it only bounds the queues.
+    """
+
     vram_profile: str
     concurrency: int
     batch_size: int
@@ -71,7 +80,6 @@ def load_spec() -> PipelineLimitSpec:
         auto_batch_cap=int(payload["autoBatchCap"]),
         max_batch_size=int(payload["maxBatchSize"]),
         advanced_batch_slider_max=int(payload["advancedBatchSliderMax"]),
-        in_flight_factor=int(payload["inFlightFactor"]),
         max_in_flight=int(payload["maxInFlight"]),
         max_worker_concurrency=int(payload["maxWorkerConcurrency"]),
         stage_queue_size=int(payload["stageQueueSize"]),
@@ -111,15 +119,13 @@ def derive_pipeline_limits(payload: dict[str, Any]) -> DerivedPipelineLimits:
     if "batch_size" in payload and payload.get("batch_size") is not None:
         batch_size = bounded(payload.get("batch_size"), spec.min_value, spec.max_batch_size)
     elif profile == "high":
-        batch_size = min(spec.max_batch_size, concurrency)
+        batch_size = spec.max_batch_size
     else:
-        batch_size = min(spec.auto_batch_cap, concurrency)
+        batch_size = spec.auto_batch_cap
     if profile == "auto":
         batch_size = min(batch_size, spec.auto_batch_cap)
 
-    base_in_flight = spec.min_value if concurrency <= spec.min_value else concurrency * spec.in_flight_factor
-    in_flight = min(spec.max_in_flight, max(base_in_flight, batch_size))
+    in_flight = spec.max_in_flight
     if "prefetch_concurrency" in payload and payload.get("prefetch_concurrency") is not None:
-        prefetch = bounded(payload.get("prefetch_concurrency"), spec.min_value, spec.max_in_flight)
-        in_flight = min(spec.max_in_flight, max(concurrency, prefetch))
+        in_flight = bounded(payload.get("prefetch_concurrency"), spec.min_value, spec.max_in_flight)
     return DerivedPipelineLimits(profile, concurrency, batch_size, in_flight, workers)

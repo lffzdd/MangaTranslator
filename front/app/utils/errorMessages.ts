@@ -1,20 +1,7 @@
 export type ErrorCategory =
-  | "auth"
-  | "rate_limit"
-  | "vram_oom"
-  | "model_missing"
-  | "network"
-  | "corrupt_image"
-  | "busy"
-  | "empty_output"
-  | "unknown";
+  "auth" | "rate_limit" | "vram_oom" | "model_missing" | "network" | "corrupt_image" | "busy" | "empty_output" | "unknown";
 
-export type ErrorRecoveryAction =
-  | "open-keys"
-  | "low-vram"
-  | "open-models"
-  | "switch-model"
-  | null;
+export type ErrorRecoveryAction = "open-keys" | "low-vram" | "open-models" | "switch-model" | null;
 
 export interface ClassifiedError {
   category: ErrorCategory;
@@ -32,9 +19,7 @@ export interface BatchErrorSummary {
 }
 
 function extractModelName(raw: string): string | null {
-  const match =
-    raw.match(/\bmodels\/([a-zA-Z0-9_.-]+)/i) ||
-    raw.match(/\bmodel\s*[:=]\s*['"]?([a-zA-Z0-9_.-]+)['"]?/i);
+  const match = raw.match(/\bmodels\/([a-zA-Z0-9_.-]+)/i) || raw.match(/\bmodel\s*[:=]\s*['"]?([a-zA-Z0-9_.-]+)['"]?/i);
   return match ? match[1] : null;
 }
 
@@ -90,9 +75,7 @@ export function classifyTranslationError(rawMessage: string | null | undefined):
     normalized.includes("api key 鉴权失败") ||
     normalized.includes("鉴权失败")
   ) {
-    const isHandleMismatch =
-      normalized.includes("credential handle") ||
-      normalized.includes("credential was mounted");
+    const isHandleMismatch = normalized.includes("credential handle") || normalized.includes("credential was mounted");
     return {
       category: "auth",
       title: isHandleMismatch ? "API Key 凭据已失效或引擎不匹配" : "API Key 鉴权失败",
@@ -116,17 +99,14 @@ export function classifyTranslationError(rawMessage: string | null | undefined):
     normalized.includes("翻译服务限流")
   ) {
     const modelName = extractModelName(message);
-    const isDaily =
-      normalized.includes("generaterequestsperday") ||
-      normalized.includes("per day") ||
-      normalized.includes("每日配额");
+    const isDaily = normalized.includes("generaterequestsperday") || normalized.includes("per day") || normalized.includes("每日配额");
     const detail = modelName ? `当前模型 [${modelName}] ` : "";
     const reason = isDaily ? "免费每日配额已耗尽" : "请求过于频繁或账户额度不足";
     return {
       category: "rate_limit",
       title: "翻译服务限流 (429)",
       message: `翻译服务限流（429）：${detail}${reason}。`,
-      hint: "可在「翻译参数」里降低同时处理页数、换一个模型，或稍后再重试失败页。",
+      hint: "引擎已经自动减少同时请求并重试过了。可以在「运行速度」里调低翻译同时请求数、换一个模型，或稍后再重试失败页。",
       action: "switch-model",
       actionLabel: "调整模型 / 并发",
     };
@@ -276,15 +256,10 @@ const ACTION_PRIORITY: Record<ErrorCategory, number> = {
  * Aggregates all failed page errors into the most actionable primary cause for
  * the workspace batch error banner.
  */
-export function summarizeBatchErrors(
-  errors: Array<string | null | undefined>
-): BatchErrorSummary | null {
+export function summarizeBatchErrors(errors: Array<string | null | undefined>): BatchErrorSummary | null {
   if (errors.length === 0) return null;
 
-  const grouped = new Map<
-    ErrorCategory,
-    { count: number; sample: ClassifiedError }
-  >();
+  const grouped = new Map<ErrorCategory, { count: number; sample: ClassifiedError }>();
 
   for (const raw of errors) {
     const classified = classifyTranslationError(raw);

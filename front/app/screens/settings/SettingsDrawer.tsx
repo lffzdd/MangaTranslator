@@ -6,6 +6,7 @@ import { RulesManagerModal } from "@/components/RulesManagerModal";
 import type { KeyProvider } from "@/components/KeyManagerModal/types";
 import type { PipelineMode, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
 import { backendHeaders, listKeyProfiles, type BackendState } from "@/utils/backend";
+import { MachineAdvice } from "./MachineAdvice";
 import { addUserPreset, deleteUserPreset, loadUserPresets, updateUserPreset, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
 import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
 import { Button } from "@/ui/Button";
@@ -15,13 +16,7 @@ import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { BUILTIN_PRESETS, presetMatchesSettings } from "./presets";
 import { SettingRowControl } from "./SettingRowControl";
-import {
-  SETTING_GROUPS,
-  changedKeys,
-  matchesQuery,
-  sameValue,
-  type SettingKey,
-} from "./schema";
+import { SETTING_GROUPS, changedKeys, matchesQuery, sameValue, type SettingKey } from "./schema";
 
 export type DrawerView = "basic" | "advanced";
 
@@ -98,9 +93,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
-  const [modelList, setModelList] = useState<{ provider: string; models: string[]; busy: boolean; error: string | null }>(
-    () => ({ provider: currentSettings.translator, models: getAvailableModels(currentSettings.translator).models, busy: false, error: null })
-  );
+  const [modelList, setModelList] = useState<{ provider: string; models: string[]; busy: boolean; error: string | null }>(() => ({
+    provider: currentSettings.translator,
+    models: getAvailableModels(currentSettings.translator).models,
+    busy: false,
+    error: null,
+  }));
   const bodyRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -135,7 +133,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
 
   const refreshKeyCounts = useCallback(async () => {
     const entries = await Promise.all(
-      PROVIDERS.filter((p) => needsManagedKey(p.key)).map(async (p) => [p.key, (await listKeyProfiles(p.key)).length] as const)
+      PROVIDERS.filter((p) => needsManagedKey(p.key)).map(async (p) => [p.key, (await listKeyProfiles(p.key)).length] as const),
     );
     setKeyCounts(Object.fromEntries(entries));
   }, []);
@@ -150,9 +148,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     if (intent.view) setView(intent.view);
     if (intent.openKeys && needsManagedKey(currentSettings.translator)) setKeyProvider(currentSettings.translator);
     if (intent.group) {
-      requestAnimationFrame(() =>
-        bodyRef.current?.querySelector(`[data-group="${intent.group}"]`)?.scrollIntoView({ block: "start" })
-      );
+      requestAnimationFrame(() => bodyRef.current?.querySelector(`[data-group="${intent.group}"]`)?.scrollIntoView({ block: "start" }));
     }
     // currentSettings is read once per intent on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -162,7 +158,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     setModelList((prev) =>
       prev.provider === draft.translator
         ? prev
-        : { provider: draft.translator, models: getAvailableModels(draft.translator).models, busy: false, error: null }
+        : { provider: draft.translator, models: getAvailableModels(draft.translator).models, busy: false, error: null },
     );
   }, [draft.translator]);
 
@@ -185,19 +181,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
 
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...userPresets], [userPresets]);
   const basePreset = allPresets.find((p) => p.id === basePresetId) ?? BUILTIN_PRESETS[0];
-  const baseline = useMemo<Partial<TranslationSettings>>(
-    () => ({ ...DEFAULT_RECOMMENDED_SETTINGS, ...basePreset.settings }),
-    [basePreset]
-  );
+  const baseline = useMemo<Partial<TranslationSettings>>(() => ({ ...DEFAULT_RECOMMENDED_SETTINGS, ...basePreset.settings }), [basePreset]);
   const changed = useMemo(() => changedKeys(draft, baseline), [draft, baseline]);
   const dirty = useMemo(
     () => (Object.keys(draft) as SettingKey[]).some((key) => !sameValue(draft[key], currentSettings[key])),
-    [draft, currentSettings]
+    [draft, currentSettings],
   );
   const matchingPreset = allPresets.find((p) => presetMatchesSettings(p, draft));
 
-  const update = <K extends SettingKey>(key: K, value: TranslationSettings[K]) =>
-    setDraft((prev) => ({ ...prev, [key]: value }));
+  const update = <K extends SettingKey>(key: K, value: TranslationSettings[K]) => setDraft((prev) => ({ ...prev, [key]: value }));
 
   const pickPreset = (preset: PresetProfile) => {
     setDraft((prev) => ({ ...prev, ...preset.settings }));
@@ -276,9 +268,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
             <h2 id="settings-title" className="text-lg font-bold">
               翻译参数
             </h2>
-            <span className="truncate text-[13px] text-ink2">
-              {workTitle ? `只对《${workTitle}》生效` : "新作品会用这套参数"}
-            </span>
+            <span className="truncate text-[13px] text-ink2">{workTitle ? `只对《${workTitle}》生效` : "新作品会用这套参数"}</span>
           </div>
           <div className="flex-1" />
           <div role="tablist" aria-label="视图" className="flex overflow-hidden rounded-[10px] border border-line">
@@ -441,9 +431,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                         );
                       })}
                       {!PROVIDERS.some((p) => p.key === draft.translator) && (
-                        <p className="text-[13px] text-ink2">
-                          现在用的是其它服务（{draft.translator}），在「高级」里可以改。
-                        </p>
+                        <p className="text-[13px] text-ink2">现在用的是其它服务（{draft.translator}），在「高级」里可以改。</p>
                       )}
                     </div>
                   </Section>
@@ -494,6 +482,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                       </button>
                     )}
                   </div>
+                  {group.id === "perf" && ready && !query_ && (
+                    <MachineAdvice backend={ready} draft={draft} onApply={(patch) => setDraft((prev) => ({ ...prev, ...patch }))} />
+                  )}
                   {rows.map((row) => (
                     <SettingRowControl
                       key={row.key}
@@ -543,7 +534,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
           ) : (
             <>
               <span className="flex-1 text-[13px] leading-relaxed text-ink2" role="status">
-                {flash ?? (dirty ? "改动在保存后，从下次开始翻译时生效；已完成的页不会自动重翻。" : "改动从下次开始翻译时生效，已完成的页不会自动重翻。")}
+                {flash ??
+                  (dirty
+                    ? "改动在保存后，从下次开始翻译时生效；已完成的页不会自动重翻。"
+                    : "改动从下次开始翻译时生效，已完成的页不会自动重翻。")}
               </span>
               <Button variant="outline" onClick={() => setNaming("")}>
                 存为预设…

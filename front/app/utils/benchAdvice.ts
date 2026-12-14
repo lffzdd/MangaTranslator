@@ -5,6 +5,7 @@
 import type { TranslationSettings } from "@/types";
 import { averageSteps, perPageMs, type BenchRun } from "./benchRuns";
 import { gb, runWasTight } from "./machine";
+import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY } from "./pipelineLimits";
 
 /** A next step a run suggests, with the change that tries it. */
 export interface Suggestion {
@@ -27,7 +28,7 @@ export function suggestFor(run: BenchRun): Suggestion[] {
   const share = (phase: string) => (steps[phase] ?? 0) / total;
   const pct = (phase: string) => `${Math.round(share(phase) * 100)}%`;
   const s = run.settings;
-  const concurrency = s.maxConcurrency ?? 2;
+  const concurrency = s.maxConcurrency ?? DEFAULT_CONCURRENCY;
   const inpaintSize = Number(s.inpaintingSize) || 0;
   const detectSize = Number(s.detectionResolution) || 0;
   const tight = runWasTight(run.env);
@@ -37,15 +38,10 @@ export function suggestFor(run: BenchRun): Suggestion[] {
     out.push({
       tone: "warn",
       text: `跑的时候内存紧张（可用内存最少 ${gb(run.env?.minAvailable ?? null)}，交换空间用到 ${gb(swap, 0)}），系统在拿硬盘当内存用，各步都会慢。先关掉用不着的程序再跑，结果更准。`,
-      action:
-        concurrency > 1
-          ? { label: `同时处理改成 ${concurrency - 1} 页再跑`, patch: { maxConcurrency: concurrency - 1 } }
-          : inpaintSize > 1024
-            ? { label: "修图尺寸改成 1024 再跑", patch: { inpaintingSize: "1024" } }
-            : undefined,
+      action: inpaintSize > 1024 ? { label: "修图尺寸改成 1024 再跑", patch: { inpaintingSize: "1024" } } : undefined,
     });
   }
-  if (share("inpainting") > 0.45 && inpaintSize > 1024 && !(tight && concurrency <= 1)) {
+  if (share("inpainting") > 0.45 && inpaintSize > 1024 && !tight) {
     out.push({
       tone: "info",
       text: `最花时间的是去字修复，占 ${pct("inpainting")}。修图尺寸 ${inpaintSize} px 偏大，降到 1024 会快不少，但画面可能糊一点，跑完可以在大图里对比成品。`,
@@ -62,10 +58,13 @@ export function suggestFor(run: BenchRun): Suggestion[] {
   if (share("translation") > 0.35) {
     out.push({
       tone: "info",
-      text: `翻译占 ${pct("translation")}。这一步在等翻译服务回应，不占内存，同时多处理几页能把等待叠起来。也可以换更快的模型。`,
+      text: `翻译占 ${pct("translation")}。这一步在等翻译服务回应，几乎不占内存；同时多发几个请求能把等待叠起来（服务限流时引擎会自动减回来）。也可以换更快的模型。`,
       action:
-        !tight && concurrency < 4
-          ? { label: `同时处理改成 ${concurrency + 1} 页再跑`, patch: { maxConcurrency: concurrency + 1 } }
+        concurrency < MAX_CONCURRENCY
+          ? {
+              label: `翻译同时请求改成 ${Math.min(MAX_CONCURRENCY, concurrency * 2)} 个再跑`,
+              patch: { maxConcurrency: Math.min(MAX_CONCURRENCY, concurrency * 2) },
+            }
           : undefined,
     });
   }

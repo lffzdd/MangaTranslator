@@ -11,7 +11,6 @@ export const DEFAULT_BATCH_SIZE = spec.defaultBatchSize;
 export const AUTO_BATCH_CAP = spec.autoBatchCap;
 export const MAX_BATCH_SIZE = spec.maxBatchSize;
 export const ADVANCED_BATCH_SLIDER_MAX = spec.advancedBatchSliderMax;
-export const IN_FLIGHT_FACTOR = spec.inFlightFactor;
 export const MAX_IN_FLIGHT = spec.maxInFlight;
 
 export interface PipelineLimits {
@@ -25,7 +24,12 @@ function clampPipelineInt(value: number | undefined, fallback: number, upper: nu
   return Math.max(MIN_PIPELINE_VALUE, Math.min(Math.trunc(value), upper));
 }
 
-/** Same admission math as `server.pipeline_limits.derive_pipeline_limits`. */
+/**
+ * Same math as `server.pipeline_limits.derive_pipeline_limits`. Each limit is
+ * for one resource: `concurrency` is translation requests at once, `batchSize`
+ * the most pages in one GPU batch, `inFlight` the most pages inside the
+ * pipeline (pages are let in by memory within it).
+ */
 export function derivePipelineLimits(input: {
   vramProfile?: VramProfile | string;
   concurrency?: number;
@@ -38,18 +42,17 @@ export function derivePipelineLimits(input: {
   }
 
   const concurrency = clampPipelineInt(input.concurrency ?? DEFAULT_CONCURRENCY, MIN_PIPELINE_VALUE, MAX_CONCURRENCY);
-  let batchSize = input.batchSize == null
-    ? (profile === "high" ? Math.min(MAX_BATCH_SIZE, concurrency) : Math.min(AUTO_BATCH_CAP, concurrency))
-    : clampPipelineInt(input.batchSize, MIN_PIPELINE_VALUE, MAX_BATCH_SIZE);
+  let batchSize =
+    input.batchSize == null
+      ? profile === "high"
+        ? MAX_BATCH_SIZE
+        : AUTO_BATCH_CAP
+      : clampPipelineInt(input.batchSize, MIN_PIPELINE_VALUE, MAX_BATCH_SIZE);
   if (profile === "auto") {
     batchSize = Math.min(batchSize, AUTO_BATCH_CAP);
   }
 
-  const baseInFlight = concurrency <= MIN_PIPELINE_VALUE ? MIN_PIPELINE_VALUE : concurrency * IN_FLIGHT_FACTOR;
-  let inFlight = Math.min(MAX_IN_FLIGHT, Math.max(baseInFlight, batchSize));
-  if (input.prefetchConcurrency != null) {
-    const prefetch = clampPipelineInt(input.prefetchConcurrency, MIN_PIPELINE_VALUE, MAX_IN_FLIGHT);
-    inFlight = Math.min(MAX_IN_FLIGHT, Math.max(concurrency, prefetch));
-  }
+  const inFlight =
+    input.prefetchConcurrency != null ? clampPipelineInt(input.prefetchConcurrency, MIN_PIPELINE_VALUE, MAX_IN_FLIGHT) : MAX_IN_FLIGHT;
   return { concurrency, batchSize, inFlight };
 }

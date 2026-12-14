@@ -43,8 +43,56 @@ def gpu_memory() -> dict[str, int | None]:
     return {"inUse": None, "cached": None}
 
 
+def _phys_footprint() -> int | None:
+    """What macOS charges the process (Activity Monitor's "Memory"), GPU memory included.
+
+    The resident size misses both GPU buffers and some CPU memory on Apple
+    silicon, so on macOS this is the number to go by.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import os
+
+        class _RUsage(ctypes.Structure):
+            _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+                (name, ctypes.c_uint64)
+                for name in (
+                    "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins",
+                    "wired_size", "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime",
+                )
+            ]
+
+        usage = _RUsage()
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(os.getpid(), 0, ctypes.byref(usage)) != 0:
+            return None
+        return int(usage.phys_footprint)
+    except Exception:
+        return None
+
+
+def process_memory() -> int:
+    """The engine's memory outside the GPU driver's share."""
+    footprint = _phys_footprint()
+    if footprint is not None:
+        gpu = gpu_memory()
+        return max(0, footprint - (gpu["inUse"] or 0) - (gpu["cached"] or 0))
+    try:
+        import psutil
+
+        return int(psutil.Process().memory_info().rss)
+    except Exception:
+        return 0
+
+
 def engine_memory() -> dict[str, int | None]:
     """The engine process: its own memory plus what it holds on the GPU."""
+    gpu = gpu_memory()
+    footprint = _phys_footprint()
+    if footprint is not None:
+        process = max(0, footprint - (gpu["inUse"] or 0) - (gpu["cached"] or 0))
+        return {"process": process, "gpuInUse": gpu["inUse"], "gpuCached": gpu["cached"], "total": footprint}
     process = None
     try:
         import psutil
@@ -52,7 +100,6 @@ def engine_memory() -> dict[str, int | None]:
         process = int(psutil.Process().memory_info().rss)
     except Exception:
         pass
-    gpu = gpu_memory()
     total = None if process is None else process + (gpu["inUse"] or 0) + (gpu["cached"] or 0)
     return {"process": process, "gpuInUse": gpu["inUse"], "gpuCached": gpu["cached"], "total": total}
 

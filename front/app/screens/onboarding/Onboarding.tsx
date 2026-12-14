@@ -14,7 +14,7 @@ import {
 import { createTranslationJob, fetchPageBlob, removePage, streamJobEvents, uploadPage } from "@/api/client";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { Button } from "@/ui/Button";
-import { fetchSystemLoad, gb, machineFit } from "@/utils/machine";
+import { fetchMachineMemory, gb, machineFit } from "@/utils/machine";
 
 type ReadyBackend = Extract<BackendState, { status: "ready" }>;
 type Step = 1 | 2 | 3;
@@ -128,21 +128,20 @@ const Heading: React.FC<{ title: string; children: React.ReactNode }> = ({ title
 const MACHINE_FIT_KEY = "mt.machineFit.v1";
 
 const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; onNext: () => void }> = ({ backend, ready, onNext }) => {
-  const { textDetector, ocrModel, inpainter, setMaxConcurrency, setDetectionResolution, setInpaintingSize } = useSettings();
+  const { textDetector, ocrModel, inpainter, setDetectionResolution, setInpaintingSize } = useSettings();
   const [fit, setFit] = useState<{ text: string; why: string } | null>(null);
   // Once per machine: settings sized to it, so a first run neither crawls nor runs out of memory.
   useEffect(() => {
     if (!ready || localStorage.getItem(MACHINE_FIT_KEY)) return;
-    void fetchSystemLoad(ready).then((load) => {
+    void fetchMachineMemory(ready).then((load) => {
       if (!load || localStorage.getItem(MACHINE_FIT_KEY)) return;
-      const chosen = machineFit(load.memoryTotal);
-      setMaxConcurrency(chosen.maxConcurrency);
+      const chosen = machineFit(load.memoryTotal, load.vramTotal ?? null, inpainter);
       setDetectionResolution(chosen.detectionResolution);
       setInpaintingSize(chosen.inpaintingSize);
       localStorage.setItem(MACHINE_FIT_KEY, JSON.stringify({ at: Date.now(), memoryTotal: load.memoryTotal, chosen }));
       setFit({
-        text: `内存 ${gb(load.memoryTotal, 0)} · 同时处理 ${chosen.maxConcurrency} 页 · 修图 ${chosen.inpaintingSize} px`,
-        why: `${chosen.why}。之后可以在设置里改，也可以用「调参实验室 › 多页跑分」试出最合适的。`,
+        text: `${load.vramTotal ? `显存 ${gb(load.vramTotal, 0)}` : `内存 ${gb(load.memoryTotal, 0)}`} · 检测 ${chosen.detectionResolution} · 修图 ${chosen.inpaintingSize} px`,
+        why: `${chosen.why}。之后可以在「设置 › 运行速度」里看这台电脑的推荐和现在的设置要多少内存。`,
       });
     });
     // Setters are stable; run once when the engine is ready.

@@ -9,11 +9,7 @@ import {
 } from "@/config";
 import type { TranslationSettings, TranslatorKey } from "@/types";
 import type { StageId } from "@/pipeline/stages";
-import {
-  ADVANCED_BATCH_SLIDER_MAX,
-  MAX_CONCURRENCY,
-  MIN_PIPELINE_VALUE,
-} from "@/utils/pipelineLimits";
+import { ADVANCED_BATCH_SLIDER_MAX, MAX_CONCURRENCY, MIN_PIPELINE_VALUE } from "@/utils/pipelineLimits";
 
 export type SettingKey = keyof TranslationSettings;
 
@@ -52,20 +48,12 @@ export interface SettingGroup {
   rows: SettingRow[];
 }
 
-const opts = (
-  values: Array<string | number>,
-  label = (v: string) => v,
-): Option[] =>
+const opts = (values: Array<string | number>, label = (v: string) => v): Option[] =>
   values.map((v) => ({ value: String(v), label: label(String(v)) }));
 
-const usesLlm = (s: TranslationSettings) =>
-  ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(
-    s.translator,
-  );
+const usesLlm = (s: TranslationSettings) => ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(s.translator);
 
-export const TRANSLATOR_OPTIONS: Option[] = (
-  Object.keys(translatorLabels) as TranslatorKey[]
-).map((key) => ({
+export const TRANSLATOR_OPTIONS: Option[] = (Object.keys(translatorLabels) as TranslatorKey[]).map((key) => ({
   value: key,
   label: translatorLabels[key],
 }));
@@ -449,23 +437,23 @@ export const SETTING_GROUPS: SettingGroup[] = [
           ],
         },
         keywords: "显存 vram",
-        help: "省显存会逐页处理并清空显存，慢但不容易爆显存；高速同时处理更多。",
+        help: "自动：引擎按内存决定放几页进来、显卡一批算几页。省内存：一次只处理 1 页、每页后清空显存，最慢但最稳。高速：显卡一批最多可以放更多页。",
       },
       {
         key: "maxConcurrency",
-        label: "同时处理页数",
+        label: "翻译同时请求数",
         control: {
           type: "number",
           min: MIN_PIPELINE_VALUE,
           max: MAX_CONCURRENCY,
           step: 1,
         },
-        keywords: "并发",
-        help: "同时处理几页。显存大可以调高，显存不足报错时调低。",
+        keywords: "并发 同时处理 页数",
+        help: "同时向翻译服务发几个请求。服务限流时引擎会自动减半、再慢慢加回来，不会超过这里的数。它和内存无关：同时有几页在处理，引擎按内存自己决定。",
       },
       {
         key: "batchSize",
-        label: "每批送去翻译的页数",
+        label: "显卡一批最多几页",
         control: {
           type: "number",
           min: MIN_PIPELINE_VALUE,
@@ -473,7 +461,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
           step: 1,
         },
         keywords: "批量 batch",
-        help: "每次把几页一起交给翻译服务。多页一起送能让人名、称呼更一致，但单次请求更大、出错时重试的代价也更大。",
+        help: "检测、文字识别、去字修复时，最多把几页合成一批一起算。实际一批放几页由引擎按显存预算决定，不会超过这里的数。翻译总是一页一个请求。",
       },
     ],
   },
@@ -482,18 +470,13 @@ export const SETTING_GROUPS: SettingGroup[] = [
 export const ALL_ROWS: SettingRow[] = SETTING_GROUPS.flatMap((g) => g.rows);
 
 export function sameValue(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b))
-    return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-  if ((a === undefined || a === "") && (b === undefined || b === ""))
-    return true;
+  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  if ((a === undefined || a === "") && (b === undefined || b === "")) return true;
   return a === b;
 }
 
 /** Rows whose value differs from the baseline the user started from. */
-export function changedKeys(
-  settings: TranslationSettings,
-  baseline: Partial<TranslationSettings>,
-): Set<SettingKey> {
+export function changedKeys(settings: TranslationSettings, baseline: Partial<TranslationSettings>): Set<SettingKey> {
   const out = new Set<SettingKey>();
   for (const row of ALL_ROWS) {
     if (!(row.key in baseline)) continue;
@@ -502,11 +485,7 @@ export function changedKeys(
   return out;
 }
 
-export function matchesQuery(
-  row: SettingRow,
-  group: SettingGroup,
-  query: string,
-): boolean {
+export function matchesQuery(row: SettingRow, group: SettingGroup, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return [row.label, row.hint, row.help, row.keywords, group.name, group.note, String(row.key)]

@@ -170,7 +170,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.read_page_file("pg2", "result").read_bytes(), b"translated-orig2")
         self.assertEqual(self.storage.read_page_file("pg3", "result").read_bytes(), b"translated-orig3")
 
-    async def test_default_in_flight_window_is_twice_concurrency(self) -> None:
+    async def test_pages_are_let_in_by_memory_not_by_translation_concurrency(self) -> None:
         for page_id, payload, page_index in (("pg2", b"orig2", 1), ("pg3", b"orig3", 2), ("pg4", b"orig4", 3), ("pg5", b"orig5", 4)):
             self.storage.save_page(
                 {"id": page_id, "projectId": "p1", "volumeId": "v1", "name": f"{page_index}.png", "pageIndex": page_index, "globalOrder": page_index},
@@ -195,7 +195,34 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         job = self.manager.submit("p1", ["pg1", "pg2", "pg3", "pg4", "pg5"], {"concurrency": 2}, None)
         await self.manager._runtimes[job["id"]].task
         self.assertEqual(self.manager.get(job["id"])["state"], "completed")
-        self.assertEqual(max_active, 4)
+        self.assertEqual(max_active, 5)
+
+    async def test_pages_wait_at_the_entrance_while_memory_is_short(self) -> None:
+        from server.admission import AdmissionGate
+
+        for page_id, payload, page_index in (("pg2", b"orig2", 1), ("pg3", b"orig3", 2)):
+            self.storage.save_page(
+                {"id": page_id, "projectId": "p1", "volumeId": "v1", "name": f"{page_index}.png", "pageIndex": page_index, "globalOrder": page_index},
+                payload,
+                None,
+            )
+        self.manager.admission = AdmissionGate(room=lambda: 0, recheck=0.01)
+        active = 0
+        max_active = 0
+
+        async def tracking_translate(source, config, credential, progress, cancellation, resume_gate):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.03)
+            active -= 1
+            return b"translated-" + source
+
+        self.pipeline.translate = tracking_translate
+        job = self.manager.submit("p1", ["pg1", "pg2", "pg3"], {"concurrency": 8}, None)
+        await self.manager._runtimes[job["id"]].task
+        self.assertEqual(self.manager.get(job["id"])["state"], "completed")
+        self.assertEqual(max_active, 1)  # no room: one page at a time, never stuck
 
     async def test_low_vram_profile_forces_serial_execution(self) -> None:
         self.storage.save_page(

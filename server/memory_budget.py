@@ -33,6 +33,9 @@ SYSTEM_RESERVE = int(1.5 * GB)
 #: Sampling can miss a short peak; count each page as this much more.
 SAFETY_MARGIN = 1.25
 SAMPLE_SECONDS = 0.01
+#: Runs of each step and setting that are measured (the cache emptied first,
+#: so growth is the step's own); after that the estimate stands.
+PROFILE_RUNS = 2
 #: GPU cache kept between steps, as a share of the machine's memory. Pages of
 #: different sizes leave blocks of different sizes that are rarely reused, so
 #: unchecked the cache grew to 12-16 GB on a 16 GB Mac within one run.
@@ -58,32 +61,37 @@ def read_machine() -> Machine | None:
 
 
 def read_process() -> int:
-    try:
-        import psutil
+    from server.memory import process_memory
 
-        return int(psutil.Process().memory_info().rss)
-    except Exception:
-        return 0
+    return process_memory()
 
 
-def _allocated_now() -> int | None:
+def _held_now() -> int | None:
+    """All GPU memory the engine holds, freed-but-cached blocks included.
+
+    A step allocates and frees blocks as it goes; what the machine has to give
+    up is the driver's total, not just the tensors alive at one moment.
+    """
     torch = sys.modules.get("torch")
     if torch is None:
         return None
     try:
         if torch.cuda.is_available():
-            return int(torch.cuda.memory_allocated())
+            return int(torch.cuda.memory_reserved())
         if hasattr(torch, "mps") and torch.backends.mps.is_available():
-            return int(torch.mps.current_allocated_memory())
+            return int(torch.mps.driver_allocated_memory())
     except Exception:
         return None
     return None
 
 
 class PeakSampler:
-    """Watches GPU memory in use from a side thread while a step runs."""
+    """Watches the GPU memory the engine holds from a side thread while a step runs.
 
-    def __init__(self, read: Callable[[], int | None] = _allocated_now, interval: float = SAMPLE_SECONDS) -> None:
+    Measured right after the cache was emptied, its growth is what the step needs.
+    """
+
+    def __init__(self, read: Callable[[], int | None] = _held_now, interval: float = SAMPLE_SECONDS) -> None:
         self.read = read
         self.interval = interval
         self.base: int | None = None
@@ -135,6 +143,7 @@ class MemoryBudget:
         self._sampler = sampler
         #: Bytes one page needs at a step with given settings, most seen so far.
         self.per_page: dict[str, int] = {}
+        self.measured_runs: dict[str, int] = {}
 
     def headroom(self) -> int | None:
         """Memory a batch may use now, or None when it can't be told."""
@@ -177,7 +186,22 @@ class MemoryBudget:
         if need > self.per_page.get(profile, 0):
             self.per_page[profile] = need
 
-    async def measure(self, profile: str, pages: int, step: Callable[[], Awaitable[T]]) -> T:
+    def wants_measuring(self, profile: str) -> bool:
+        return self.measured_runs.get(profile, 0) < PROFILE_RUNS
+
+    async def measure(
+        self,
+        profile: str,
+        pages: int,
+        step: Callable[[], Awaitable[T]],
+        empty_cache: Callable[[], Awaitable[None]] | None = None,
+    ) -> T:
+        """Run a step; for a setting's first runs, empty the cache and measure it."""
+        if not self.wants_measuring(profile):
+            return await step()
+        self.measured_runs[profile] = self.measured_runs.get(profile, 0) + 1
+        if empty_cache is not None:
+            await empty_cache()
         with self._sampler() as sampler:
             result = await step()
         if sampler.used is not None:

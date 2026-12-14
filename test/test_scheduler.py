@@ -330,7 +330,7 @@ class PipelinePolicyTests(unittest.TestCase):
         high = PipelinePolicy.from_payload({"vram_profile": "high", "concurrency": spec.default_concurrency, "batch_size": 5, "worker_concurrency": 3})
         self.assertEqual(
             (high.max_concurrency, high.batch_size, high.worker_concurrency, high.in_flight),
-            (spec.default_concurrency, 5, 3, spec.default_concurrency * spec.in_flight_factor),
+            (spec.default_concurrency, 5, 3, spec.max_in_flight),
         )
         low = PipelinePolicy.from_payload({"vram_profile": "low", "concurrency": spec.default_concurrency, "batch_size": 5, "worker_concurrency": 3})
         self.assertEqual(
@@ -351,20 +351,18 @@ class PipelinePolicyTests(unittest.TestCase):
         auto = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": 12, "batch_size": spec.auto_batch_cap * 2})
         self.assertEqual((auto.max_concurrency, auto.batch_size, auto.in_flight), (12, spec.auto_batch_cap, spec.max_in_flight))
 
-    def test_missing_batch_size_derives_from_concurrency(self) -> None:
+    def test_batch_size_and_pages_in_flight_do_not_follow_translation_concurrency(self) -> None:
         spec = load_spec()
         policy = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": 2})
-        self.assertEqual((policy.max_concurrency, policy.batch_size, policy.in_flight), (2, 2, 2 * spec.in_flight_factor))
+        self.assertEqual((policy.max_concurrency, policy.batch_size, policy.in_flight), (2, spec.auto_batch_cap, spec.max_in_flight))
 
-    def test_prefetch_override_sets_in_flight_without_dropping_below_concurrency(self) -> None:
-        spec = load_spec()
+    def test_prefetch_override_bounds_pages_in_flight(self) -> None:
         policy = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": 2, "prefetch_concurrency": 3})
         self.assertEqual(policy.in_flight, 3)
-        wider = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": spec.recommended_concurrency, "prefetch_concurrency": 3})
-        self.assertEqual(wider.in_flight, spec.recommended_concurrency)
 
-    def test_serial_concurrency_is_truly_serial_and_high_scales_default_batch(self) -> None:
-        serial = PipelinePolicy.from_payload({"vram_profile": "auto", "concurrency": 1})
+    def test_low_profile_is_truly_serial_and_high_widens_gpu_batches(self) -> None:
+        spec = load_spec()
+        serial = PipelinePolicy.from_payload({"vram_profile": "low", "concurrency": 8})
         self.assertEqual((serial.max_concurrency, serial.batch_size, serial.in_flight), (1, 1, 1))
         high = PipelinePolicy.from_payload({"vram_profile": "high", "concurrency": 8})
-        self.assertEqual((high.max_concurrency, high.batch_size, high.in_flight), (8, 8, 16))
+        self.assertEqual((high.max_concurrency, high.batch_size, high.in_flight), (8, spec.max_batch_size, spec.max_in_flight))

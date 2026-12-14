@@ -4,6 +4,7 @@
  */
 import type { ReadyBackend } from "@/api/client";
 import { backendHeaders } from "@/utils/backend";
+import { recommendSettings, type MachineMemory } from "./recommend";
 
 /** What /v1/system/load reports. Bytes; null where the engine could not tell. */
 export interface SystemLoad {
@@ -111,28 +112,26 @@ export function runWasTight(env: RunEnv | undefined): boolean {
   );
 }
 
-/** Settings that suit a machine of this size, for its first start. */
-export function machineFit(memoryTotal: number | null): {
-  maxConcurrency: number;
-  detectionResolution: string;
-  inpaintingSize: string;
-  why: string;
-} {
-  const size = memoryTotal == null ? null : Math.round(memoryTotal / GB);
-  if (size == null)
-    return { maxConcurrency: 2, detectionResolution: "1536", inpaintingSize: "2048", why: "没能读到内存大小，用了中间的设置" };
-  if (size <= 8)
-    return {
-      maxConcurrency: 1,
-      detectionResolution: "1536",
-      inpaintingSize: "1024",
-      why: `这台电脑 ${size} GB 内存，一次只处理 1 页、修图用 1024 px，不容易卡`,
-    };
-  if (size <= 16)
-    return { maxConcurrency: 2, detectionResolution: "1536", inpaintingSize: "2048", why: `这台电脑 ${size} GB 内存，同时处理 2 页比较稳` };
-  if (size <= 32)
-    return { maxConcurrency: 3, detectionResolution: "1536", inpaintingSize: "2048", why: `这台电脑 ${size} GB 内存，可以同时处理 3 页` };
-  return { maxConcurrency: 4, detectionResolution: "2048", inpaintingSize: "2048", why: `这台电脑 ${size} GB 内存，可以同时处理 4 页` };
+/** System memory, and a separate graphics card's own memory when there is one. */
+export async function fetchMachineMemory(backend: ReadyBackend): Promise<MachineMemory | null> {
+  const [load, info] = await Promise.all([
+    fetchSystemLoad(backend),
+    fetch(`${backend.baseUrl}/v1/system/info`, { headers: backendHeaders(backend) })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null),
+  ]);
+  if (!load) return null;
+  return { memoryTotal: load.memoryTotal, vramTotal: (info?.vramTotalBytes as number | null | undefined) ?? null };
+}
+
+/** Settings that suit a machine, for its first start: see recommend.ts. */
+export function machineFit(
+  memoryTotal: number | null,
+  vramTotal: number | null = null,
+  inpainter = "lama_large",
+): { detectionResolution: string; inpaintingSize: string; why: string } {
+  const { detectionResolution, inpaintingSize, why } = recommendSettings({ memoryTotal, vramTotal }, inpainter);
+  return { detectionResolution, inpaintingSize, why };
 }
 
 /**
