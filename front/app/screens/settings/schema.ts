@@ -292,9 +292,9 @@ export const SETTING_GROUPS: SettingGroup[] = [
         key: "maskDilationOffset",
         label: "遮罩外扩",
         hint: "原文擦不干净时调大",
-        control: { type: "number", min: 0, max: 60, step: 1, unit: "px" },
-        keywords: "遮罩 mask",
-        help: "在原文笔画外面再多擦几像素。留下字的灰边、轮廓时调大；擦坏了气泡边框和线稿时调小。",
+        control: { type: "number", min: 0, max: 60, step: 1 },
+        keywords: "遮罩 mask 外扩 膨胀 dilation",
+        help: "把要擦的笔画往外撑粗。数值越大撑得越粗，大字比小字撑得多；它不是像素数，默认 30 大约是往外扩十来个像素。留下字的灰边、轮廓时调大；擦坏了气泡边框和线稿时调小。",
       },
       {
         key: "maskMethod",

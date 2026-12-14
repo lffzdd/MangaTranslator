@@ -96,7 +96,7 @@ class Engine:
         step = lambda name: self.client.get(f"/v1/pages/{page_id}/steps/{name}")  # noqa: E731
         mask = step("mask")
         base = step("base")
-        kept = {name: step(name) for name in ("db", "candidates", "fragments", "crf")}
+        kept = {name: step(name) for name in ("db", "candidates", "fragments", "crf", "textmap")}
         return {
             "pageId": page_id,
             **{name: (r.content if r.status_code == 200 else None) for name, r in kept.items()},
@@ -244,6 +244,7 @@ def main() -> None:
                 "candidates": scaled_candidates(base["candidates"]),
                 "fragments": save_gray(base["fragments"], "fragments"),
                 "crf": save_gray(base["crf"], "crf"),
+                "textmap": save_gray(base["textmap"], "textmap", smooth=True),
                 "dilation": BASE["mask_dilation_offset"],
             }
 

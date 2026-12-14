@@ -7,7 +7,7 @@ import { LabCredentialPicker } from "./LabCredentialPicker";
 import { useSettings, getTranslationReadiness } from "@/context/SettingsContext";
 import type { BackendState } from "@/utils/backend";
 import type { ComicProject, ProjectVolume, QueuedFile, CredentialBinding, PresetProfile, TranslationSettings, TranslatorKey } from "@/types";
-import { createTranslationJob, streamJobEvents, fetchPageBlob, fetchPageStep, getPageRegions, uploadPage, removePage, type ReadyBackend } from "@/api/client";
+import { commandJob, createTranslationJob, streamJobEvents, fetchPageBlob, fetchPageStep, getPageRegions, uploadPage, removePage, type ReadyBackend } from "@/api/client";
 import { StepViewer, maskToOverlay, type TrialSteps } from "./StepViewer";
 import type { DetectionTrace } from "./StepInside";
 import { sampleFile } from "./PipelineSample";
@@ -23,6 +23,7 @@ import { addUserPreset, loadUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/ut
 import { buildConfigPayload } from "@/utils/translationConfig";
 import { BUILTIN_PRESETS } from "@/screens/settings/presets";
 import { TrialSettings, describeChanges, type SettingChange } from "./TrialSettings";
+import { TrialRunCard, stageOfPhase, type LiveRun } from "./TrialRunCard";
 
 interface Snapshot {
   id: string;
@@ -43,15 +44,26 @@ interface Snapshot {
   /** The picture it ran on, to tell whether a later run can reuse its steps. */
   source: File | Blob;
   /** Set when this trial reused an earlier one's steps up to this one. */
-  rerun?: { from: StageId; parentLabel: string };
+  rerun?: { from: StageId; parentLabel: string; continues?: boolean };
+  /** Set when the trial stopped after this step; it can be continued. */
+  stoppedAfter?: StageId;
 }
 
-/** Steps a trial can be rerun from, in pipeline order, with the engine's stage name. */
-const RERUN_STAGES: Array<{ stage: StageId; engine: string }> = [
-  { stage: "mask", engine: "mask" },
-  { stage: "inpaint", engine: "inpainting" },
-  { stage: "render", engine: "render" },
-];
+/**
+ * The engine's name for each step a trial can be rerun from (the steps before
+ * it are reused) or stop after (the trial can be continued later).
+ */
+const ENGINE_STAGE: Partial<Record<StageId, string>> = {
+  detect: "detection",
+  ocr: "ocr",
+  merge: "merge",
+  translate: "translation",
+  mask: "mask",
+  inpaint: "inpainting",
+  render: "render",
+};
+/** Steps a trial can stop after. */
+const STOP_STAGES: StageId[] = ["detect", "ocr", "merge", "translate", "mask", "inpaint"];
 const STAGE_ORDER: StageId[] = ["prepare", "detect", "ocr", "merge", "translate", "mask", "inpaint", "render"];
 const ENGINE_PHASES: Record<StageId, string[]> = {
   prepare: ["decode", "preprocessing"],
@@ -198,9 +210,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
   // Running state
   const [isRunning, setIsRunning] = useState(false);
-  const [currentPhase, setCurrentPhase] = useState<string | null>(null);
-  const [progressRatio, setProgressRatio] = useState<number | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [live, setLive] = useState<LiveRun | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const stoppingRef = useRef(false);
+  const runningJob = useRef<string | null>(null);
+  /** The last step a trial runs; "render" runs them all. */
+  const [stopAt, setStopAt] = useState<StageId>("render");
 
   // Snapshot history
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
@@ -330,12 +346,27 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
   };
 
   // Run single-page trial
-  const handleRunTrial = async (rerun?: { parent: Snapshot; stage: StageId }) => {
+  const handleRunTrial = async (rerun?: { parent: Snapshot; stage: StageId; continues?: boolean }) => {
     if (!sourceFile || isRunning || backend.status !== "ready" || !trialReadiness.canStart) return;
     setIsRunning(true);
-    setCurrentPhase("preprocessing");
-    setProgressRatio(0);
     setRunError(null);
+    setStopping(false);
+    const startIndex = rerun ? STAGE_ORDER.indexOf(rerun.stage) : 0;
+    // Stopping before the first step that runs makes no sense: run to the end.
+    const stopAfter = stopAt !== "render" && STAGE_ORDER.indexOf(stopAt) >= startIndex ? stopAt : undefined;
+    const runLabel = `第 ${snapshots.length + 1} 次 · ${getTranslatorLabel(trial.translator)}`;
+    const startedAt = Date.now();
+    setLive({
+      label: runLabel,
+      from: rerun?.stage,
+      parentLabel: rerun?.parent.label.split(" · ")[0],
+      stopAfter,
+      started: { prepare: startedAt },
+      ended: {},
+      current: "prepare",
+    });
+    // The step a failure belongs to: the one running when it happened.
+    let currentStage: StageId | null = "prepare";
 
     const readyBackend = backend as ReadyBackend;
     const trialPageId = `lab-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -366,16 +397,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       const snapshotId = `snap-${Date.now()}`;
       fullConfig.keepSteps = true;
       fullConfig.trialId = snapshotId;
-      if (rerun) {
-        const engineStage = RERUN_STAGES.find((r) => r.stage === rerun.stage)!.engine;
-        fullConfig.resumeFrom = { trialId: rerun.parent.id, stage: engineStage };
-      }
+      if (rerun) fullConfig.resumeFrom = { trialId: rerun.parent.id, stage: ENGINE_STAGE[rerun.stage] };
+      if (stopAfter) fullConfig.stopAfter = ENGINE_STAGE[stopAfter];
       const job = await createTranslationJob(readyBackend, {
         projectId: null,
         pageIds: [trialPageId],
         config: fullConfig,
         credentialHandle: trialCredentialHandle ?? undefined,
       });
+      runningJob.current = job.id;
 
       // 3. Stream events to capture duration, phase breakdowns, and failures
       let durationMs = 0;
@@ -389,10 +419,20 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         job.id,
         (event) => {
           if (event.phase) {
-            setCurrentPhase(event.phase);
-          }
-          if (typeof event.progress === "number") {
-            setProgressRatio(event.progress);
+            const stage = event.pageId ? stageOfPhase(event.phase) : null;
+            if (stage && stage !== currentStage) {
+              const at = Date.now();
+              const previous = currentStage;
+              currentStage = stage;
+              setLive((run) =>
+                run && {
+                  ...run,
+                  current: stage,
+                  started: { ...run.started, [stage]: at },
+                  ended: previous ? { ...run.ended, [previous]: at } : run.ended,
+                }
+              );
+            }
           }
           if (event.phase === "completed" || event.phase === "failed") {
             if (event.durationMs) durationMs = event.durationMs;
@@ -412,7 +452,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
       if (jobFailed || failureMessage) {
         if (rerun && (failureMessage as string | null)?.includes("no longer kept")) {
-          throw new Error("这次试跑的前几步已经不在引擎内存里了（引擎重启过，或之后又试跑了很多次），请整页重跑。");
+          throw new Error("这次试跑的前几步已经不在了（引擎只保留最近 8 次试跑），请整页重跑。");
         }
         throw new Error(friendlyTranslationError(failureMessage || "试跑任务未成功完成"));
       }
@@ -430,7 +470,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       let steps: TrialSteps | null = null;
       try {
         const step = (name: Parameters<typeof fetchPageStep>[2]) => fetchPageStep(readyBackend, trialPageId, name).catch(() => null);
-        const [regions, mask, base, prepared, db, candidates, fragments, crf] = await Promise.all([
+        const [regions, mask, base, prepared, db, candidates, fragments, crf, textmap] = await Promise.all([
           getPageRegions(readyBackend, trialPageId),
           step("mask"),
           step("base"),
@@ -439,6 +479,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           step("candidates"),
           step("fragments"),
           step("crf"),
+          step("textmap"),
         ]);
         const keep = (blob: Blob | null) => {
           if (!blob) return null;
@@ -468,6 +509,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
           candidates: trace,
           fragmentsUrl: keep(fragments),
           crfUrl: keep(crf),
+          textmapUrl: keep(textmap),
           maskMethod: trialSettings.maskMethod ?? "fit_text",
           dilation: trialSettings.maskDilationOffset,
         };
@@ -476,7 +518,6 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       }
 
       // 5. Create new snapshot
-      const snapshotNumber = snapshots.length + 1;
       if (rerun) {
         // Steps before the rerun were reused: keep the parent's times for them.
         const reused = STAGE_ORDER.slice(0, STAGE_ORDER.indexOf(rerun.stage)).flatMap((stage) => ENGINE_PHASES[stage]);
@@ -488,9 +529,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       const newSnapshot: Snapshot = {
         id: snapshotId,
         source: sourceFile,
-        rerun: rerun ? { from: rerun.stage, parentLabel: rerun.parent.label.split(" · ")[0] } : undefined,
+        rerun: rerun ? { from: rerun.stage, parentLabel: rerun.parent.label.split(" · ")[0], continues: rerun.continues } : undefined,
         createdAt: Date.now(),
-        label: `第 ${snapshotNumber} 次 · ${getTranslatorLabel(trialSettings.translator)}`,
+        label: runLabel,
+        stoppedAfter: stopAfter,
         configSummary:
           trialChanges.length === 0
             ? `${baseline.name}，未改动`
@@ -507,6 +549,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       };
 
       setSnapshots((prev) => [newSnapshot, ...prev]);
+      setLive(null);
       if (!activeSnapshotId) {
         setActiveSnapshotId(newSnapshot.id);
       } else {
@@ -516,26 +559,48 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setRunError(msg);
+      const canceled = runningJob.current !== null && stoppingRef.current;
+      const at = Date.now();
+      setLive((run) =>
+        run
+          ? {
+              ...run,
+              ended: currentStage ? { ...run.ended, [currentStage]: at } : run.ended,
+              failed: { stage: currentStage, message: msg, canceled },
+            }
+          : run
+      );
+      if (!runningJob.current) setRunError(msg);
     } finally {
+      runningJob.current = null;
+      stoppingRef.current = false;
+      setStopping(false);
       if (uploaded) {
         void removePage(readyBackend, trialPageId).catch(() => {});
       }
       setIsRunning(false);
-      setCurrentPhase(null);
-      setProgressRatio(null);
     }
   };
 
   const activeSnapshot = snapshots.find((s) => s.id === activeSnapshotId) || snapshots[0] || null;
   // Only the steps after the earliest changed one need to run again.
+  // A stopped trial can also be continued from the step after the last one it ran.
   const rerunPlan = useMemo(() => {
-    // Translation is never rerun, so the key does not matter here.
     if (!activeSnapshot || activeSnapshot.source !== sourceFile) return null;
-    const stage = firstAffectedStage(trial, activeSnapshot.settings);
-    if (!stage || !RERUN_STAGES.some((r) => r.stage === stage)) return null;
-    return { parent: activeSnapshot, stage };
+    const changed = firstAffectedStage(trial, activeSnapshot.settings);
+    if (changed === "prepare") return null;
+    const next = activeSnapshot.stoppedAfter ? STAGE_ORDER[STAGE_ORDER.indexOf(activeSnapshot.stoppedAfter) + 1] : null;
+    const candidates = [changed, next].filter((stage): stage is StageId => !!stage && !!ENGINE_STAGE[stage]);
+    if (candidates.length === 0) return null;
+    const stage = candidates.reduce((a, b) => (STAGE_ORDER.indexOf(a) <= STAGE_ORDER.indexOf(b) ? a : b));
+    return { parent: activeSnapshot, stage, continues: stage === next && (!changed || STAGE_ORDER.indexOf(changed) >= STAGE_ORDER.indexOf(stage)) };
   }, [activeSnapshot, sourceFile, trial]);
+  const stopTrial = () => {
+    if (!runningJob.current || backend.status !== "ready") return;
+    stoppingRef.current = true;
+    setStopping(true);
+    void commandJob(backend as ReadyBackend, runningJob.current, "cancel").catch(() => {});
+  };
   const compareSnapshot = snapshots.find((s) => s.id === compareSnapshotId) || null;
 
   return (
@@ -682,12 +747,12 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               type="button"
               onClick={() => void handleRunTrial(rerunPlan)}
               disabled={!sourceFile || backend.status !== "ready" || !trialReadiness.canStart}
-              title="只重跑受改动影响的步骤，前面的步骤沿用这次试跑的结果"
+              title="只跑受改动影响的步骤，前面的步骤沿用这次试跑的结果"
               className="w-full py-2.5 bg-main hover:bg-main/90 active:scale-98 disabled:opacity-50 text-on-main font-semibold text-[13px] rounded-xl shadow-xs transition flex items-center justify-center gap-1.5"
             >
-              <Icon icon="carbon:redo" className="w-4 h-4" />
-              从「{STAGE_BY_ID[rerunPlan.stage].n} {STAGE_BY_ID[rerunPlan.stage].name}」重跑
-              <span className="font-normal text-on-main/75">· 沿用{rerunPlan.parent.label.split(" · ")[0]}的前几步</span>
+              <Icon icon={rerunPlan.continues ? "carbon:play" : "carbon:redo"} className="w-4 h-4 shrink-0" />
+              从「{STAGE_BY_ID[rerunPlan.stage].n} {STAGE_BY_ID[rerunPlan.stage].name}」{rerunPlan.continues ? "接着跑" : "重跑"}
+              <span className="truncate font-normal text-on-main/75">· 沿用{rerunPlan.parent.label.split(" · ")[0]}的前几步</span>
             </button>
           )}
           <button
@@ -703,7 +768,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
             {isRunning ? (
               <>
                 <Icon icon="carbon:progress-bar-round" className="w-4 h-4 animate-spin" />
-                正在运行：{currentPhase || "流水线处理中"}…
+                正在运行，进度见右侧…
               </>
             ) : (
               <>
@@ -712,6 +777,27 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               </>
             )}
           </button>
+
+          <label className="flex items-center justify-between gap-2 text-xs text-ink2">
+            <span className="shrink-0">跑到</span>
+            <div className="min-w-0 flex-1">
+              <Select
+                size="sm"
+                aria-label="跑到哪一步"
+                value={stopAt}
+                onChange={(value) => setStopAt(value as StageId)}
+                disabled={isRunning}
+                options={[
+                  { value: "render", label: "跑完全部步骤" },
+                  ...STOP_STAGES.map((stage) => ({
+                    value: stage,
+                    label: `停在「${STAGE_BY_ID[stage].n} ${STAGE_BY_ID[stage].name}」`,
+                    hint: "之后可以接着跑",
+                  })),
+                ]}
+              />
+            </div>
+          </label>
 
           {!trialReadiness.canStart && trialReadiness.blockedReason && (
             <div className="text-xs text-warn bg-warn-soft p-2 rounded-lg border border-warn/30">
@@ -834,6 +920,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
               onExplain={onExplain}
               onStepChange={(stage) => setSettingsFocus({ stage, nonce: Date.now() })}
               reusedBefore={activeSnapshot.rerun?.from}
+              stoppedAfter={activeSnapshot.stoppedAfter}
             />
           ) : compareMode === "slider" ? (
             /* Slider / Curtain Mode */
@@ -916,7 +1003,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
         {/* Bottom Phase Breakdown Strip */}
         {activeSnapshot && (
-          <div className="min-h-[84px] border-t border-line bg-panel px-5 py-2.5 flex flex-col justify-center shrink-0">
+          <div className="min-h-[84px] border-t border-line bg-panel px-4 py-2.5 flex flex-col justify-center shrink-0">
             <div className="flex items-center justify-between gap-3 text-[13px] font-medium text-ink mb-1.5">
               <span className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
                 <span className="w-2 h-2 rounded-full bg-main" />
@@ -956,8 +1043,16 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
         </div>
 
         <div className="p-3 overflow-y-auto space-y-2.5 flex-1">
+          {live && (
+            <TrialRunCard
+              run={live}
+              onStop={isRunning ? stopTrial : undefined}
+              stopping={stopping}
+              onDismiss={isRunning ? undefined : () => setLive(null)}
+            />
+          )}
           {snapshots.length === 0 ? (
-            <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
+            !live && <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
               每跑一次，这里会多一条记录：用了什么参数、花了多久、每一步各占多少时间。点一条就能在中间查看，也可以拿两次结果互相对比。记录只保留到关闭应用。
             </div>
           ) : (
@@ -982,8 +1077,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({
 
                   <div className="text-xs text-ink2">
                     {snap.rerun
-                      ? `沿用${snap.rerun.parentLabel}，从「${STAGE_BY_ID[snap.rerun.from].n} ${STAGE_BY_ID[snap.rerun.from].name}」重跑`
+                      ? `沿用${snap.rerun.parentLabel}，从「${STAGE_BY_ID[snap.rerun.from].n} ${STAGE_BY_ID[snap.rerun.from].name}」${snap.rerun.continues ? "接着跑" : "重跑"}`
                       : `从「${snap.baselineName}」开始${snap.changes.length === 0 ? "，未改动" : ""}`}
+                    {snap.stoppedAfter && (
+                      <span className="mt-0.5 block font-semibold text-warn">
+                        停在「{STAGE_BY_ID[snap.stoppedAfter].n} {STAGE_BY_ID[snap.stoppedAfter].name}」，可以接着跑
+                      </span>
+                    )}
                   </div>
                   {snap.changes.length > 0 && (
                     <ul className="m-0 list-none space-y-0.5 p-0 text-xs">

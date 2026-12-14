@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { StageId } from "@/pipeline/stages";
 import { DetectionInside, InpaintInside, MaskInside, type DetectionTrace, type InsideFiles } from "./StepInside";
+import { Segmented } from "./StepViewer";
 
 /** What scripts/build_pipeline_sample.py writes to public/pipeline-sample/manifest.json. */
 export interface SampleManifest {
@@ -12,7 +13,7 @@ export interface SampleManifest {
   inpainted: string;
   result: string;
   /** Inside detection and mask refinement, for 「拆开看」. */
-  inside?: { db: string; candidates: DetectionTrace; fragments: string; crf: string; dilation: number };
+  inside?: { db: string; candidates: DetectionTrace; fragments: string; crf: string; textmap?: string; dilation: number };
   variants: {
     detect: { options: Array<{ value: number; lines: number[][][] }> };
     mask: { options: Array<{ value: number; mask: string; inpainted: string }> };
@@ -102,6 +103,7 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
         candidates: sample.inside.candidates,
         fragmentsUrl: url(sample.inside.fragments),
         crfUrl: url(sample.inside.crf),
+        textmapUrl: sample.inside.textmap ? url(sample.inside.textmap) : null,
         maskOverlayUrl: url(sample.mask),
         lines: sample.regions.flatMap((r) => r.lines),
         inpaintedUrl: url(sample.inpainted),
@@ -268,22 +270,16 @@ export const PipelineSample: React.FC<{ stage: StageId; onTryInLab?: () => void 
       </div>
 
       {canOpen && (
-        <div className="flex gap-1 self-start rounded-lg bg-sunk p-0.5 text-[13px]" role="radiogroup" aria-label="看什么">
-          {[
-            { on: false, label: "结果对比" },
-            { on: true, label: "拆开看这一步" },
-          ].map((tab) => (
-            <button
-              key={tab.label}
-              type="button"
-              role="radio"
-              aria-checked={inside === tab.on}
-              onClick={() => setInside(tab.on)}
-              className={`rounded-md px-2.5 py-0.5 ${inside === tab.on ? "bg-panel font-bold text-ink shadow-sm" : "text-ink2 hover:text-ink"}`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="self-start">
+          <Segmented
+            label="看什么"
+            value={inside ? "inside" : "result"}
+            onChange={(value) => setInside(value === "inside")}
+            options={[
+              { value: "result", label: "结果对比" },
+              { value: "inside", label: "拆开看这一步" },
+            ]}
+          />
         </div>
       )}
 

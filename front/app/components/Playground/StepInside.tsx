@@ -34,6 +34,8 @@ export interface InsideFiles {
   fragmentsUrl?: string | null;
   /** Kept pixels after snapping to the strokes. */
   crfUrl?: string | null;
+  /** The detector's text pixels, grey by how sure it is. */
+  textmapUrl?: string | null;
   /** The final mask as a see-through overlay (its alpha is the mask). */
   maskOverlayUrl?: string | null;
   /** The text lines mask refinement matched pixels against. */
@@ -129,8 +131,9 @@ const MapCanvas: React.FC<{
   }, [maps, version]);
 
   if (failed) return <p className="m-0 p-6 text-center text-[13px] text-ink2">图没能加载出来。</p>;
+  // The frame shrinks to the canvas, so overlays drawn over it line up with it.
   return (
-    <div className="relative">
+    <div className="relative mx-auto w-fit max-w-full">
       <canvas
         ref={ref}
         width={width}
@@ -354,6 +357,18 @@ export const DetectionInside: React.FC<{ files: InsideFiles; big?: boolean }> = 
       ),
     },
   ];
+  if (files.textmapUrl) {
+    steps.push({
+      label: "另一份输出：文字像素",
+      view: <MapCanvas big={big} width={width} height={height} sources={[files.textmapUrl]} paint={heat} />,
+      caption: (
+        <>
+          同一个模型同时还画了这张图：不分行，逐像素判断「这是不是字的笔画」，越亮越确定。上面四步只用到概率图；这张留给第 5
+          步「遮罩细化」，决定到底擦掉哪些像素。它的分辨率比原图低，笔画多的字会糊成一团，第 5 步会再把它修细。
+        </>
+      ),
+    });
+  }
   return <SubSteps steps={steps} />;
 };
 
@@ -396,11 +411,11 @@ export const MaskInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ fi
 
   const steps: SubStep[] = [
     {
-      label: "文字像素",
+      label: "来自第 1 步的文字像素",
       view: <MapCanvas big={big} width={width} height={height} sources={[files.fragmentsUrl, files.pageUrl]} paint={all} />,
       caption: (
         <>
-          检测时模型的另一个输出：逐像素判断「这是不是字的笔画」。它不分行，只看像素，所以字和字之间是断开的碎片；画面里像字的线条（比如拟声词）也会被标上。
+          第 1 步文本检测除了文字框，还输出了一张「文字像素」图（在第 1 步「拆开看」的最后一小步）。这里把它里面的字的像素标成橙色。它不分行，只看像素，所以字和字之间是断开的碎片；画面里像字的线条（比如拟声词）也会被标上。
         </>
       ),
     },
@@ -429,7 +444,7 @@ export const MaskInside: React.FC<{ files: InsideFiles; big?: boolean }> = ({ fi
     {
       label: "外扩",
       view: files.maskOverlayUrl ? (
-        <div className="relative">
+        <div className="relative mx-auto w-fit max-w-full">
           <img
             src={files.pageUrl}
             alt=""

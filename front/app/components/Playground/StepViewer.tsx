@@ -25,6 +25,8 @@ export interface TrialSteps {
   candidates?: DetectionTrace | null;
   fragmentsUrl?: string | null;
   crfUrl?: string | null;
+  /** The detector's text pixels, grey by how sure it is (white = surely text). */
+  textmapUrl?: string | null;
   maskMethod?: string;
   dilation?: number;
 }
@@ -39,6 +41,8 @@ interface StepViewerProps {
   onStepChange?: (stage: StageId) => void;
   /** For a rerun: the steps before this one were reused from an earlier trial. */
   reusedBefore?: StageId;
+  /** The trial stopped after this step: the later ones did not run. */
+  stoppedAfter?: StageId;
 }
 
 const PREPARE_STEP = { stage: "prepare" as StageId, phase: "preprocessing" };
@@ -64,6 +68,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   onExplain,
   onStepChange,
   reusedBefore,
+  stoppedAfter,
 }) => {
   const viewSteps = steps?.preparedUrl ? [PREPARE_STEP, ...VIEW_STEPS] : VIEW_STEPS;
   const [at, setAt] = useState(0);
@@ -81,6 +86,8 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   };
   const [hover, setHover] = useState<string | null>(null);
   const [inside, setInside] = useState(false);
+  const [detectView, setDetectView] = useState<"boxes" | "pixels">("boxes");
+  const ranUpTo = stoppedAfter ? viewSteps.findIndex((v) => v.stage === stoppedAfter) : viewSteps.length - 1;
   const current = viewSteps[Math.min(at, viewSteps.length - 1)];
   const stage = STAGE_BY_ID[current.stage];
 
@@ -96,12 +103,21 @@ export const StepViewer: React.FC<StepViewerProps> = ({
 
   const regions = steps?.regions ?? [];
   const lineCount = regions.reduce((n, region) => n + region.lines.length, 0);
-  const image =
-    current.stage === "render" ? resultUrl : current.stage === "inpaint" ? (steps?.baseUrl ?? null) : (steps?.preparedUrl ?? sourceUrl);
+  const notRun = at > ranUpTo;
+  const pixels = current.stage === "detect" && detectView === "pixels" && !!steps?.textmapUrl;
+  const image = notRun
+    ? null
+    : pixels
+      ? steps!.textmapUrl!
+      : current.stage === "render"
+        ? resultUrl
+        : current.stage === "inpaint"
+          ? (steps?.baseUrl ?? null)
+          : (steps?.preparedUrl ?? sourceUrl);
   const canvas = steps?.canvas;
   const showLines = current.stage === "detect" || current.stage === "ocr";
   const showBoxes = current.stage === "merge" || current.stage === "translate";
-  const canOpen = !!steps && (current.stage === "detect" || current.stage === "mask" || current.stage === "inpaint");
+  const canOpen = !!steps && !notRun && (current.stage === "detect" || current.stage === "mask" || current.stage === "inpaint");
   const insideFiles: InsideFiles | null = steps
     ? {
         pageUrl: steps.preparedUrl ?? sourceUrl,
@@ -111,6 +127,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
         candidates: steps.candidates,
         fragmentsUrl: steps.fragmentsUrl,
         crfUrl: steps.crfUrl,
+        textmapUrl: steps.textmapUrl,
         maskOverlayUrl: steps.maskOverlayUrl,
         lines: regions.flatMap((region) => region.lines),
         inpaintedUrl: steps.baseUrl,
@@ -126,6 +143,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
         {viewSteps.map((step, i) => {
           const s = STAGE_BY_ID[step.stage];
           const active = i === at;
+          const skipped = i > ranUpTo;
           return (
             <React.Fragment key={step.stage}>
               <button
@@ -135,16 +153,22 @@ export const StepViewer: React.FC<StepViewerProps> = ({
                 onClick={() => pick(i)}
                 title={`${s.does}（← → 切换）`}
                 className={`flex flex-col items-start rounded-lg px-2 py-1 text-left text-[12px] leading-tight ${
-                  active ? "bg-main text-on-main" : "bg-panel text-ink hover:bg-line/70"
+                  active
+                    ? "bg-main text-on-main"
+                    : skipped
+                      ? "bg-panel/50 text-ink2 hover:bg-line/50"
+                      : "bg-panel text-ink hover:bg-line/70"
                 }`}
               >
                 <span className="font-bold">
                   {s.n} {s.name}
                 </span>
                 <span className={`text-[10.5px] tabular-nums ${active ? "text-on-main/80" : "text-ink2"}`}>
-                  {reusedBefore && i < viewSteps.findIndex((v) => v.stage === reusedBefore)
-                    ? "沿用"
-                    : seconds(phaseBreakdown[step.phase]) || s.short}
+                  {skipped
+                    ? "没跑到"
+                    : reusedBefore && i < viewSteps.findIndex((v) => v.stage === reusedBefore)
+                      ? "沿用"
+                      : seconds(phaseBreakdown[step.phase]) || s.short}
                 </span>
               </button>
             </React.Fragment>
@@ -152,28 +176,36 @@ export const StepViewer: React.FC<StepViewerProps> = ({
         })}
       </div>
 
+      {/* Same height on every step, so the picture does not jump when switching steps. */}
+      <div className="-mt-1 flex min-h-[34px] flex-none flex-wrap items-center gap-2">
+        {canOpen && (
+          <>
+            <Segmented
+              label="看什么"
+              value={inside ? "inside" : "result"}
+              onChange={(value) => setInside(value === "inside")}
+              options={[
+                { value: "result", label: "这一步的结果" },
+                { value: "inside", label: "拆开看这一步" },
+              ]}
+            />
+            {current.stage === "detect" && !inside && steps?.textmapUrl && (
+              <Segmented
+                label="第 1 步的两份输出"
+                value={detectView}
+                onChange={setDetectView}
+                options={[
+                  { value: "boxes", label: "文字框" },
+                  { value: "pixels", label: "文字像素" },
+                ]}
+              />
+            )}
+          </>
+        )}
+      </div>
       <div className="flex min-h-0 flex-1 gap-3">
         {/* Picture with this step's marks */}
         <div className="flex min-w-0 flex-1 flex-col items-center gap-2 overflow-y-auto">
-          {canOpen && (
-            <div className="flex flex-none gap-1 self-start rounded-lg bg-sunk p-0.5 text-[13px]" role="radiogroup" aria-label="看什么">
-              {[
-                { on: false, label: "这一步的结果" },
-                { on: true, label: "拆开看这一步" },
-              ].map((tab) => (
-                <button
-                  key={tab.label}
-                  type="button"
-                  role="radio"
-                  aria-checked={inside === tab.on}
-                  onClick={() => setInside(tab.on)}
-                  className={`rounded-md px-2.5 py-0.5 ${inside === tab.on ? "bg-panel font-bold text-ink shadow-sm" : "text-ink2 hover:text-ink"}`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          )}
           {canOpen && inside && insideFiles && insideFiles.width > 0 ? (
             <div className="w-full max-w-[900px]">
               {current.stage === "detect" ? (
@@ -185,14 +217,9 @@ export const StepViewer: React.FC<StepViewerProps> = ({
               )}
             </div>
           ) : (
-            <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+            <div className="flex min-h-0 w-full flex-1 items-start justify-center overflow-hidden">
               {image ? (
-                <div className="relative max-h-full overflow-hidden rounded-lg border border-line bg-panel shadow-lg">
-                  <img
-                    src={image}
-                    alt={`${stage.name}`}
-                    className="block max-h-[calc(100vh-300px)] max-w-full select-none object-contain"
-                  />
+                <FitFrame src={image} alt={stage.name}>
                   {current.stage === "mask" && steps?.maskOverlayUrl && (
                     <img src={steps.maskOverlayUrl} alt="" className="pointer-events-none absolute inset-0 h-full w-full" />
                   )}
@@ -244,9 +271,13 @@ export const StepViewer: React.FC<StepViewerProps> = ({
                       )}
                     </svg>
                   )}
-                </div>
+                </FitFrame>
               ) : (
-                <p className="max-w-sm text-center text-[13px] text-ink2">这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。</p>
+                <p className="max-w-sm text-center text-[13px] text-ink2">
+                  {notRun
+                    ? "这次试跑停在了前面，这一步还没跑。在左侧点「接着跑」就能看到。"
+                    : "这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。"}
+                </p>
               )}
             </div>
           )}
@@ -275,8 +306,14 @@ export const StepViewer: React.FC<StepViewerProps> = ({
               <span className="text-ink2">没有拿到这一步的数据。</span>
             ) : current.stage === "prepare" ? (
               <span>上色或放大后的页面。后面每一步都在这张图上做，框的位置也以它为准。</span>
+            ) : notRun ? (
+              <span className="text-ink2">这一步还没跑。</span>
             ) : current.stage === "detect" ? (
-              <span>找到 {lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。</span>
+              <span>
+                {pixels
+                  ? "检测模型的另一份输出：每个像素是不是字，越白越确定。第 5 步「遮罩细化」从这里出发，决定擦掉哪些像素。"
+                  : `找到 ${lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。`}
+              </span>
             ) : current.stage === "ocr" ? (
               <RegionList regions={regions} hover={hover} onHover={setHover} show="source" />
             ) : current.stage === "merge" ? (
@@ -319,6 +356,73 @@ export const StepViewer: React.FC<StepViewerProps> = ({
             </div>
           )}
         </aside>
+      </div>
+    </div>
+  );
+};
+
+/** A row of mutually exclusive choices, styled like the lab's 查看方式. */
+export function Segmented<T extends string>({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: T;
+  onChange: (value: T) => void;
+  options: Array<{ value: T; label: string }>;
+}) {
+  return (
+    <div className="flex flex-none rounded-lg border border-line/80 bg-sunk p-0.5 text-[13px]" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={`whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition ${
+            value === option.value ? "bg-panel text-main shadow-xs" : "text-ink2 hover:text-ink"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A picture scaled to fit its container whole, with overlays laid over it at
+ * exactly its size. Overlays use the picture's own pixel space, so they line
+ * up however the picture is scaled.
+ */
+const FitFrame: React.FC<{ src: string; alt: string; children?: React.ReactNode }> = ({ src, alt, children }) => {
+  const box = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => setRoom({ w: entry.contentRect.width, h: entry.contentRect.height }));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const scale = room && natural ? Math.min(room.w / natural.w, room.h / natural.h, 1) : 0;
+  return (
+    <div ref={box} className="flex h-full w-full items-start justify-center">
+      <div
+        className="relative flex-none overflow-hidden rounded-lg border border-line bg-panel shadow-lg"
+        style={natural && scale ? { width: natural.w * scale, height: natural.h * scale } : { visibility: "hidden" }}
+      >
+        <img
+          src={src}
+          alt={alt}
+          onLoad={(event) => setNatural({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+          className="block h-full w-full select-none"
+        />
+        {children}
       </div>
     </div>
   );
