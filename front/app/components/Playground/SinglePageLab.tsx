@@ -42,6 +42,7 @@ import { buildConfigPayload } from "@/utils/translationConfig";
 import { BUILTIN_PRESETS } from "@/screens/settings/presets";
 import { TrialSettings, describeChanges, type SettingChange } from "./TrialSettings";
 import { TrialRunCard, stageOfPhase, type LiveRun } from "./TrialRunCard";
+import { clearLabTrials, fingerprint, loadLabTrials, saveLabTrial, MAX_LAB_TRIALS, type StoredLabTrial, type StoredStepFile } from "@/utils/labTrials";
 
 interface Snapshot {
   id: string;
@@ -61,6 +62,8 @@ interface Snapshot {
   changes: SettingChange[];
   /** The picture it ran on, to tell whether a later run can reuse its steps. */
   source: File | Blob;
+  /** Its content fingerprint: a later run on the same picture can reuse its steps. */
+  sourceHash: string;
   /** Set when this trial reused an earlier one's steps up to this one. */
   rerun?: { from: StageId; parentLabel: string; continues?: boolean };
   /** Set when the trial stopped after this step; it can be continued. */
@@ -107,6 +110,31 @@ function firstAffectedStage(settings: TranslationSettings, previous: Translation
   }
   return first;
 }
+
+/** What a trial kept, as plain data, besides its pictures (see utils/labTrials). */
+type TrialMeta = Omit<Snapshot, "id" | "createdAt" | "resultBlob" | "resultUrl" | "sourceUrl" | "source" | "steps"> & {
+  steps: Pick<TrialSteps, "canvas" | "regions" | "candidates" | "maskMethod" | "dilation"> | null;
+};
+
+/** A trial's step view from its kept files; ``url`` makes (and tracks) object URLs. */
+async function stepsFromFiles(
+  data: NonNullable<TrialMeta["steps"]>,
+  files: Partial<Record<StoredStepFile, Blob>>,
+  url: (blob: Blob | null | undefined) => string | null,
+): Promise<TrialSteps> {
+  return {
+    ...data,
+    maskOverlayUrl: files.mask ? await maskToOverlay(files.mask) : null,
+    baseUrl: url(files.base),
+    preparedUrl: url(files.prepared),
+    dbUrl: url(files.db),
+    fragmentsUrl: url(files.fragments),
+    crfUrl: url(files.crf),
+    textmapUrl: url(files.textmap),
+  };
+}
+
+const trialNumber = (label: string) => Number(/第 (\d+) 次/.exec(label)?.[1] ?? 0);
 
 interface SinglePageLabProps {
   backend: BackendState;
@@ -225,6 +253,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
 
   // Snapshot history
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [sourceHash, setSourceHash] = useState<string | null>(null);
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null);
   const [compareSnapshotId, setCompareSnapshotId] = useState<string | null>(null);
 
@@ -239,6 +268,54 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     return () => {
       blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       blobUrlsRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    setSourceHash(null);
+    if (!sourceFile) return;
+    let alive = true;
+    void fingerprint(sourceFile).then((hash) => alive && setSourceHash(hash));
+    return () => {
+      alive = false;
+    };
+  }, [sourceFile]);
+
+  // Trials from earlier sessions: the newest few are kept on this computer.
+  useEffect(() => {
+    let alive = true;
+    void loadLabTrials()
+      .then(async (stored) => {
+        const restored: Snapshot[] = [];
+        for (const trial of stored) {
+          const meta = trial.meta as unknown as TrialMeta;
+          const url = (blob: Blob | null | undefined) => {
+            if (!blob) return null;
+            const made = URL.createObjectURL(blob);
+            blobUrlsRef.current.add(made);
+            return made;
+          };
+          const steps = meta.steps ? await stepsFromFiles(meta.steps, trial.files, url) : null;
+          if (steps?.maskOverlayUrl) blobUrlsRef.current.add(steps.maskOverlayUrl);
+          restored.push({
+            ...meta,
+            id: trial.id,
+            createdAt: trial.createdAt,
+            source: trial.source,
+            resultBlob: trial.result,
+            resultUrl: url(trial.result)!,
+            sourceUrl: url(trial.source)!,
+            steps,
+          });
+        }
+        if (!alive || restored.length === 0) return;
+        // A trial run before these loaded stays on top.
+        setSnapshots((current) => [...current, ...restored.filter((r) => !current.some((c) => c.id === r.id))]);
+        setActiveSnapshotId((current) => current ?? restored[0].id);
+      })
+      .catch((error) => console.warn("Could not load earlier lab trials:", error));
+    return () => {
+      alive = false;
     };
   }, []);
 
@@ -359,7 +436,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     const startIndex = rerun ? STAGE_ORDER.indexOf(rerun.stage) : 0;
     // Stopping before the first step that runs makes no sense: run to the end.
     const stopAfter = stopAt !== "render" && STAGE_ORDER.indexOf(stopAt) >= startIndex ? stopAt : undefined;
-    const runLabel = `第 ${snapshots.length + 1} 次 · ${getTranslatorLabel(trial.translator)}`;
+    const runLabel = `第 ${Math.max(0, ...snapshots.map((s) => trialNumber(s.label))) + 1} 次 · ${getTranslatorLabel(trial.translator)}`;
+    const runSourceHash = sourceHash ?? (await fingerprint(sourceFile));
     const startedAt = Date.now();
     setLive({
       label: runLabel,
@@ -474,6 +552,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
 
       // 4b. What each step produced; the trial page is removed right after this.
       let steps: TrialSteps | null = null;
+      let stepData: TrialMeta["steps"] = null;
+      let files: Partial<Record<StoredStepFile, Blob>> = {};
       try {
         const step = (name: Parameters<typeof fetchPageStep>[2]) => fetchPageStep(readyBackend, trialPageId, name).catch(() => null);
         const [regions, mask, base, prepared, db, candidates, fragments, crf, textmap] = await Promise.all([
@@ -487,23 +567,16 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           step("crf"),
           step("textmap"),
         ]);
-        const keep = (blob: Blob | null) => {
-          if (!blob) return null;
-          const url = URL.createObjectURL(blob);
-          blobUrlsRef.current.add(url);
-          return url;
-        };
-        const preparedUrl = keep(prepared);
-        const maskOverlayUrl = mask ? await maskToOverlay(mask) : null;
-        if (maskOverlayUrl) blobUrlsRef.current.add(maskOverlayUrl);
-        const baseUrl = keep(base);
+        files = Object.fromEntries(
+          Object.entries({ mask, base, prepared, db, fragments, crf, textmap }).filter(([, blob]) => blob),
+        ) as Partial<Record<StoredStepFile, Blob>>;
         const trace = candidates
           ? ((await candidates
               .text()
               .then(JSON.parse)
               .catch(() => null)) as DetectionTrace | null)
           : null;
-        steps = {
+        stepData = {
           canvas: regions?.canvas ?? null,
           regions: (regions?.regions ?? []).map((r) => ({
             id: r.id,
@@ -513,17 +586,17 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             translation: r.translation,
             direction: r.direction,
           })),
-          maskOverlayUrl,
-          baseUrl,
-          preparedUrl,
-          dbUrl: keep(db),
           candidates: trace,
-          fragmentsUrl: keep(fragments),
-          crfUrl: keep(crf),
-          textmapUrl: keep(textmap),
           maskMethod: trialSettings.maskMethod ?? "fit_text",
           dilation: trialSettings.maskDilationOffset,
         };
+        steps = await stepsFromFiles(stepData, files, (blob) => {
+          if (!blob) return null;
+          const url = URL.createObjectURL(blob);
+          blobUrlsRef.current.add(url);
+          return url;
+        });
+        if (steps.maskOverlayUrl) blobUrlsRef.current.add(steps.maskOverlayUrl);
       } catch (error) {
         console.warn("Could not read the trial's intermediate steps:", error);
       }
@@ -540,6 +613,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       const newSnapshot: Snapshot = {
         id: snapshotId,
         source: sourceFile,
+        sourceHash: runSourceHash,
         rerun: rerun ? { from: rerun.stage, parentLabel: rerun.parent.label.split(" · ")[0], continues: rerun.continues } : undefined,
         createdAt: Date.now(),
         label: runLabel,
@@ -558,6 +632,12 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
 
       setSnapshots((prev) => [newSnapshot, ...prev]);
       setLive(null);
+      // Keep it for later sessions (the newest few only).
+      const { id, createdAt, resultBlob: result, resultUrl: _r, sourceUrl: _s, source, steps: _steps, ...rest } = newSnapshot;
+      const meta: TrialMeta = { ...rest, steps: stepData };
+      void saveLabTrial({ id, createdAt, meta: meta as unknown as Record<string, unknown>, source, result, files } satisfies StoredLabTrial).catch(
+        (error) => console.warn("Could not keep the lab trial:", error),
+      );
       if (!activeSnapshotId) {
         setActiveSnapshotId(newSnapshot.id);
       } else {
@@ -594,7 +674,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
   // Only the steps after the earliest changed one need to run again.
   // A stopped trial can also be continued from the step after the last one it ran.
   const rerunPlan = useMemo(() => {
-    if (!activeSnapshot || activeSnapshot.source !== sourceFile) return null;
+    if (!activeSnapshot || !sourceHash || activeSnapshot.sourceHash !== sourceHash) return null;
     const changed = firstAffectedStage(trial, activeSnapshot.settings);
     if (changed === "prepare") return null;
     const next = activeSnapshot.stoppedAfter ? STAGE_ORDER[STAGE_ORDER.indexOf(activeSnapshot.stoppedAfter) + 1] : null;
@@ -606,7 +686,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       stage,
       continues: stage === next && (!changed || STAGE_ORDER.indexOf(changed) >= STAGE_ORDER.indexOf(stage)),
     };
-  }, [activeSnapshot, sourceFile, trial]);
+  }, [activeSnapshot, sourceHash, trial]);
   const stopTrial = () => {
     if (!runningJob.current || backend.status !== "ready") return;
     stoppingRef.current = true;
@@ -1055,7 +1135,12 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             试跑记录{snapshots.length > 0 && <span className="ml-1 font-normal text-ink2">{snapshots.length}</span>}
           </div>
           {snapshots.length > 0 && (
-            <button type="button" onClick={() => setSnapshots([])} className="text-xs text-ink hover:text-accent-ink transition">
+            <button type="button" onClick={() => {
+                  setSnapshots([]);
+                  setActiveSnapshotId(null);
+                  setCompareSnapshotId(null);
+                  void clearLabTrials().catch(() => {});
+                }} className="text-xs text-ink hover:text-accent-ink transition">
               清空
             </button>
           )}
@@ -1073,7 +1158,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           {snapshots.length === 0
             ? !live && (
                 <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
-                  每跑一次，这里会多一条记录：用了什么参数、花了多久、每一步各占多少时间。点一条就能在中间查看，也可以拿两次结果互相对比。记录只保留到关闭应用。
+                  每跑一次，这里会多一条记录：用了什么参数、花了多久、每一步各占多少时间。点一条就能在中间查看，也可以拿两次结果互相对比。最近 {MAX_LAB_TRIALS} 次会保存在这台电脑上，下次打开还在。
                 </div>
               )
             : snapshots.map((snap) => {
