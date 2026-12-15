@@ -316,6 +316,32 @@
         "title": "JobResponse",
         "type": "object"
       },
+      "MemoryPolicyPayload": {
+        "properties": {
+          "modelIdleSeconds": {
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Modelidleseconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "modelIdleSeconds"
+        ],
+        "title": "MemoryPolicyPayload",
+        "type": "object"
+      },
+      "MemoryReleasePayload": {
+        "properties": {
+          "models": {
+            "default": false,
+            "title": "Models",
+            "type": "boolean"
+          }
+        },
+        "title": "MemoryReleasePayload",
+        "type": "object"
+      },
       "MigrationCompletion": {
         "properties": {
           "originalBytes": {
@@ -2598,6 +2624,104 @@
           }
         },
         "summary": "System Info"
+      }
+    },
+    "/v1/system/load": {
+      "get": {
+        "operationId": "system_load_v1_system_load_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "System Load"
+      }
+    },
+    "/v1/system/memory-policy": {
+      "put": {
+        "operationId": "memory_policy_v1_system_memory_policy_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/MemoryPolicyPayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Memory Policy"
+      }
+    },
+    "/v1/system/release": {
+      "post": {
+        "operationId": "system_release_v1_system_release_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/MemoryReleasePayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "System Release"
       }
     },
     "/v1/system/reveal-file": {
