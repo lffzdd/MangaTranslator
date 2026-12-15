@@ -262,6 +262,10 @@ export function useTranslationTask({
         }
         const queuedFile = event.pageId ? byId.get(event.pageId) : undefined;
         if (event.pageId && !queuedFile) return;
+        // Re-attaching replays the job's events from the start. A page already
+        // finished stays finished: its replayed earlier steps must not move it
+        // back (they did, and its own completion was then skipped as a repeat).
+        if (event.pageId && completedPageIdsRef.current.has(event.pageId)) return;
         if (event.phase === "paused" && event.pageId === null) {
           pauseRequestedRef.current = true;
           setTaskState("paused");
@@ -447,6 +451,14 @@ export function useTranslationTask({
             if (matchingJob) {
               const jobPageIds = new Set(matchingJob.pages.map((p) => p.pageId));
               const trackedFiles = loadedFiles.filter((f) => jobPageIds.has(f.id));
+              // The job, not the page's last result, says what is done: a page
+              // run again still reads "finished" until it starts, and would
+              // otherwise ignore its new events.
+              const notDone = matchingJob.pages.filter((p) => p.state !== "completed").map((p) => p.pageId);
+              for (const id of notDone) {
+                if (!completedPageIdsRef.current.delete(id)) continue;
+                queueStatusUpdate(id, { status: "pending", progress: null }, true);
+              }
               batchStartTimeRef.current = Date.now();
               batchTotalCountRef.current = trackedFiles.length;
               batchFailedRef.current = new Set();
@@ -481,7 +493,7 @@ export function useTranslationTask({
         }
       }
     },
-    [detachActiveStreams, streamExistingJob]
+    [detachActiveStreams, queueStatusUpdate, streamExistingJob]
   );
 
   const processFilesJob = async (queuedFiles: QueuedFile[], config: string) => {
@@ -520,6 +532,8 @@ export function useTranslationTask({
         if (detachedStreamsRef.current.has(controller)) return;
         const queuedFile = event.pageId ? byId.get(event.pageId) : undefined;
         if (event.pageId && !queuedFile) return;
+        // A reconnect may replay events: a finished page never moves back.
+        if (event.pageId && completedPageIdsRef.current.has(event.pageId)) return;
         if (event.phase === "failed" && event.pageId) {
           const message = friendlyTranslationError(event.error || "翻译失败");
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
