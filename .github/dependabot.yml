@@ -1,0 +1,10 @@
+# Actions are pinned to commits; this proposes the upgrades, one PR a week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
