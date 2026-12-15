@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 import time
 from typing import Callable
 
@@ -113,20 +114,46 @@ def is_rate_limited(error: BaseException) -> bool:
 
 
 class AdaptiveLimiter:
-    """Concurrent requests to one translation service: additive increase, multiplicative decrease.
+    """Concurrent requests to one translation service: as many as keep up, no more.
 
-    The ceiling is the user's setting; the limit starts there, halves when the
-    service rate-limits, and climbs back one at a time after a run of
-    successes, the way TCP and API clients back off.
+    Two limits, the lower one applies, both under the user's setting (the ceiling):
+
+    * enough: by Little's law, requests in flight = time per request x pages
+      arriving per second. With a little headroom that keeps translation from
+      ever holding up the pipeline; more only crowds the service. Pages waiting
+      for a slot always let one more request start, so a backlog grows the
+      limit instead of starving it.
+    * backing off: the limit halves when the service rate-limits and climbs
+      back one at a time after a run of successes, the way TCP and API clients
+      back off.
+
+    Until a few requests have been timed, only the ceiling and backing off apply.
     """
 
-    def __init__(self, ceiling: int) -> None:
+    #: Spare requests over what Little's law says is enough.
+    HEADROOM = 1.5
+    MIN_ENOUGH = 2
+    #: Weight of each new sample in the running averages.
+    SMOOTHING = 0.2
+    WARM_ARRIVALS = 3
+    WARM_REQUESTS = 2
+
+    def __init__(self, ceiling: int, clock: Callable[[], float] = time.monotonic) -> None:
         self.ceiling = max(1, ceiling)
         self.limit = self.ceiling
         self.active = 0
+        self.waiting = 0
+        self.peak_active = 0
         self._streak = 0
         self._cond: asyncio.Condition | None = None
         self.backed_off_at = 0.0
+        self._clock = clock
+        self._last_arrival: float | None = None
+        self._arrivals = 0
+        self._requests = 0
+        self.interval: float | None = None  # seconds between pages arriving
+        self.latency: float | None = None  # seconds a request takes
+        self._started: dict[object, float] = {}
 
     def _condition(self) -> asyncio.Condition:
         if self._cond is None:
@@ -141,27 +168,63 @@ class AdaptiveLimiter:
             self.ceiling = ceiling
             self.limit = min(self.limit, ceiling) if recent else ceiling
 
+    def _average(self, old: float | None, sample: float) -> float:
+        return sample if old is None else old + self.SMOOTHING * (sample - old)
+
+    def enough(self) -> int | None:
+        """Requests in flight that keep up with arriving pages, or None before it can be told."""
+        if self._arrivals < self.WARM_ARRIVALS or self._requests < self.WARM_REQUESTS:
+            return None
+        assert self.latency is not None and self.interval is not None
+        return max(self.MIN_ENOUGH, math.ceil(self.latency / max(self.interval, 1e-3) * self.HEADROOM))
+
+    def allowed(self) -> int:
+        """How many requests may be in flight now."""
+        allowed = min(self.limit, self.ceiling)
+        enough = self.enough()
+        if enough is not None:
+            # A backlog means "enough" is behind: let one more start.
+            want = max(enough, self.active + 1) if self.waiting else enough
+            allowed = min(allowed, want)
+        return max(1, allowed)
+
     async def __aenter__(self) -> "AdaptiveLimiter":
+        now = self._clock()
+        if self._last_arrival is not None:
+            self.interval = self._average(self.interval, now - self._last_arrival)
+        self._last_arrival = now
+        self._arrivals += 1
         cond = self._condition()
         async with cond:
-            while self.active >= self.limit:
-                await cond.wait()
+            self.waiting += 1
+            try:
+                while self.active >= self.allowed():
+                    await cond.wait()
+            finally:
+                self.waiting -= 1
             self.active += 1
+            self.peak_active = max(self.peak_active, self.active)
+        self._started[asyncio.current_task()] = self._clock()
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        self._started.pop(asyncio.current_task(), None)
         cond = self._condition()
         async with cond:
             self.active = max(0, self.active - 1)
             cond.notify_all()
 
     def succeeded(self) -> None:
+        started = self._started.get(asyncio.current_task())
+        if started is not None:
+            self.latency = self._average(self.latency, self._clock() - started)
+            self._requests += 1
         self._streak += 1
         if self.limit < self.ceiling and self._streak >= self.limit:
             self.limit += 1
             self._streak = 0
-            if self._cond is not None:
-                asyncio.get_running_loop().create_task(self._wake())
+        if self._cond is not None:
+            asyncio.get_running_loop().create_task(self._wake())
 
     def rate_limited(self) -> int:
         self._streak = 0

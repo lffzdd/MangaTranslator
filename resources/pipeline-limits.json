@@ -1,8 +1,8 @@
 {
   "minValue": 1,
   "maxConcurrency": 16,
-  "defaultConcurrency": 8,
-  "recommendedConcurrency": 8,
+  "defaultConcurrency": 16,
+  "recommendedConcurrency": 16,
   "defaultBatchSize": 4,
   "autoBatchCap": 4,
   "maxBatchSize": 16,

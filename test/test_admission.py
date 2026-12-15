@@ -81,3 +81,45 @@ class AdaptiveLimiterTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnoughConcurrencyTest(unittest.IsolatedAsyncioTestCase):
+    async def _requests(self, limiter, clock, count, every, takes):
+        """`count` pages arriving `every` seconds apart, each request taking `takes`."""
+        for _ in range(count):
+            clock["now"] += every
+            async with limiter:
+                clock["now"] += takes
+                limiter.succeeded()
+                clock["now"] -= takes  # the next page arrives on its own schedule
+
+    async def test_enough_follows_littles_law(self) -> None:
+        clock = {"now": 0.0}
+        limiter = AdaptiveLimiter(16, clock=lambda: clock["now"])
+        self.assertIsNone(limiter.enough())  # not timed yet: the setting applies
+        self.assertEqual(limiter.allowed(), 16)
+        await self._requests(limiter, clock, 6, every=2.0, takes=4.0)  # 2 pages in flight keep up
+        self.assertEqual(limiter.enough(), 3)  # 4 / 2 x 1.5
+        self.assertEqual(limiter.allowed(), 3)
+
+    async def test_a_slow_service_gets_more_requests(self) -> None:
+        clock = {"now": 0.0}
+        limiter = AdaptiveLimiter(16, clock=lambda: clock["now"])
+        await self._requests(limiter, clock, 8, every=1.0, takes=10.0)
+        self.assertEqual(limiter.enough(), 15)
+
+    async def test_never_above_the_setting_or_the_back_off(self) -> None:
+        clock = {"now": 0.0}
+        limiter = AdaptiveLimiter(4, clock=lambda: clock["now"])
+        await self._requests(limiter, clock, 8, every=1.0, takes=10.0)
+        self.assertEqual(limiter.allowed(), 4)
+        limiter.rate_limited()
+        self.assertEqual(limiter.allowed(), 2)
+
+    async def test_a_backlog_lets_one_more_start(self) -> None:
+        clock = {"now": 0.0}
+        limiter = AdaptiveLimiter(16, clock=lambda: clock["now"])
+        await self._requests(limiter, clock, 6, every=4.0, takes=1.0)
+        self.assertEqual(limiter.enough(), 2)
+        limiter.active, limiter.waiting = 2, 3
+        self.assertEqual(limiter.allowed(), 3)
