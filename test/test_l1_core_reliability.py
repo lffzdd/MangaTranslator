@@ -12,7 +12,6 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from manga_translator.config import Config, Translator, TranslatorConfig
 from manga_translator.detection.common import CommonDetector
 from manga_translator.rendering import dispatch as dispatch_rendering, text_render
 from manga_translator.translators.common import InvalidServerResponse

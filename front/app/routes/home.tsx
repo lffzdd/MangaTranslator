@@ -1,7 +1,7 @@
 import type { Route } from "./+types/home";
 import { App } from "../App";
 
-export function meta({}: Route.MetaArgs) {
+export function meta(_args: Route.MetaArgs) {
   return [
     { title: "Manga/Webtoon Translator" },
     { name: "description", content: "Manga/Webtoon Translator" },

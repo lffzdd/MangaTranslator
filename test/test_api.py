@@ -178,7 +178,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             app.state.storage.upsert_volume({"id": "v", "projectId": "p", "name": "Volume"})
             app.state.storage.save_page({"id": "pg", "projectId": "p", "volumeId": "v", "name": "1.png"}, b"x")
             async with app.router.lifespan_context(app):
-                job = app.state.jobs.submit("p", ["pg"], {}, None)
+                app.state.jobs.submit("p", ["pg"], {}, None)
                 await asyncio.wait_for(started.wait(), timeout=2.0)
             self.assertTrue(closed)
             self.assertEqual(app.state.jobs._runtimes, {})
@@ -212,7 +212,6 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.state.jobs._runtimes, {})
 
     async def test_retry_failed_endpoint_accepts_new_credential_handle(self) -> None:
-        import asyncio
 
         self.app.state.storage.upsert_project({"id": "p", "title": "Book"})
         self.app.state.storage.upsert_volume({"id": "v", "projectId": "p", "name": "Volume"})

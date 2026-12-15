@@ -127,7 +127,6 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
     isLoadingPages,
     batchTiming,
     isProcessing,
-    isProcessingAllFinished,
     loadPages,
     start,
     pause,

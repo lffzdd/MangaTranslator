@@ -203,7 +203,7 @@ export async function importComicInputs(
  */
 export function seriesName(name: string): string {
   let text = name.normalize("NFKC").replace(/\.(epub|cbz|zip)$/i, "");
-  text = text.replace(/[\[【(（][^\]】)）]*[\]】)）]/g, " ");
+  text = text.replace(/[[【(（][^\]】)）]*[\]】)）]/g, " ");
   text = text.replace(/第\s*\d{1,4}\s*[卷巻册冊集部话話]/g, " ");
   text = text.replace(/(?:^|[\s_\-.])(?:vol(?:ume)?|v)\.?\s*\d{1,4}\b/gi, " ");
   text = text.replace(/\d{1,4}\s*[卷巻册冊]/g, " ");

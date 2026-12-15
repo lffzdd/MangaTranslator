@@ -57,7 +57,6 @@ def generate_heuristic_diagnosis(
     ppm = metrics.get("ppm", 0)
     concurrency = metrics.get("concurrency", 1)
     vram_profile = metrics.get("vramProfile", "auto")
-    translator = metrics.get("translator", "none")
     phases: dict[str, float] = metrics.get("phaseBreakdowns", {})
 
     total_phase_time = sum(phases.values()) or 1.0
@@ -294,7 +293,7 @@ async def generate_ai_diagnosis(
         # If AI call errors (network, auth, timeout), seamlessly fallback to heuristics with notice
         heuristic["aiError"] = str(exc)
         heuristic["fallbackReason"] = f"云端模型调用失败（{exc}）"
-        heuristic["report"] += f"\n\n> ℹ️ *注：云端大模型诊断由于网络或接口原因未响应，已自动切换为内置专家启发式诊断。*"
+        heuristic["report"] += "\n\n> ℹ️ *注：云端大模型诊断由于网络或接口原因未响应，已自动切换为内置专家启发式诊断。*"
         return heuristic
 
     return heuristic

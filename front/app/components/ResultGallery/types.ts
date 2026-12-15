@@ -1,4 +1,4 @@
-import type { ComicProject, OutputFormat, SourceKind, FinishedImage, ComicProjectPage, ProjectVolume } from "@/types";
+import type { ComicProject, OutputFormat, SourceKind, FinishedImage, ProjectVolume } from "@/types";
 import { loadProjectPageResultThumbnailDB, loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 
 export interface ArchivedPage {

@@ -3,7 +3,6 @@ import type {
   TaskState,
   QueuedFile,
   FileStatus,
-  StatusKey,
   ComicProject,
   FinishedImage,
 } from "@/types";
@@ -683,6 +682,8 @@ export function useTranslationTask({
     } finally {
       if (runGeneration !== pageLoadRequestRef.current) {
         // The user navigated to another volume/project while this stream was detached.
+        // The catch above handles every error, so returning here hides none.
+        // eslint-disable-next-line no-unsafe-finally
         return;
       }
       if (batchStartTimeRef.current) {

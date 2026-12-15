@@ -34,7 +34,7 @@ import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import { SETTING_GROUPS, changedKeys } from "@/screens/settings/schema";
 import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
-import { getTranslatorLabel, needsManagedKey } from "@/config";
+import { needsManagedKey } from "@/config";
 import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { volumeLabel } from "@/utils/volumeLabel";

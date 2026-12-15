@@ -6,7 +6,7 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from server.storage import Storage
 

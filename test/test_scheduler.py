@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 import unittest
 
 from server.pipeline import PipelinePolicy
@@ -233,7 +232,6 @@ class StageSchedulerTests(unittest.IsolatedAsyncioTestCase):
     async def test_independent_stages_overlap_but_gpu_stage_is_serial(self) -> None:
         entered_gpu = 0
         max_gpu = 0
-        gpu_lock = asyncio.Lock()
         network_active = 0
         max_network = 0
 

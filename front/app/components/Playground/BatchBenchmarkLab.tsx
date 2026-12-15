@@ -385,7 +385,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
 
     const controller = new AbortController();
     abortRef.current = controller;
-    let clones: string[] = [];
+    const clones: string[] = [];
     let jobId: string | null = null;
     const pictureTasks: Promise<unknown>[] = [];
     let ending: BenchRun["state"] = "done";

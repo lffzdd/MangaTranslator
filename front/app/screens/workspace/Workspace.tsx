@@ -151,7 +151,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     setProofIndex(null);
     setFilter(requestedFilter.filter);
     window.setTimeout(() => gridRef.current?.scrollTo({ top: 0 }), 50);
-  }, [requestedFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [requestedFilter]);
 
   // A new volume or project starts clean. Proofreading stays open across a volume
   // switch (on the new volume's first page) and closes with another project,

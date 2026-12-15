@@ -261,7 +261,12 @@ struct DiskKeyProfile {
 
 impl From<&DiskKeyProfile> for KeyProfile {
     fn from(profile: &DiskKeyProfile) -> Self {
-        Self { id: profile.id.clone(), provider: profile.provider.clone(), label: profile.label.clone(), created_at: profile.created_at }
+        Self {
+            id: profile.id.clone(),
+            provider: profile.provider.clone(),
+            label: profile.label.clone(),
+            created_at: profile.created_at,
+        }
     }
 }
 
@@ -275,7 +280,10 @@ struct SaveKeyProfile {
 }
 
 fn profiles_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(dir.join("credentials.json"))
 }
@@ -286,27 +294,43 @@ fn keyring_entry(id: &str) -> Result<keyring::Entry, String> {
 
 fn load_profiles(app: &tauri::AppHandle) -> Result<Vec<KeyProfile>, String> {
     let path = profiles_path(app)?;
-    if !path.exists() { return Ok(Vec::new()); }
-    let disk: Vec<DiskKeyProfile> = serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let disk: Vec<DiskKeyProfile> =
+        serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
     let mut migrated = false;
-    let profiles: Vec<KeyProfile> = disk.iter().map(|item| {
-        if let Some(secret) = item.secret.as_ref().filter(|value| !value.is_empty()) {
-            keyring_entry(&item.id)?.set_password(secret).map_err(|error| error.to_string())?;
-            migrated = true;
-        }
-        Ok(KeyProfile::from(item))
-    }).collect::<Result<_, String>>()?;
-    if migrated { write_profiles(app, &profiles)?; }
+    let profiles: Vec<KeyProfile> = disk
+        .iter()
+        .map(|item| {
+            if let Some(secret) = item.secret.as_ref().filter(|value| !value.is_empty()) {
+                keyring_entry(&item.id)?
+                    .set_password(secret)
+                    .map_err(|error| error.to_string())?;
+                migrated = true;
+            }
+            Ok(KeyProfile::from(item))
+        })
+        .collect::<Result<_, String>>()?;
+    if migrated {
+        write_profiles(app, &profiles)?;
+    }
     Ok(profiles)
 }
 
 fn write_profiles(app: &tauri::AppHandle, profiles: &[KeyProfile]) -> Result<(), String> {
     let path = profiles_path(app)?;
-    fs::write(&path, serde_json::to_vec_pretty(profiles).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(profiles).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -323,29 +347,56 @@ fn local_engine_client() -> Result<reqwest::Client, String> {
 
 #[tauri::command]
 fn list_key_profiles(app: tauri::AppHandle, provider: String) -> Result<Vec<KeyProfile>, String> {
-    Ok(load_profiles(&app)?.into_iter().filter(|profile| profile.provider == provider).collect())
+    Ok(load_profiles(&app)?
+        .into_iter()
+        .filter(|profile| profile.provider == provider)
+        .collect())
 }
 
 #[tauri::command]
 fn save_key_profile(app: tauri::AppHandle, input: SaveKeyProfile) -> Result<KeyProfile, String> {
     let provider = input.provider.trim().to_lowercase();
-    if !matches!(provider.as_str(), "gemini" | "deepseek" | "custom_openai") { return Err("不支持的 Key 供应商".to_string()); }
+    if !matches!(provider.as_str(), "gemini" | "deepseek" | "custom_openai") {
+        return Err("不支持的 Key 供应商".to_string());
+    }
     let label = input.label.trim();
-    if label.is_empty() { return Err("请为 Key 起一个名称".to_string()); }
+    if label.is_empty() {
+        return Err("请为 Key 起一个名称".to_string());
+    }
     let mut profiles = load_profiles(&app)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|error| error.to_string())?.as_millis() as u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_millis() as u64;
     let profile = if let Some(id) = input.id {
-        let existing = profiles.iter_mut().find(|profile| profile.id == id).ok_or("找不到要编辑的 Key")?;
-        if existing.provider != provider { return Err("不能改变已保存 Key 的供应商".to_string()); }
+        let existing = profiles
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or("找不到要编辑的 Key")?;
+        if existing.provider != provider {
+            return Err("不能改变已保存 Key 的供应商".to_string());
+        }
         existing.label = label.to_string();
         if let Some(secret) = input.secret.filter(|value| !value.trim().is_empty()) {
-            keyring_entry(&existing.id)?.set_password(&secret).map_err(|error| error.to_string())?;
+            keyring_entry(&existing.id)?
+                .set_password(&secret)
+                .map_err(|error| error.to_string())?;
         }
         existing.clone()
     } else {
-        let secret = input.secret.filter(|value| !value.trim().is_empty()).ok_or("请输入 API Key")?;
-        let profile = KeyProfile { id: format!("{}-{}", provider, now), provider, label: label.to_string(), created_at: now };
-        keyring_entry(&profile.id)?.set_password(&secret).map_err(|error| error.to_string())?;
+        let secret = input
+            .secret
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("请输入 API Key")?;
+        let profile = KeyProfile {
+            id: format!("{}-{}", provider, now),
+            provider,
+            label: label.to_string(),
+            created_at: now,
+        };
+        keyring_entry(&profile.id)?
+            .set_password(&secret)
+            .map_err(|error| error.to_string())?;
         profiles.push(profile.clone());
         profile
     };
@@ -355,7 +406,7 @@ fn save_key_profile(app: tauri::AppHandle, input: SaveKeyProfile) -> Result<KeyP
 
 #[tauri::command]
 fn read_key_secret(app: &tauri::AppHandle, id: &str) -> Result<String, String> {
-    if !load_profiles(&app)?.iter().any(|profile| profile.id == id) {
+    if !load_profiles(app)?.iter().any(|profile| profile.id == id) {
         return Err("找不到要读取的 Key 记录".to_string());
     }
     match keyring_entry(id)?.get_password() {
@@ -404,7 +455,10 @@ async fn activate_key_profile(
 }
 
 #[tauri::command]
-async fn test_saved_credential(app: tauri::AppHandle, id: String) -> Result<CredentialTestResult, String> {
+async fn test_saved_credential(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<CredentialTestResult, String> {
     let profile = load_profiles(&app)?
         .into_iter()
         .find(|profile| profile.id == id)
@@ -429,7 +483,10 @@ fn gemini_models_request(client: &reqwest::Client, secret: &str) -> reqwest::Req
 }
 
 #[tauri::command]
-async fn test_api_credential(provider: String, secret: String) -> Result<CredentialTestResult, String> {
+async fn test_api_credential(
+    provider: String,
+    secret: String,
+) -> Result<CredentialTestResult, String> {
     let provider = provider.trim().to_lowercase();
     let secret = secret.trim();
     if secret.is_empty() {
@@ -488,7 +545,11 @@ async fn test_api_credential(provider: String, secret: String) -> Result<Credent
                 };
                 Ok(CredentialTestResult {
                     ok: false,
-                    message: format!("Gemini 验证失败 (HTTP {}): {}", status.as_u16(), clean_detail),
+                    message: format!(
+                        "Gemini 验证失败 (HTTP {}): {}",
+                        status.as_u16(),
+                        clean_detail
+                    ),
                 })
             }
         }
@@ -541,7 +602,8 @@ async fn test_api_credential(provider: String, secret: String) -> Result<Credent
         }
         "custom_openai" => Ok(CredentialTestResult {
             ok: true,
-            message: "自定义 OpenAI 密钥格式已记录（连通性需结合服务地址在实际翻译时验证）".to_string(),
+            message: "自定义 OpenAI 密钥格式已记录（连通性需结合服务地址在实际翻译时验证）"
+                .to_string(),
         }),
         _ => Ok(CredentialTestResult {
             ok: false,
@@ -679,7 +741,10 @@ async fn fetch_provider_models(
         }
         "openai" | "custom_openai" => {
             let default_base = "https://api.openai.com/v1";
-            let base = base_url.as_deref().unwrap_or(default_base).trim_end_matches('/');
+            let base = base_url
+                .as_deref()
+                .unwrap_or(default_base)
+                .trim_end_matches('/');
             let url = format!("{base}/models");
             let res = client
                 .get(&url)
@@ -716,7 +781,9 @@ async fn fetch_provider_models(
 #[tauri::command]
 fn delete_key_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let mut profiles = load_profiles(&app)?;
-    if !profiles.iter().any(|profile| profile.id == id) { return Err("找不到要删除的 Key".to_string()); }
+    if !profiles.iter().any(|profile| profile.id == id) {
+        return Err("找不到要删除的 Key".to_string());
+    }
     profiles.retain(|profile| profile.id != id);
     let _ = keyring_entry(&id)?.delete_credential();
     write_profiles(&app, &profiles)
@@ -765,14 +832,20 @@ fn project_root(app: &tauri::AppHandle) -> PathBuf {
 }
 
 fn model_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let app_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
     let model_dir = app_data_dir.join("models");
     fs::create_dir_all(&model_dir).map_err(|error| error.to_string())?;
     Ok(model_dir)
 }
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let path = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
     fs::create_dir_all(&path).map_err(|error| error.to_string())?;
     Ok(path)
 }
@@ -838,8 +911,9 @@ fn open_runtime_archive(archive_path: &Path) -> Result<RuntimeArchiveReader, Str
     let files = runtime_archive_parts(archive_path)?
         .into_iter()
         .map(|part| {
-            fs::File::open(&part)
-                .map_err(|error| format!("无法打开内置 Python 运行时归档 {}: {error}", part.display()))
+            fs::File::open(&part).map_err(|error| {
+                format!("无法打开内置 Python 运行时归档 {}: {error}", part.display())
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RuntimeArchiveReader { files, current: 0 })
@@ -892,10 +966,7 @@ fn materialize_runtime(app: &tauri::AppHandle, root: &Path) -> Result<PathBuf, S
     runtime_archive_parts(&archive_path)?;
     let digest = verified_runtime_digest(&archive_path)?;
     let base = data_dir(app)?.join("runtime");
-    let destination = base.join(format!(
-        "python-3.11.16-{RUNTIME_TARGET}-{}",
-        &digest[..16]
-    ));
+    let destination = base.join(format!("python-3.11.16-{RUNTIME_TARGET}-{}", &digest[..16]));
     let python = runtime_python_path(&destination);
     if python.is_file() {
         return Ok(python);
@@ -1011,24 +1082,21 @@ fn spawn_backend_once(
     // never reaches it: it watches this pid and exits once the app is gone.
     let parent_pid_text = std::process::id().to_string();
     let mut command = Command::new(python);
-    command
-        .current_dir(root)
-        .env("MT_WEB_NONCE", &nonce)
-        .args([
-            "server/main.py",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port_text,
-            "--device",
-            "limited",
-            "--data-dir",
-            &data_dir_text,
-            "--model-dir",
-            &model_dir_text,
-            "--parent-pid",
-            &parent_pid_text,
-        ]);
+    command.current_dir(root).env("MT_WEB_NONCE", &nonce).args([
+        "server/main.py",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port_text,
+        "--device",
+        "limited",
+        "--data-dir",
+        &data_dir_text,
+        "--model-dir",
+        &model_dir_text,
+        "--parent-pid",
+        &parent_pid_text,
+    ]);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1040,12 +1108,9 @@ fn spawn_backend_once(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = command.spawn().map_err(|error| {
-        format!(
-            "无法启动内置 Python 引擎 (路径 {:?})：{error}",
-            python
-        )
-    })?;
+    let child = command
+        .spawn()
+        .map_err(|error| format!("无法启动内置 Python 引擎 (路径 {:?})：{error}", python))?;
     #[cfg(unix)]
     let pgid = child.id() as i32;
     #[cfg(windows)]
@@ -1203,11 +1268,10 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Manga Translator")
-        .run(|app, event| {
-            match event {
-                tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
-                    let process = app
-                        .state::<BackendProcess>()
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
+                let process =
+                    app.state::<BackendProcess>()
                         .slot
                         .lock()
                         .ok()
@@ -1215,12 +1279,11 @@ pub fn run() {
                             guard.managed = false;
                             guard.process.take()
                         });
-                    if let Some(mut process) = process {
-                        process.terminate_group();
-                    }
+                if let Some(mut process) = process {
+                    process.terminate_group();
                 }
-                _ => {}
             }
+            _ => {}
         });
 }
 
@@ -1273,10 +1336,7 @@ mod tests {
 
         let archive_path = base.join("runtime.tar.gz");
         let archive_file = fs::File::create(&archive_path).unwrap();
-        let encoder = flate2::write::GzEncoder::new(
-            archive_file,
-            flate2::Compression::default(),
-        );
+        let encoder = flate2::write::GzEncoder::new(archive_file, flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("python", &source).unwrap();
         builder.into_inner().unwrap().finish().unwrap();
@@ -1286,7 +1346,10 @@ mod tests {
             format!("{digest:x}  runtime.tar.gz\n"),
         )
         .unwrap();
-        assert_eq!(verified_runtime_digest(&archive_path).unwrap(), format!("{digest:x}"));
+        assert_eq!(
+            verified_runtime_digest(&archive_path).unwrap(),
+            format!("{digest:x}")
+        );
 
         let destination = base.join("destination");
         fs::create_dir_all(&destination).unwrap();
@@ -1308,8 +1371,11 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let archive_path = base.join("runtime.tar.gz");
         fs::write(&archive_path, b"archive").unwrap();
-        fs::write(archive_path.with_extension("gz.sha256"), format!("{}\n", "0".repeat(64)))
-            .unwrap();
+        fs::write(
+            archive_path.with_extension("gz.sha256"),
+            format!("{}\n", "0".repeat(64)),
+        )
+        .unwrap();
         assert!(verified_runtime_digest(&archive_path)
             .unwrap_err()
             .contains("校验失败"));
@@ -1326,8 +1392,16 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let archive_path = base.join("runtime.tar.gz");
         let source = b"one logical archive split across installer resources";
-        fs::write(archive_path.with_file_name("runtime.tar.gz.part-000"), &source[..19]).unwrap();
-        fs::write(archive_path.with_file_name("runtime.tar.gz.part-001"), &source[19..]).unwrap();
+        fs::write(
+            archive_path.with_file_name("runtime.tar.gz.part-000"),
+            &source[..19],
+        )
+        .unwrap();
+        fs::write(
+            archive_path.with_file_name("runtime.tar.gz.part-001"),
+            &source[19..],
+        )
+        .unwrap();
         let digest = Sha256::digest(source);
         fs::write(
             archive_path.with_extension("gz.sha256"),
@@ -1336,7 +1410,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(runtime_archive_parts(&archive_path).unwrap().len(), 2);
-        assert_eq!(verified_runtime_digest(&archive_path).unwrap(), format!("{digest:x}"));
+        assert_eq!(
+            verified_runtime_digest(&archive_path).unwrap(),
+            format!("{digest:x}")
+        );
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -1353,7 +1430,8 @@ mod tests {
         fs::write(bundled.join("server/main.py"), b"# bundled").unwrap();
         let fake_manifest = base.join("missing-checkout");
 
-        let resolved = resolve_project_root(None, Some(exe_dir.clone()), Some(exe_dir), fake_manifest);
+        let resolved =
+            resolve_project_root(None, Some(exe_dir.clone()), Some(exe_dir), fake_manifest);
         assert_eq!(resolved, bundled);
         fs::remove_dir_all(base).unwrap();
     }
