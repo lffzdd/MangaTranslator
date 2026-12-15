@@ -332,7 +332,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
           type: "select",
           options: opts(inpaintingSizes, (v) => `${v} px`),
         },
-        help: "修图时把页面缩放到多大。越大补得越细，越慢、越占显存；显存不够报错时调小。",
+        help: "背景是纯色（比如白色对话框）的文字直接填色；其余的只裁出文字周围，按原图分辨率修补。这里是每块最多按多大来修：超出的才缩小。一般 1024 就够，显存不够报错时调小。",
       },
       {
         key: "inpaintingPrecision",

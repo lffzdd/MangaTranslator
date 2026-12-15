@@ -702,6 +702,9 @@ class PipelineEngine:
             return supports_page_batch(work.core_config.ocr.ocr)
         if stage == "inpainting":
             from manga_translator.inpainting import supports_page_batch
+            # Region by region, each page's crops differ: they are not batched.
+            if getattr(work.core_config.inpainter, "inpainting_strategy", "page") == "regions":
+                return False
             return supports_page_batch(work.core_config.inpainter.inpainter)
         return False
 

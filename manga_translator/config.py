@@ -317,6 +317,10 @@ class InpainterConfig(BaseModel):
     """Size of image used for inpainting (too large will result in OOM)"""
     inpainting_precision: InpaintPrecision = InpaintPrecision.bf16
     """Inpainting precision for lama, use bf16 while you can."""
+    inpainting_strategy: str = "regions"
+    """"regions": plain backgrounds filled, the rest inpainted as crops at full
+    resolution (inpainting_size is then the most a crop is worked at).
+    "page": the whole page shrunk to inpainting_size, as before."""
 
 class ColorizerConfig(BaseModel):
     colorization_size: int = 576

@@ -39,6 +39,13 @@ async def dispatch(inpainter_key: Inpainter, image: np.ndarray, mask: np.ndarray
     if isinstance(inpainter, OfflineInpainter):
         await inpainter.load(device)
     config = config or InpainterConfig()
+    if getattr(config, "inpainting_strategy", "page") == "regions" and isinstance(inpainter, OfflineInpainter):
+        from .regions import inpaint_by_regions
+
+        async def model(crop: np.ndarray, crop_mask: np.ndarray) -> np.ndarray:
+            return await inpainter.inpaint(crop, crop_mask, config, inpainting_size, verbose)
+
+        return await inpaint_by_regions(image, mask, model)
     return await inpainter.inpaint(image, mask, config, inpainting_size, verbose)
 
 
