@@ -11,7 +11,7 @@ import time
 from typing import List
 from .common import MissingAPIKeyException, InvalidServerResponse
 from .common_gpt import CommonGPTTranslator
-from .keys import DEEPSEEK_API_KEY, DEEPSEEK_API_BASE, DEEPSEEK_MODEL, DEEPSEEK_REASONING_EFFORT
+from .keys import DEEPSEEK_API_KEY, DEEPSEEK_API_BASE, DEEPSEEK_REASONING_EFFORT, deepseek_model_id
 from .tokenizers.token_counters import deepseekTokenCounter
 
 
@@ -47,7 +47,7 @@ class DeepseekTranslator(CommonGPTTranslator):
     def __init__(self, check_openai_key=False):
         # CommonGPTTranslator 的初始化
         # CommonGPTTranslator initialization 
-        self.model = DEEPSEEK_MODEL or 'deepseek-chat'
+        self.model = deepseek_model_id(None)
         _CONFIG_KEY = 'deepseek.' + self.model
         CommonGPTTranslator.__init__(self, config_key=_CONFIG_KEY)
 
@@ -75,9 +75,9 @@ class DeepseekTranslator(CommonGPTTranslator):
         super().parse_args(args)
         req_model = getattr(args, 'model', None)
         if req_model and str(req_model).strip():
-            self.model = str(req_model).strip()
+            self.model = deepseek_model_id(str(req_model))
         elif not getattr(self, 'model', None):
-            self.model = DEEPSEEK_MODEL or 'deepseek-chat'
+            self.model = deepseek_model_id(None)
 
         req_key = getattr(args, 'api_key', None)
         if req_key and str(req_key).strip():
@@ -285,7 +285,7 @@ class DeepseekTranslator(CommonGPTTranslator):
         messages.append({"role": "user", "content": prompt})
 
         kwargs = {
-            'model': self.model or DEEPSEEK_MODEL or 'deepseek-chat',
+            'model': self.model,
             'messages': messages,
             
             # `max_tokens` only affects output token length. Set to max.

@@ -251,7 +251,8 @@ async def generate_ai_diagnosis(
             model_name = metrics.get("model") or "gpt-4o-mini"
             if provider == "deepseek":
                 base_url = "https://api.deepseek.com"
-                model_name = metrics.get("model") or "deepseek-chat"
+                from manga_translator.translators.keys import deepseek_model_id
+                model_name = deepseek_model_id(metrics.get("model"))
             elif provider == "groq":
                 base_url = "https://api.groq.com/openai/v1"
                 model_name = metrics.get("model") or "llama-3.3-70b-versatile"

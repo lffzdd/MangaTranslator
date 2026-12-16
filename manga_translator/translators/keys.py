@@ -38,7 +38,7 @@ GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-flash-latest')
 # deepseek
 DEEPSEEK_API_KEY = ''
 DEEPSEEK_API_BASE  = os.getenv('DEEPSEEK_API_BASE', 'https://api.deepseek.com')
-DEEPSEEK_MODEL  = os.getenv('DEEPSEEK_MODEL', 'deepseek-chat') # Or: "deepseek-reasoner"
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
 # low / high / max, or none/off to disable thinking. Default low for translation.
 DEEPSEEK_REASONING_EFFORT = os.getenv('DEEPSEEK_REASONING_EFFORT', 'low').strip().lower()
 
@@ -51,3 +51,13 @@ CUSTOM_OPENAI_API_KEY = ''
 CUSTOM_OPENAI_API_BASE = os.getenv('CUSTOM_OPENAI_API_BASE', 'http://localhost:11434/v1') # Use OLLAMA_HOST env to change binding IP and Port.
 CUSTOM_OPENAI_MODEL = os.getenv('CUSTOM_OPENAI_MODEL', '') # e.g "qwen2.5:7b". Make sure to pull and run it before use.
 CUSTOM_OPENAI_MODEL_CONF = os.getenv('CUSTOM_OPENAI_MODEL_CONF', '') # e.g "qwen2".
+
+
+
+def deepseek_model_id(model: str | None) -> str:
+    """Map known catalog labels to chat IDs, preserving custom model names."""
+    name = (model or "").strip() or DEEPSEEK_MODEL.strip() or "deepseek-flash"
+    return {
+        "deepseek-v4.1-flash": "deepseek-flash",
+        "deepseek-v4-pro": "deepseek-v4-pro",
+    }.get(name.lower(), name)
