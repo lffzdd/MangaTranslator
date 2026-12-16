@@ -4,6 +4,8 @@ import secrets
 import threading
 from dataclasses import dataclass
 
+from server.redaction import redact
+
 
 @dataclass(frozen=True, slots=True)
 class Credential:
@@ -35,9 +37,23 @@ class CredentialProviderMismatch(CredentialHandleError, ValueError):
 class CredentialVault:
     """Process-memory-only credential handles provisioned by the Tauri host."""
 
-    def __init__(self) -> None:
+    def __init__(self, nonce: str | None = None) -> None:
+        self._nonce = nonce
         self._items: dict[str, Credential] = {}
         self._lock = threading.Lock()
+
+    def mask_values(self, text: str) -> str:
+        """Also catch unlabelled credentials echoed by a provider."""
+        with self._lock:
+            values = [*self._items, *(item.secret for item in self._items.values())]
+        if self._nonce:
+            values.append(self._nonce)
+        for value in sorted(values, key=len, reverse=True):
+            text = text.replace(value, "[redacted]")
+        return text
+
+    def diagnostic(self, error: Exception) -> str:
+        return redact(self.mask_values(str(error) or type(error).__name__))
 
     def provision(self, provider: str, secret: str) -> str:
         if not secret.strip():

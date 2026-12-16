@@ -498,7 +498,7 @@ class JobManager:
                             raise
                         except Exception as error:
                             duration_ms = max(1, int((time.time() - page_start) * 1000))
-                            message = str(error)
+                            message = self.vault.diagnostic(error)
                             self.storage.update_page_state(page_id, "error", error=message, duration_ms=duration_ms)
                             self.storage.update_job_page(job_id, page_id, "failed", message)
                             await self._emit(job_id, page_id, "failed", None, message, extra={"durationMs": duration_ms})
@@ -534,10 +534,11 @@ class JobManager:
             await self._emit(job_id, None, "canceled", None, None)
             raise
         except Exception as error:
-            self.storage.update_job_state(job_id, "failed", str(error))
+            message = self.vault.diagnostic(error)
+            self.storage.update_job_state(job_id, "failed", message)
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self._try_update_project_status(job["projectId"], "error")
-            await self._emit(job_id, None, "failed", None, str(error))
+            await self._emit(job_id, None, "failed", None, message)
         finally:
             if self._runtimes.get(job_id) is runtime:
                 self._runtimes.pop(job_id, None)

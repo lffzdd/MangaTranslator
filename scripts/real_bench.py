@@ -2,7 +2,7 @@
 
 Run it yourself; it reads the key from .env and never prints it:
 
-    .venv/bin/python scripts/real_bench.py deepseek --images <folder> --pages 20 --concurrency 2
+    uv run --locked python -m scripts.real_bench deepseek --images <folder> --pages 20 --concurrency 2
 
 It starts its own engine in a temporary data folder (your works are not
 touched), uses the models already in the app's models folder, and writes
@@ -17,7 +17,7 @@ import argparse
 import json
 import logging
 import os
-import subprocess
+import secrets
 import sys
 import tempfile
 import threading
@@ -26,9 +26,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-os.environ.setdefault("MANGA_TRANSLATOR_DEVICE", "limited")
+from server.redaction import redact
 
-APP_MODELS = Path.home() / "Library/Application Support/com.mangatranslate.desktop/models"
+if sys.platform == "darwin":
+    DATA_HOME = Path.home() / "Library/Application Support"
+elif sys.platform == "win32":
+    DATA_HOME = Path(os.environ["APPDATA"])
+else:
+    DATA_HOME = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
+APP_MODELS = DATA_HOME / "com.mangatranslate.desktop/models"
 KEY_NAMES = {"deepseek": "DEEPSEEK_API_KEY", "gemini": "GEMINI_API_KEY"}
 MODEL_NAMES = {"deepseek": "DEEPSEEK_MODEL", "gemini": "GEMINI_MODEL"}
 STUCK_AFTER = 20  # seconds in one step before the log calls it out
@@ -45,20 +51,18 @@ def read_env(path: Path) -> dict[str, str]:
     return values
 
 
-class Redact(logging.Filter):
-    """Keeps the key out of every log line, whatever logged it."""
+class BenchFormatter(logging.Formatter):
+    """Sanitize the formatted traceback as well as the original log message."""
 
     def __init__(self, secret: str) -> None:
-        super().__init__()
+        super().__init__("%(relativeCreated)9.0fms  [%(levelname)s %(name)s] %(message)s")
         self.secret = secret
 
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        if record.name.startswith("httpx") and "127.0.0.1" in message:
-            return False  # this script's own polling of the local engine
-        if self.secret and self.secret in message:
-            record.msg, record.args = message.replace(self.secret, "***"), None
-        return True
+    def clean(self, message: str) -> str:
+        return redact(message.replace(self.secret, "[redacted]") if self.secret else message)
+
+    def format(self, record: logging.LogRecord) -> str:
+        return self.clean(super().format(record))
 
 
 def main() -> None:
@@ -76,20 +80,21 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="no key, no translation: checks the script itself")
     args = parser.parse_args()
 
-    env = read_env(ROOT / ".env") if (ROOT / ".env").is_file() else {}
+    env = read_env(ROOT / ".env") if not args.dry_run and (ROOT / ".env").is_file() else {}
     secret = "" if args.dry_run else env.get(KEY_NAMES[args.provider], "")
     if not args.dry_run and not secret:
         sys.exit(f"{KEY_NAMES[args.provider]} is empty in .env")
     model = args.model or env.get(MODEL_NAMES[args.provider]) or None
 
-    out = Path(tempfile.mkdtemp(prefix="real-bench-", dir=Path(os.environ.get("TMPDIR", "/tmp"))))
+    out = Path(tempfile.mkdtemp(prefix="real-bench-"))
     log_path = out / "run.log"
     log_file = open(log_path, "w", encoding="utf-8")
     t0 = time.time()
     lock = threading.Lock()
+    formatter = BenchFormatter(secret)
 
     def say(text: str) -> None:
-        line = f"{time.time() - t0:7.1f}s  {text}"
+        line = f"{time.time() - t0:7.1f}s  {formatter.clean(text)}"
         with lock:
             print(line, flush=True)
             log_file.write(line + "\n")
@@ -98,8 +103,8 @@ def main() -> None:
     # Engine logs: warnings and errors from everything, and the translators' and
     # HTTP clients' info lines, so slow or retried requests show up.
     handler = logging.StreamHandler(log_file)
-    handler.setFormatter(logging.Formatter("%(relativeCreated)9.0fms  [%(levelname)s %(name)s] %(message)s"))
-    handler.addFilter(Redact(secret))
+    handler.setFormatter(formatter)
+    handler.addFilter(lambda record: not (record.name.startswith("httpx") and "127.0.0.1" in record.getMessage()))
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.WARNING)
@@ -121,16 +126,22 @@ def main() -> None:
         sys.exit(f"no pages in {args.images}")
     images = [p.read_bytes() for p in files]
 
-    app = create_app(data_dir=out / "data", model_dir=args.models, nonce=None)
+    nonce = secrets.token_hex(32)
+    app = create_app(data_dir=out / "data", model_dir=args.models, nonce=nonce)
     # A real local server, so job events stream live like they do to the app.
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
+    worker = threading.Thread(target=server.run, daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 60
     while not server.started:
+        if not worker.is_alive() or time.monotonic() > deadline:
+            raise SystemExit("Benchmark engine failed to start within 60 seconds")
         time.sleep(0.1)
-    with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=120) as client:
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=120, trust_env=False,
+                      headers={"X-Manga-Translator-Nonce": nonce}) as client:
         handle = None
         if secret:
             r = client.put("/v1/internal/credentials", json={"provider": args.provider, "secret": secret})
@@ -156,21 +167,23 @@ def main() -> None:
         config["concurrency"] = args.concurrency
         config["vram_profile"] = "auto"
         say(f"start: {args.pages} pages, {args.provider}{' (dry run)' if args.dry_run else ''}, model {model or 'default'}, "
-            f"{args.concurrency} at a time, detection {args.detection}, {args.inpainter} {args.inpainting_size}, pages from {[f.name for f in files]}")
+            f"{args.concurrency} at a time, detection {args.detection}, {args.inpainter} {args.inpainting_size}, {len(files)} source images")
 
         job = client.post("/v1/jobs", json={"projectId": None, "pageIds": ids, "config": config, "credentialHandle": handle}).json()
         if "id" not in job:
             say(f"job refused: {job}")
-            return
+            raise SystemExit(1)
 
         done_flag = threading.Event()
 
         def memory() -> None:
+            import psutil
+            from server.memory import current_pressure, describe_bytes, engine_memory
+
             while not done_flag.wait(10):
-                swap = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout
-                used = swap.split("used = ")[1].split()[0] if "used = " in swap else "?"
-                free = subprocess.run(["memory_pressure"], capture_output=True, text=True).stdout.strip().splitlines()
-                say(f"[memory] swap used {used}; {free[-1] if free else ''}")
+                usage = engine_memory()
+                say(f"[memory] process {describe_bytes(usage['process'])}, GPU {describe_bytes(usage['gpuInUse'])}, "
+                    f"swap {describe_bytes(psutil.swap_memory().used)}, pressure {current_pressure()}")
 
         threading.Thread(target=memory, daemon=True).start()
 
@@ -187,7 +200,7 @@ def main() -> None:
                     event = json.loads(line[6:])
                     pid, step = event.get("pageId"), event.get("phase")
                     if not pid or not step:
-                        if step in ("completed", "failed", "cancelled") and not pid:
+                        if step in ("completed", "failed", "canceled") and not pid:
                             return
                         continue
                     now = time.time()
@@ -204,7 +217,8 @@ def main() -> None:
                         say(f"{pid} -> {step}" + (f"  (after {now - last[1]:.0f}s in {last[0]})" if last else ""))
                         phase[pid] = (step, now)
 
-        threading.Thread(target=events, daemon=True).start()
+        event_reader = threading.Thread(target=events, daemon=True)
+        event_reader.start()
         while True:
             state = client.get(f"/v1/jobs/{job['id']}").json()
             now = time.time()
@@ -213,7 +227,6 @@ def main() -> None:
                     warned.add((pid, step))
                     say(f"!! {pid} has been in {step} for {now - since:.0f}s")
             if state.get("state") not in ("queued", "running", "pending", "paused"):
-                time.sleep(1)
                 break
             if now - t0 > args.limit_minutes * 60:
                 say(f"GAVE UP after {args.limit_minutes} min; still running: {[p for p in ids if p not in finished]}")
@@ -221,13 +234,16 @@ def main() -> None:
                 break
             time.sleep(1)
         done_flag.set()
+        event_reader.join(timeout=10)
         ok = sum(1 for p in ids if finished.get(p))
         say(f"end: job {state.get('state')}, {ok}/{len(ids)} pages done, {time.time() - t0:.0f}s in all")
         if handle:
             client.delete(f"/v1/internal/credentials/{handle}")
     server.should_exit = True
-    time.sleep(1)
+    worker.join(timeout=10)
     print(f"log: {log_path}", flush=True)
+    if state.get("state") != "completed" or ok != len(ids):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

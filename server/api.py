@@ -7,6 +7,7 @@ import os
 import sqlite3
 import threading
 import time
+import weakref
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 from server.credentials import CredentialVault
+from server.redaction import redact
 from server.jobs import JobManager
 from server.page_edits import PageBusy, PageEditor, PageNotEditable
 from server.pipeline import PipelineRunner
@@ -29,6 +31,7 @@ from server.storage import Storage
 DESKTOP_NONCE_HEADER = "X-Manga-Translator-Nonce"
 LOG_BUFFER: deque[dict[str, Any]] = deque(maxlen=1000)
 _LOG_LOCK = threading.Lock()
+_ACTIVE_VAULTS: weakref.WeakSet[CredentialVault] = weakref.WeakSet()
 
 
 class AppLogHandler(logging.Handler):
@@ -46,14 +49,20 @@ class AppLogHandler(logging.Handler):
             ):
                 return
             with _LOG_LOCK:
+                vaults = list(_ACTIVE_VAULTS)
+            logger = record.name
+            for vault in vaults:
+                message = vault.mask_values(message)
+                logger = vault.mask_values(logger)
+            with _LOG_LOCK:
                 self._counter += 1
                 LOG_BUFFER.append({
                     "id": f"{int(record.created * 1000)}-{self._counter}",
                     "timestamp": record.created,
                     "time": time.strftime("%H:%M:%S", time.localtime(record.created)),
                     "level": record.levelname,
-                    "logger": record.name,
-                    "message": message,
+                    "logger": redact(logger),
+                    "message": redact(message),
                 })
         except Exception:
             return
@@ -253,7 +262,9 @@ def create_app(
     data_root = (data_dir or Path(os.getenv("MANGA_TRANSLATOR_DATA_DIR", "./.local-data"))).resolve()
     models = (model_dir or data_root / "models").resolve()
     storage = Storage(data_root)
-    vault = CredentialVault()
+    vault = CredentialVault(nonce)
+    with _LOG_LOCK:
+        _ACTIVE_VAULTS.add(vault)
     runner = pipeline or PipelineRunner(models, os.getenv("MANGA_TRANSLATOR_DEVICE", "limited"), trials_dir=data_root / "lab-trials")
     jobs = JobManager(storage, vault, runner)
     recovered = storage.recover_interrupted_jobs()
@@ -351,7 +362,7 @@ def create_app(
                 subprocess.Popen(["xdg-open", str(target.parent)])
             return {"status": "ok"}
         except Exception as error:
-            raise HTTPException(500, detail=f"无法打开系统文件管理器: {error}") from error
+            raise HTTPException(500, detail=f"无法打开系统文件管理器: {vault.diagnostic(error)}") from error
 
     @app.post("/v1/translators/check", response_model=TranslatorCheckResponse)
     async def check_translator_connection(payload: TranslatorCheckPayload):
@@ -359,7 +370,7 @@ def create_app(
         try:
             return await check_translator(payload.config, payload.credentialHandle, vault, payload.text or SAMPLE_TEXT)
         except TranslatorCheckError as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
     @app.post("/v1/benchmark/diagnose")
     async def benchmark_diagnose(payload: dict[str, Any]):
@@ -419,7 +430,7 @@ def create_app(
         try:
             return storage.upsert_project(payload.model_dump())
         except sqlite3.IntegrityError as error:
-            raise HTTPException(409, detail=str(error)) from error
+            raise HTTPException(409, detail=vault.diagnostic(error)) from error
 
     @app.get("/v1/projects/{project_id}")
     async def get_project(project_id: str):
@@ -485,7 +496,7 @@ def create_app(
         except KeyError as error:
             raise _not_found("page", str(error)) from error
         except ValueError as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
     @app.post("/v1/projects/{project_id}/export")
     async def export_project(project_id: str, payload: ProjectExportPayload):
@@ -521,7 +532,7 @@ def create_app(
         except KeyError as error:
             raise _not_found("project", project_id) from error
         except (ValueError, OSError) as error:
-            raise HTTPException(400, detail=str(error)) from error
+            raise HTTPException(400, detail=vault.diagnostic(error)) from error
 
     @app.post("/v1/pages", status_code=201)
     async def create_page(metadata: str = Form(...), original: UploadFile = File(...), result: UploadFile | None = File(None)):
@@ -531,7 +542,7 @@ def create_app(
             result_bytes = await result.read() if result else None
             return await asyncio.to_thread(storage.save_page, parsed, original_bytes, result_bytes)
         except (KeyError, ValueError, OSError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
     @app.delete("/v1/pages/{page_id}", status_code=204)
     async def delete_page(page_id: str):
@@ -577,9 +588,9 @@ def create_app(
         except PageBusy as error:
             raise HTTPException(409, detail="this page is still being translated; edit it when its job is done") from error
         except RevisionConflict as error:
-            raise HTTPException(409, detail=str(error)) from error
+            raise HTTPException(409, detail=vault.diagnostic(error)) from error
         except RegionError as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
         except KeyError as error:
             if str(error.args[0] if error.args else "") == region_id:
                 raise _not_found("region", region_id) from error
@@ -636,7 +647,7 @@ def create_app(
         except KeyError as error:
             raise _not_found("thumbnail", page_id) from error
         except Exception as error:
-            raise HTTPException(404, detail=str(error)) from error
+            raise HTTPException(404, detail=vault.diagnostic(error)) from error
 
     @app.get("/v1/pages/{page_id}/{variant}")
     async def page_file(page_id: str, variant: Literal["original", "result"]):
@@ -650,7 +661,7 @@ def create_app(
         try:
             return jobs.submit(payload.projectId, payload.pageIds, payload.config, payload.credentialHandle)
         except (KeyError, ValueError) as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
     @app.get("/v1/jobs/{job_id}", response_model=JobResponse)
     async def get_job(job_id: str):
@@ -687,7 +698,7 @@ def create_app(
         except KeyError as error:
             raise _not_found("job", job_id) from error
         except ValueError as error:
-            raise HTTPException(409, detail=str(error)) from error
+            raise HTTPException(409, detail=vault.diagnostic(error)) from error
 
     @app.post("/v1/jobs/{job_id}/pause", response_model=JobResponse)
     async def pause_job(job_id: str): return await command(job_id, "pause")
@@ -714,7 +725,7 @@ def create_app(
         try:
             return {"handle": vault.provision(payload.provider, payload.secret)}
         except ValueError as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
     @app.delete("/v1/internal/credentials/{handle}", status_code=204)
     async def revoke_credential(handle: str):
@@ -746,7 +757,7 @@ def create_app(
                 imported.append(storage.save_page(page, original, result))
             return {"status": "ok", "pages": imported}
         except (IndexError, KeyError, ValueError, json.JSONDecodeError) as error:
-            raise HTTPException(422, detail=str(error)) from error
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
     @app.post("/v1/migrations/indexeddb-v4/complete")
     async def complete_migration(expected: MigrationCompletion):

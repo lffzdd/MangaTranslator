@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
 from server.credentials import Credential
 from server.lab_trials import TrialMissing, TrialStore
 from server.pipeline_limits import derive_pipeline_limits, load_spec
+from server.redaction import redact
 from server.scheduler import DeviceArbiter, StageScheduler, is_oom
 
 
@@ -323,7 +324,7 @@ class PipelineRunner:
                         _broadcast(active_dl, {"type": "error", "message": "download canceled"}, is_terminal=True)
                         raise
                     except Exception as error:
-                        _broadcast(active_dl, {"type": "error", "message": str(error)}, is_terminal=True)
+                        _broadcast(active_dl, {"type": "error", "message": redact(str(error))}, is_terminal=True)
                     finally:
                         async with self._downloads_lock:
                             if self._active_downloads.get(dl_key) is active_dl:

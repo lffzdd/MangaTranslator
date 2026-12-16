@@ -51,13 +51,13 @@ async def check_translator(
     try:
         credential = vault.resolve(credential_handle, key)
     except CredentialHandleError as error:
-        return {"ok": False, "translator": key, "error": str(error), "latencyMs": None, "sample": None}
+        return {"ok": False, "translator": key, "error": vault.diagnostic(error), "latencyMs": None, "sample": None}
 
     payload = JobConfig(config, credential_handle).materialize(credential)
     try:
         core = Config.model_validate(payload)
     except Exception as error:  # pydantic validation
-        raise TranslatorCheckError(f"invalid config: {error}") from error
+        raise TranslatorCheckError(f"invalid config: {vault.diagnostic(error)}") from error
 
     started = time.perf_counter()
     try:
@@ -74,7 +74,7 @@ async def check_translator(
             "sample": None,
         }
     except Exception as error:  # the provider's own error, shown to the user
-        return {"ok": False, "translator": key, "error": str(error) or type(error).__name__, "latencyMs": None, "sample": None}
+        return {"ok": False, "translator": key, "error": vault.diagnostic(error), "latencyMs": None, "sample": None}
     latency = round((time.perf_counter() - started) * 1000)
     translated = (result or [""])[0] if isinstance(result, list) else str(result or "")
     if not str(translated).strip():

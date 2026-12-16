@@ -34,6 +34,21 @@ class FakePipeline:
 
 
 class JobTests(unittest.IsolatedAsyncioTestCase):
+    async def test_credentials_never_enter_page_failure_or_event_text(self) -> None:
+        secret = "private-provider-value"
+        handle = self.manager.vault.provision("deepseek", secret)
+
+        async def fail(*args):
+            raise RuntimeError(f"HTTP 401: {secret} {handle}")
+
+        self.pipeline.translate = fail
+        job = self.manager.submit("p1", ["pg1"], {"translator": {"translator": "deepseek"}}, handle)
+        await self.manager._runtimes[job["id"]].task
+        for record in (self.manager.get(job["id"])["pages"], self.storage.list_events(job["id"])):
+            self.assertIn("HTTP 401", str(record))
+            self.assertNotIn(secret, str(record))
+            self.assertNotIn(handle, str(record))
+
     async def asyncSetUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.storage = Storage(Path(self.temporary.name))

@@ -5,6 +5,8 @@ import platform
 import sys
 from typing import Any
 
+from server.credentials import CredentialVault
+
 
 def get_system_info() -> dict[str, Any]:
     """Inspect current runtime, platform, and GPU hardware capabilities."""
@@ -183,7 +185,7 @@ def _heuristic_fallback(metrics: dict[str, Any], system_info: dict[str, Any], re
 
 async def generate_ai_diagnosis(
     metrics: dict[str, Any],
-    credential_vault: Any = None,
+    credential_vault: CredentialVault | None = None,
     credential_handle: str | None = None,
     translator_key: str | None = None,
     system_info: dict[str, Any] | None = None,
@@ -204,7 +206,7 @@ async def generate_ai_diagnosis(
     try:
         credential = credential_vault.resolve(credential_handle, provider)
     except Exception as error:
-        return _heuristic_fallback(metrics, system_info, f"凭据不可用（{error}）")
+        return _heuristic_fallback(metrics, system_info, f"凭据不可用（{credential_vault.diagnostic(error)}）")
 
     if not credential or not credential.secret:
         return _heuristic_fallback(metrics, system_info, "凭据为空，无法调用云端模型")
@@ -291,8 +293,9 @@ async def generate_ai_diagnosis(
             }
     except Exception as exc:
         # If AI call errors (network, auth, timeout), seamlessly fallback to heuristics with notice
-        heuristic["aiError"] = str(exc)
-        heuristic["fallbackReason"] = f"云端模型调用失败（{exc}）"
+        message = credential_vault.diagnostic(exc)
+        heuristic["aiError"] = message
+        heuristic["fallbackReason"] = f"云端模型调用失败（{message}）"
         heuristic["report"] += "\n\n> ℹ️ *注：云端大模型诊断由于网络或接口原因未响应，已自动切换为内置专家启发式诊断。*"
         return heuristic
 

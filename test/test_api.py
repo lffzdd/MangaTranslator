@@ -95,6 +95,21 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         messages = [item["message"] for item in response.json()["logs"]]
         self.assertIn("embedded-terminal-test-event", messages)
 
+    async def test_terminal_redacts_formatted_errors_before_buffering(self) -> None:
+        secret = "opaque-provider-value"
+        handle = self.app.state.credentials.provision("deepseek", secret)
+        try:
+            raise RuntimeError(f"HTTP 429 from /Users/Private User/pages: {secret}")
+        except RuntimeError:
+            logging.getLogger("test.private").exception("request %s session %s", handle, "nonce")
+        self.app.state.credentials.revoke(handle)
+        response = await self.client.get("/v1/logs", params={"level": "ERROR"})
+        entry = next(e for e in reversed(response.json()["logs"]) if e["logger"] == "test.private")
+        self.assertIn("HTTP 429", entry["message"])
+        self.assertIn("RuntimeError", entry["message"])
+        for value in (secret, handle, "Private User", "nonce"):
+            self.assertNotIn(value, entry["message"])
+
     async def test_project_page_and_job_contract(self) -> None:
         project = {"id": "p", "title": "Book", "sourceKind": "folder", "outputFormat": "cbz"}
         volume = {"id": "v", "projectId": "p", "name": "Volume", "order": 0}
