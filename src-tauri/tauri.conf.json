@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Manga Translator",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0-alpha.2",
   "identifier": "com.mangatranslate.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix front run dev -- --host 127.0.0.1",
@@ -43,7 +43,7 @@
     ],
     "windows": {
       "wix": {
-        "version": "0.3.0.0",
+        "version": "0.3.0.2",
         "template": "./windows/wix/main.wxs"
       }
     },

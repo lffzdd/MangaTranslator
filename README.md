@@ -27,6 +27,26 @@ Target packages:
 Release packages are test artifacts until platform signing and notarization are
 configured.
 
+## Install a preview
+
+Choose a build on the [Releases page](https://github.com/lffzdd/MangaTranslator/releases).
+Read the [changelog](CHANGELOG.md) and back up existing projects before upgrading.
+These previews are unsigned. Verify each download against `SHA256SUMS.txt`.
+
+- **Windows x64** ¡ª Save the MSI and **all** CAB files in one folder. Check each
+  file with `Get-FileHash -Algorithm SHA256 <file>` in PowerShell, then run the MSI.
+- **Apple silicon** ¡ª Verify the DMG with `shasum -a 256 <file>`, open it and
+  drag the app to Applications.
+- **Linux x64** ¡ª Download all AppImage parts into an empty directory with
+  `SHA256SUMS.txt`. Check that every expected part is present, then run
+  `sha256sum -c SHA256SUMS.txt --ignore-missing`. Follow the release notes
+  to concatenate the parts in order and make the AppImage executable.
+
+On first use, download the required local models, add a provider key and select
+a translation model. Import a small sample and check the translated preview
+before starting a batch. Cloud translation sends recognized text to the
+selected service and may incur usage charges.
+
 ## Development
 
 Prerequisites for source development are Node.js, Rust, Python 3.11, and `uv`.
