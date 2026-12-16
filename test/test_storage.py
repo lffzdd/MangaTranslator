@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,32 @@ class StorageTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.storage.close()
         self.temporary.cleanup()
+
+    @unittest.skipUnless(os.name == "nt", "Windows path normalization")
+    def test_sibling_creates_import_directory_during_resolution(self) -> None:
+        import ntpath
+        from unittest.mock import patch
+
+        relative = "projects/p1/original/page.png"
+        target = self.storage.data_dir / relative
+        lookup = ntpath._getfinalpathname
+
+        def create_parent_on_miss(name):
+            try:
+                return lookup(name)
+            except FileNotFoundError as error:
+                if error.winerror == 3 and name == str(target):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                raise
+
+        with patch.object(ntpath, "_getfinalpathname", create_parent_on_miss):
+            self.assertEqual(self.storage.resolve_file(relative), target)
+        self.assertTrue(target.parent.is_dir())
+
+    def test_outside_paths_remain_rejected(self) -> None:
+        for path in ("../outside.png", str(self.storage.data_dir.parent / "outside.png"), "."):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "unsafe relative path"):
+                self.storage.resolve_file(path)
 
     def test_wal_checksums_and_aggregate_counts(self) -> None:
         seed(self.storage)

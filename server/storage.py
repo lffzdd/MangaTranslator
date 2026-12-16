@@ -919,7 +919,13 @@ class Storage:
             )
 
     def resolve_file(self, relative: str) -> Path:
-        candidate = (self.data_dir / relative).resolve()
+        path = self.data_dir / relative
+        candidate = path.resolve()
+        # During a parallel import a sibling can create the parent between
+        # Windows' two path lookups. Python may then retain the extended path
+        # prefix. Resolve the original spelling once more before checking it.
+        if os.name == "nt" and candidate.drive.startswith("\\\\?\\") and candidate.drive != self.data_dir.drive:
+            candidate = path.resolve()
         if self.data_dir not in candidate.parents:
             raise ValueError("unsafe relative path")
         return candidate
