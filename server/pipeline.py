@@ -470,9 +470,11 @@ class PipelineEngine:
         params: dict[str, Any] = {"model_dir": str(self.runner.model_dir), "preload_models": False,
                                   "setup_log_file": False, "context_size": 0,
                                   "defer_cuda_empty_cache": True}
-        if self.runner.device_mode in {"gpu", "limited"}:
+        # The core treats use_gpu as a hard requirement. Limited mode already
+        # selects an available accelerator and can fall back to CPU on its own.
+        if self.runner.device_mode == "gpu":
             params["use_gpu"] = True
-        if self.runner.device_mode == "limited":
+        elif self.runner.device_mode == "limited":
             params["use_gpu_limited"] = True
         self.core = StageApi(MangaTranslator(params))
         spec = load_spec()

@@ -43,6 +43,11 @@
    - Windows 静默安装 MSI 和配套 CAB，验证后卸载。macOS 从 DMG 复制应用，卸载镜像后启动。Linux 解包 AppImage，在虚拟显示器下启动。
    - `--verify-install` 在桌面宿主就绪后复查引擎身份，检查正常关闭及端口释放。此项未覆盖界面操作、系统签名拦截或 FUSE 挂载，仍需真机验收。
 
+7. **性能与硬件检查**
+   - `uv run --locked python -m scripts.check_performance` 预热后重复五次四页模拟任务，含导入、缩略图和导出。中位耗时上限为 3 秒，最后三轮回收后的 RSS 增量中位数上限为 64 MiB。开发版引擎从启动到健康检查须低于 60 秒。CI 摘要记录实测值，以上阈值用于筛查明显退化。
+   - `uv run --locked python -m scripts.check_device` 用合成图验证桌面默认设备选择，将 OCR 特征与 CPU 结果比较。默认使用固定随机权重，无需下载。
+   - 在可信设备上加 `--require cuda`、`--require mps` 或 `--require cpu` 指定目标，再加 `--ocr-dir "<模型目录>/ocr"` 校验已有 48px 模型和字典并实际识别 `TEST`。指定加速器不可用时检查会失败。
+
 ## 二、真机手工验收（20~50 页真实漫画，含至少 2 个分卷）
 
 建议准备测试样本：至少包含 **1 个多卷 CBZ**、**1 个图片型 EPUB（含竖排/带透明通道或旋转 EXIF 图）**、以及 **1 个本地散图文件夹**。
