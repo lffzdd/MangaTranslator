@@ -48,6 +48,10 @@
    - `uv run --locked python -m scripts.check_device` 用合成图验证桌面默认设备选择，将 OCR 特征与 CPU 结果比较。默认使用固定随机权重，无需下载。
    - 在可信设备上加 `--require cuda`、`--require mps` 或 `--require cpu` 指定目标，再加 `--ocr-dir "<模型目录>/ocr"` 校验已有 48px 模型和字典并实际识别 `TEST`。指定加速器不可用时检查会失败。
 
+8. **发布演练**
+   - 运行 `uv run --locked python -m unittest test.test_release -v` 核对应用版本、锁文件、WiX 主版本与分片校验。手动运行 CI 会用实际安装包生成发布文件、校验和及说明，检查 `release` 日志中的每项 SHA-256 结果。
+   - 只有推送与应用版本匹配的 `v` 标签才创建草稿。发布前确认草稿包含 DMG、MSI、所有 CAB、AppImage 或其全部分片，以及 `SHA256SUMS.txt`。
+
 ## 二、真机手工验收（20~50 页真实漫画，含至少 2 个分卷）
 
 建议准备测试样本：至少包含 **1 个多卷 CBZ**、**1 个图片型 EPUB（含竖排/带透明通道或旋转 EXIF 图）**、以及 **1 个本地散图文件夹**。
