@@ -389,7 +389,7 @@ fn save_key_profile(app: tauri::AppHandle, input: SaveKeyProfile) -> Result<KeyP
             .filter(|value| !value.trim().is_empty())
             .ok_or("请输入 API Key")?;
         let profile = KeyProfile {
-            id: format!("{}-{}", provider, now),
+            id: format!("{provider}-{now}"),
             provider,
             label: label.to_string(),
             created_at: now,
@@ -1110,7 +1110,7 @@ fn spawn_backend_once(
     }
     let child = command
         .spawn()
-        .map_err(|error| format!("无法启动内置 Python 引擎 (路径 {:?})：{error}", python))?;
+        .map_err(|error| format!("无法启动内置 Python 引擎 (路径 {python:?})：{error}"))?;
     #[cfg(unix)]
     let pgid = child.id() as i32;
     #[cfg(windows)]
