@@ -26,6 +26,7 @@ os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "1.0")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from server.api import create_app
+from server.parent_process import wait_for_parent_exit
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -64,20 +65,6 @@ def build_app(args: argparse.Namespace):
     )
 
 
-def parent_alive(pid: int) -> bool:
-    """Whether the app that started the engine still runs (and is still its parent)."""
-    if os.getppid() != pid:
-        # Reparented: the app is gone even if its pid was reused.
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def watch_parent(pid: int, server, interval: float = 2.0, grace: float = 30.0) -> threading.Thread:
     """Shuts the engine down when the desktop app is gone.
 
@@ -87,8 +74,7 @@ def watch_parent(pid: int, server, interval: float = 2.0, grace: float = 30.0) -
     """
 
     def run() -> None:
-        while parent_alive(pid):
-            time.sleep(interval)
+        wait_for_parent_exit(pid, interval)
         print(f"[engine] the desktop app (pid {pid}) is gone; shutting down", flush=True)
         server.should_exit = True
         # A shutdown stuck behind work in progress must not leave the engine behind.
