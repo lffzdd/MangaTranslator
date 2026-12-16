@@ -81,6 +81,29 @@ jobs:
         run: uvx ruff@0.14.0 check
       - run: uv run --locked python -m compileall -q server manga_translator
       - run: uv run --locked python -m unittest discover -s test -v
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - name: Prepare production UI and headless Chromium
+        working-directory: front
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --only-shell chromium
+      - name: Exercise import, translation, comparison and export in Chromium
+        id: gui
+        timeout-minutes: 5
+        run: npm --prefix front run test:gui
+      - name: Save failed GUI screenshots
+        if: failure() && steps.gui.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gui-failure-${{ matrix.os }}
+          path: front/test-results/**/*.png
+          retention-days: 3
+          if-no-files-found: ignore
 
   rust:
     strategy:

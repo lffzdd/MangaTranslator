@@ -23,14 +23,22 @@
    npm --prefix front run typecheck
    npm --prefix front run build
    ```
-4. **Tauri / Rust 宿主测试**
+4. **Chromium 界面回归**
+   先用 `uv sync --locked` 准备 Python 环境。完成上一步前端构建后，从仓库根目录运行。首次运行或更新 Playwright 后需安装浏览器。
+   ```bash
+   npm --prefix front exec -- playwright install --only-shell chromium
+   npm --prefix front run test:gui
+   ```
+   - 三个平台均使用临时数据库和合成图片，检查导入错误恢复、整卷翻译、校对切换、CBZ 内容和刷新后的作品库。模拟模型与桌面凭据，无需真实 API Key。
+   - Playwright 失败时，CI 保留测试页面截图 3 天。原生文件对话框和各平台 WebView 仍需手动检查。
+5. **Tauri / Rust 宿主测试**
    ```bash
    cargo test --manifest-path src-tauri/Cargo.toml
    ```
 
 ---
 
-5. **安装包冷启动**
+6. **安装包冷启动**
    - 在 GitHub Actions 手动运行 CI，确认三个 `verify-install` 作业通过。测试机不检出源码，直接使用打包产物。
    - Windows 静默安装 MSI 和配套 CAB，验证后卸载。macOS 从 DMG 复制应用，卸载镜像后启动。Linux 解包 AppImage，在虚拟显示器下启动。
    - `--verify-install` 在桌面宿主就绪后复查引擎身份，检查正常关闭及端口释放。此项未覆盖界面操作、系统签名拦截或 FUSE 挂载，仍需真机验收。

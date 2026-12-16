@@ -8,6 +8,7 @@
     "dev": "react-router dev",
     "start": "react-router-serve ./build/server/index.js",
     "test": "vitest run",
+    "test:gui": "uv run --no-sync --project .. python ../scripts/test_gui.py",
     "typecheck": "react-router typegen && tsc",
     "api:types": "openapi-typescript ../resources/openapi.json --empty-objects-unknown -o app/api/schema.d.ts",
     "lint": "eslint ."
@@ -27,6 +28,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@iconify/react": "^5.2.0",
+    "@playwright/test": "1.66.0",
     "@react-router/dev": "^7.18.3",
     "@react-router/node": "^7.18.3",
     "@tailwindcss/vite": "^4.3.3",
