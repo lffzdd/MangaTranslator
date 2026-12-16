@@ -81,6 +81,8 @@ jobs:
         run: uvx ruff@0.14.0 check
       - run: uv run --locked python -m compileall -q server manga_translator
       - run: uv run --locked python -m unittest discover -s test -v
+      - name: Check four-page batch time and retained memory
+        run: uv run --locked python -m scripts.check_performance
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22

@@ -1339,9 +1339,27 @@ mod tests {
         });
         let data = std::env::temp_dir().join(format!("引擎 smoke {}", generate_nonce().unwrap()));
         fs::create_dir(&data).unwrap();
+        let started = std::time::Instant::now();
         let engine = spawn_backend_once(root, &python, &data.join("models"), &data).unwrap();
+        let elapsed = started.elapsed();
+        if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+            let mut summary = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .unwrap();
+            writeln!(
+                summary,
+                "Engine launch to authenticated health: {elapsed:.2?}"
+            )
+            .unwrap();
+        }
         verify_engine_lifecycle(engine).unwrap();
         fs::remove_dir_all(data).unwrap();
+        assert!(
+            elapsed.as_secs() < 60,
+            "Development engine startup took {elapsed:?}"
+        );
     }
 
     #[test]
