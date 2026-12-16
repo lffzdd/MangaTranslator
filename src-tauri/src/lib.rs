@@ -221,6 +221,12 @@ struct BackendProcess {
 }
 
 impl BackendProcess {
+    fn take_for_shutdown(&self) -> Option<ManagedBackend> {
+        let mut guard = self.slot.lock().ok()?;
+        guard.managed = false;
+        guard.process.take()
+    }
+
     fn new() -> Self {
         Self {
             slot: Mutex::new(BackendSlot {
@@ -1241,7 +1247,27 @@ async fn open_logs_window(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// Both the source test and the installed application exercise the same
+// authenticated handshake, shutdown path and port release.
+fn verify_engine_lifecycle(mut engine: ManagedBackend) -> Result<(), String> {
+    let port = engine.port;
+    // Stay alive across a parent-watch interval, beyond the first handshake.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    wait_for_engine(&mut engine.child, port, &engine.info.nonce)?;
+    engine.terminate_group();
+    match engine.child.try_wait().map_err(|e| e.to_string())? {
+        Some(status) if status.success() => {}
+        status => return Err(format!("Engine did not exit cleanly: {status:?}")),
+    }
+    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        return Err("Engine port still in use after shutdown".into());
+    }
+    Ok(())
+}
+
 pub fn run() {
+    let verify_install =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-install"));
     tauri::Builder::default()
         .manage(BackendProcess::new())
         .plugin(tauri_plugin_dialog::init())
@@ -1268,17 +1294,24 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Manga Translator")
-        .run(|app, event| match event {
+        .run(move |app, event| match event {
+            tauri::RunEvent::Ready if verify_install => {
+                let engine = app.state::<BackendProcess>().take_for_shutdown();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let result = engine
+                        .ok_or_else(|| "Engine was not started".to_string())
+                        .and_then(verify_engine_lifecycle);
+                    if let Err(error) = result {
+                        eprintln!("Installation check failed: {error}");
+                        app.exit(1);
+                    } else {
+                        app.exit(0);
+                    }
+                });
+            }
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
-                let process =
-                    app.state::<BackendProcess>()
-                        .slot
-                        .lock()
-                        .ok()
-                        .and_then(|mut guard| {
-                            guard.managed = false;
-                            guard.process.take()
-                        });
+                let process = app.state::<BackendProcess>().take_for_shutdown();
                 if let Some(mut process) = process {
                     process.terminate_group();
                 }
@@ -1302,19 +1335,8 @@ mod tests {
         });
         let data = std::env::temp_dir().join(format!("引擎 smoke {}", generate_nonce().unwrap()));
         fs::create_dir(&data).unwrap();
-        let mut engine = spawn_backend_once(root, &python, &data.join("models"), &data).unwrap();
-        let port = engine.port;
-        // Stay alive across a parent-watch interval, beyond the first handshake.
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        wait_for_engine(&mut engine.child, port, &engine.info.nonce).unwrap();
-        engine.terminate_group();
-        let status = engine
-            .child
-            .try_wait()
-            .unwrap()
-            .expect("engine still running");
-        assert!(status.success(), "engine did not exit cleanly: {status}");
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        let engine = spawn_backend_once(root, &python, &data.join("models"), &data).unwrap();
+        verify_engine_lifecycle(engine).unwrap();
         fs::remove_dir_all(data).unwrap();
     }
 
