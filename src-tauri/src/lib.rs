@@ -946,7 +946,8 @@ fn verified_runtime_digest(archive_path: &Path) -> Result<String, String> {
     }
     let mut source = open_runtime_archive(archive_path)?;
     let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 1024 * 1024];
+    // The Windows main thread can have only 1 MiB of stack in total.
+    let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let count = source
             .read(&mut buffer)
@@ -1088,6 +1089,9 @@ fn spawn_backend_once(
     // never reaches it: it watches this pid and exits once the app is gone.
     let parent_pid_text = std::process::id().to_string();
     let mut command = Command::new(python);
+    // AppImage's AppRun can point Python at its own usr/ tree. Let the
+    // selected interpreter locate its own standard library and packages.
+    command.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
     command.current_dir(root).env("MT_WEB_NONCE", &nonce).args([
         "server/main.py",
         "--host",
@@ -1459,10 +1463,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(runtime_archive_parts(&archive_path).unwrap().len(), 2);
-        assert_eq!(
-            verified_runtime_digest(&archive_path).unwrap(),
-            format!("{digest:x}")
-        );
+        // Test workers normally have more stack than the packaged Windows app.
+        let actual = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || verified_runtime_digest(&archive_path))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, format!("{digest:x}"));
         fs::remove_dir_all(base).unwrap();
     }
 
