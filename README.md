@@ -49,6 +49,14 @@ uv run --locked python -m unittest discover -s test -v
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
+After `uv sync --locked`, exercise the desktop host's engine launcher with
+temporary project data. This checks two authenticated health requests and
+confirms that shutdown releases the listening port. No API key is needed.
+
+```bash
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib tests::desktop_engine_lifecycle -- --ignored --exact
+```
+
 When the Python API contract changes, regenerate its checked-in frontend types:
 
 ```bash

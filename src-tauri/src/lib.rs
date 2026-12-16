@@ -1292,6 +1292,33 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires uv sync --locked at the repository root"]
+    fn desktop_engine_lifecycle() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let python = root.join(if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        });
+        let data = std::env::temp_dir().join(format!("引擎 smoke {}", generate_nonce().unwrap()));
+        fs::create_dir(&data).unwrap();
+        let mut engine = spawn_backend_once(root, &python, &data.join("models"), &data).unwrap();
+        let port = engine.port;
+        // Stay alive across a parent-watch interval, beyond the first handshake.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        wait_for_engine(&mut engine.child, port, &engine.info.nonce).unwrap();
+        engine.terminate_group();
+        let status = engine
+            .child
+            .try_wait()
+            .unwrap()
+            .expect("engine still running");
+        assert!(status.success(), "engine did not exit cleanly: {status}");
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires an interactive native credential service"]
     fn test_keyring_roundtrip() {
         let entry = keyring_entry("test-key-id").unwrap();
