@@ -1,11 +1,8 @@
 from typing import Optional, List
 
-import py3langid as langid
-
-from .common import *
+from .common import CommonTranslator, OfflineTranslator, VALID_LANGUAGES as VALID_LANGUAGES
 from .baidu import BaiduTranslator
 from .deepseek import DeepseekTranslator
-# from .google import GoogleTranslator
 from .youdao import YoudaoTranslator
 from .deepl import DeeplTranslator
 from .papago import PapagoTranslator
@@ -57,7 +54,6 @@ GPT_TRANSLATORS = {
 
 
 TRANSLATORS = {
-    # 'google': GoogleTranslator,
     Translator.youdao: YoudaoTranslator,
     Translator.baidu: BaiduTranslator,
     Translator.deepl: DeeplTranslator,
@@ -69,6 +65,7 @@ TRANSLATORS = {
     **GPT_TRANSLATORS,
     **OFFLINE_TRANSLATORS,
 }
+MAX_ONLINE_TRANSLATORS = 32
 translator_cache: dict[tuple, CommonTranslator] = {}
 
 def get_translator(key: Translator | str, *args, translator_config: Optional[TranslatorConfig] = None, **kwargs) -> CommonTranslator:
@@ -87,10 +84,18 @@ def get_translator(key: Translator | str, *args, translator_config: Optional[Tra
         system_prompt = str(getattr(translator_config, 'system_prompt', None) or '').strip()
         gpt_config = str(getattr(translator_config, 'gpt_config', None) or '')
         cache_key = (key, model, credential_handle, target_lang, temperature, system_prompt, gpt_config)
-    if not translator_cache.get(cache_key):
-        translator = TRANSLATORS[key]
-        translator_cache[cache_key] = translator(*args, **kwargs)
-    return translator_cache[cache_key]
+    # Dict insertion order gives LRU eviction without duplicating offline weights.
+    translator = translator_cache.pop(cache_key, None)
+    if translator is None:
+        translator = TRANSLATORS[key](*args, **kwargs)
+        if key not in OFFLINE_TRANSLATORS:
+            online = [entry for entry in translator_cache if entry[0] not in OFFLINE_TRANSLATORS]
+            if len(online) >= MAX_ONLINE_TRANSLATORS:
+                # Drop only the cache reference. An in-flight dispatch still owns its instance.
+                del translator_cache[online[0]]
+    translator_cache[cache_key] = translator
+    return translator
+
 
 prepare_selective_translator(get_translator)
 
@@ -101,46 +106,35 @@ async def prepare(chain: TranslatorChain, progress_callback=None, translator_con
         if isinstance(translator, OfflineTranslator):
             await translator.download(progress_callback=progress_callback)
 
-# TODO: Optionally take in strings instead of TranslatorChain for simplicity
-async def dispatch(chain: TranslatorChain, queries: List[str], translator_config: Optional[TranslatorConfig] = None, use_mtpe: bool = False, args:Optional[Context] = None, device: str = 'cpu') -> List[str]:
+async def dispatch(
+    chain: TranslatorChain,
+    queries: List[str],
+    translator_config: Optional[TranslatorConfig] = None,
+    use_mtpe: bool = False,
+    args: Optional[Context] = None,
+    device: str = "cpu",
+) -> List[str]:
     if not queries:
         return queries
 
-    if chain.target_lang is not None:
-        text_lang = ISO_639_1_TO_VALID_LANGUAGES.get(langid.classify('\n'.join(queries))[0])
-        translator = None
-        flag=0
-        for key, lang in chain.chain:           
-            #if text_lang == lang:
-                #translator = get_translator(key)
-            #if translator is None:
-            translator = get_translator(chain.translators[flag], translator_config=translator_config)
-            if isinstance(translator, OfflineTranslator):
-                await translator.load('auto', chain.langs[flag], device)
-                pass
-            if translator_config:
-                translator.parse_args(translator_config)
-            if key == "gemini_2stage" or key == "chatgpt_2stage":
-                queries = await translator.translate('auto', chain.langs[flag], queries, args)
-            else:
-                queries = await translator.translate('auto', chain.langs[flag], queries, use_mtpe)
-            await translator.unload(device)
-            flag+=1
-        return queries
-    if args is not None:
-        args['translations'] = {}
-    for key, tgt_lang in chain.chain:
+    unload_after_step = chain.target_lang is not None
+    record_steps = args is not None and not unload_after_step
+    if record_steps:
+        args["translations"] = {}
+    for key, target in chain.chain:
         translator = get_translator(key, translator_config=translator_config)
         if isinstance(translator, OfflineTranslator):
-            await translator.load('auto', tgt_lang, device)
-        if translator_config:
-            translator.parse_args(translator_config)
-        if key == "gemini_2stage" or key == "chatgpt_2stage":
-            queries = await translator.translate('auto', tgt_lang, queries, args)
-        else:
-            queries = await translator.translate('auto', tgt_lang, queries, use_mtpe)
-        if args is not None:
-            args['translations'][tgt_lang] = queries
+            await translator.load("auto", target, device)
+        try:
+            if translator_config:
+                translator.parse_args(translator_config)
+            two_stage = key in (Translator.gemini_2stage, Translator.chatgpt_2stage)
+            queries = await translator.translate("auto", target, queries, args if two_stage else use_mtpe)
+            if record_steps:
+                args["translations"][target] = queries
+        finally:
+            if unload_after_step:
+                await translator.unload(device)
     return queries
 
 
@@ -178,33 +172,6 @@ async def dispatch_batch(chain: TranslatorChain, batch_queries: List[List[str]],
         batch_results[batch_idx].append(result)
     
     return batch_results
-
-LANGDETECT_MAP = {
-    'zh-cn': 'CHS',
-    'zh-tw': 'CHT',
-    'cs': 'CSY',
-    'nl': 'NLD',
-    'en': 'ENG',
-    'fr': 'FRA',
-    'de': 'DEU',
-    'hu': 'HUN',
-    'it': 'ITA',
-    'ja': 'JPN',
-    'ko': 'KOR',
-    'pl': 'POL',
-    'pt': 'PTB',
-    'ro': 'ROM',
-    'ru': 'RUS',
-    'es': 'ESP',
-    'tr': 'TRK',
-    'uk': 'UKR',
-    'vi': 'VIN',
-    'ar': 'ARA',
-    'hr': 'HRV',
-    'th': 'THA',
-    'id': 'IND',
-    'tl': 'FIL'
-}
 
 async def unload(key: Translator):
     for cache_key in [item for item in translator_cache if item[0] == key]:

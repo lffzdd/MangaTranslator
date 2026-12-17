@@ -16,6 +16,7 @@ from typing import Optional, Any, List
 import py3langid as langid
 
 from .config import Config, Colorizer, Detector, Ocr, Translator, Renderer, Inpainter, Alignment, Direction, Upscaler
+from .text_rules import apply_dictionary, load_dictionary, matches_filter_text
 from .utils import (
     BASE_PATH,
     LANGUAGE_ORIENTATION_PRESETS,
@@ -62,83 +63,6 @@ class TranslationInterrupt(Exception):
     the translation.
     """
     pass
-
-def load_dictionary(dict_input):
-    dictionary = []
-    if not dict_input:
-        return dictionary
-
-    # If passed as a list of entries from JSON: [{"src": "...", "dst": "..."}, ...]
-    if isinstance(dict_input, list):
-        for idx, item in enumerate(dict_input, start=1):
-            if isinstance(item, dict):
-                src = item.get('src') or item.get('from') or ''
-                dst = item.get('dst') or item.get('to') or ''
-                if src:
-                    try:
-                        pattern = re.compile(re.escape(str(src)))
-                        dictionary.append((pattern, str(dst), idx))
-                    except Exception as e:
-                        logger.error(f'Invalid dictionary entry at index {idx}: {e}')
-            elif isinstance(item, (tuple, list)) and len(item) >= 2:
-                src, dst = str(item[0]), str(item[1])
-                if src:
-                    pattern = re.compile(re.escape(src))
-                    dictionary.append((pattern, dst, idx))
-        return dictionary
-
-    # If passed as a file path string
-    file_path = str(dict_input)
-    if not os.path.isabs(file_path) and not os.path.exists(file_path):
-        candidate = os.path.join(BASE_PATH, file_path)
-        if os.path.exists(candidate):
-            file_path = candidate
-
-    if os.path.exists(file_path):
-        with open(file_path, 'r', encoding='utf-8') as file:
-            for line_number, line in enumerate(file, start=1):
-                # Ignore empty lines and lines starting with '#' or '//'
-                if not line.strip() or line.strip().startswith('#') or line.strip().startswith('//'):
-                    continue
-                # Remove comment parts
-                line = line.split('#')[0].strip()
-                line = line.split('//')[0].strip()
-                # Split by | if available (standard format: src | dst), otherwise by space
-                if '|' in line:
-                    parts = [p.strip() for p in line.split('|', 1)]
-                else:
-                    parts = line.split()
-                if len(parts) == 1:
-                    # If there is only the left part, the right part defaults to an empty string, meaning delete the left part
-                    pattern = re.compile(re.escape(parts[0]))
-                    dictionary.append((pattern, '', line_number))
-                elif len(parts) == 2:
-                    # If both left and right parts are present, perform the replacement
-                    pattern = re.compile(re.escape(parts[0]))
-                    dictionary.append((pattern, parts[1], line_number))
-                else:
-                    logger.error(f'Invalid dictionary entry at line {line_number}: {line.strip()}')
-    return dictionary
-
-def apply_dictionary(text, dictionary):
-    if not text:
-        return text
-    for pattern, value, line_number in dictionary:
-        original_text = text  
-        text = pattern.sub(value, text)
-        if text != original_text:  
-            logger.info(f'Line {line_number}: Replaced "{original_text}" with "{text}" using pattern "{pattern.pattern}" and value "{value}"')
-    return text
-
-def matches_filter_text(filter_pat, text: str) -> bool:
-    if not filter_pat or not text:
-        return False
-    try:
-        if hasattr(filter_pat, 'search'):
-            return bool(filter_pat.search(text))
-        return bool(re.search(filter_pat, text))
-    except Exception:
-        return False
 
 class MangaTranslator:
     verbose: bool
@@ -1028,18 +952,7 @@ class MangaTranslator:
             logger.info(f'Processing translation batch {i//batch_size + 1}/{(total_contexts + batch_size - 1)//batch_size}')
             
             # 收集当前批次的所有文本
-            all_texts = []
-            batch_text_mapping = []  # 记录每个文本属于哪个context和region
-            
-            for ctx_idx, (ctx, config) in enumerate(batch):
-                if not ctx.text_regions:
-                    continue
-                    
-                region_start_idx = len(all_texts)
-                for region_idx, region in enumerate(ctx.text_regions):
-                    all_texts.append(region.text)
-                    batch_text_mapping.append((ctx_idx, region_idx))
-                
+            all_texts = [region.text for ctx, _ in batch for region in (ctx.text_regions or [])]
             if not all_texts:
                 # 当前批次没有需要翻译的文本
                 results.extend(batch)
@@ -1180,8 +1093,12 @@ class MangaTranslator:
                 # 过滤逻辑（简化版本，保留主要过滤条件）
                 for ctx, config in batch:
                     if ctx.text_regions:
+                        # Apply the page's dictionary once, after any retry has replaced the translation.
+                        rules = config.translator.post_dict
+                        dictionary = load_dictionary(self.post_dict if rules is None else rules)
                         new_text_regions = []
                         for region in ctx.text_regions:
+                            region.translation = apply_dictionary(region.translation, dictionary)
                             should_filter = False
                             filter_reason = ""
 
@@ -1477,22 +1394,6 @@ class MangaTranslator:
                     region.translation = region.translation.replace(v[1], v[0])
 
         # 注意：翻译结果的保存移动到了translate方法的最后，确保保存的是最终结果
-
-        # 应用后字典
-        post_dict = load_dictionary(self.post_dict)
-        post_replacements = []  
-        for region in ctx.text_regions:  
-            original = region.translation  
-            region.translation = apply_dictionary(region.translation, post_dict)
-            if original != region.translation:  
-                post_replacements.append(f"{original} => {region.translation}")  
-
-        if post_replacements:  
-            logger.info("Post-translation replacements:")  
-            for replacement in post_replacements:  
-                logger.info(replacement)  
-        else:  
-            logger.info("No post-translation replacements made.")
 
         # 单个region幻觉检测
         failed_regions = []

@@ -60,16 +60,14 @@ class SelectiveOfflineTranslator(OfflineTranslator):
     async def _load(self, from_lang: str, to_lang: str, device: str):
         pass
 
+    async def unload(self, device: str | None = None):
+        self._cached_load_params = None
+        if self._real_translator is not None:
+            await self._real_translator.unload(device)
+            self._real_translator = None
+
     async def _unload(self):
-        pass
+        await self.unload()
 
     async def _infer(self, from_lang: str, to_lang: str, queries: List[str]) -> List[str]:
         pass
-
-# class SelectiveBigOfflineTranslator(SelectiveOfflineTranslator):
-#     def select_translator(self, from_lang: str, to_lang: str) -> OfflineTranslator:
-#         if from_lang != 'auto':
-#             sugoi_translator = get_translator('sugoi')
-#             if sugoi_translator.supports_languages(from_lang, to_lang):
-#                 return sugoi_translator
-#         return get_translator('m2m100_big')
