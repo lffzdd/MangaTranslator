@@ -31,7 +31,7 @@ import type { DetectionTrace } from "./StepInside";
 import { sampleFile } from "./PipelineSample";
 import type { LabRequest } from "./PlaygroundView";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
-import { SETTING_GROUPS, changedKeys } from "@/screens/settings/schema";
+import { ENGINE_STAGE, STAGE_ORDER, STOP_STAGES, firstAffectedStage, stageOfPhase, RUN_STEPS } from "./trialStages";
 import { credentialFor } from "@/utils/credentials";
 import { getAvailableModels } from "@/utils/modelService";
 import { needsManagedKey } from "@/config";
@@ -42,7 +42,7 @@ import { addUserPreset, loadUserPresets, USER_PRESETS_CHANGED_EVENT } from "@/ut
 import { buildConfigPayload } from "@/utils/translationConfig";
 import { BUILTIN_PRESETS } from "@/screens/settings/presets";
 import { TrialSettings, describeChanges, type SettingChange } from "./TrialSettings";
-import { StepTimes, TrialRunCard, stageOfPhase, type LiveRun } from "./TrialRunCard";
+import { StepTimes, TrialRunCard, type LiveRun } from "./TrialRunCard";
 import {
   deleteLabTrials,
   fingerprint,
@@ -96,47 +96,6 @@ interface Snapshot {
   rerun?: { from: StageId; parentLabel: string; continues?: boolean };
   /** Set when the trial stopped after this step; it can be continued. */
   stoppedAfter?: StageId;
-}
-
-/**
- * The engine's name for each step a trial can be rerun from (the steps before
- * it are reused) or stop after (the trial can be continued later).
- */
-const ENGINE_STAGE: Partial<Record<StageId, string>> = {
-  detect: "detection",
-  ocr: "ocr",
-  merge: "merge",
-  translate: "translation",
-  mask: "mask",
-  inpaint: "inpainting",
-  render: "render",
-};
-/** Steps a trial can stop after. */
-const STOP_STAGES: StageId[] = ["detect", "ocr", "merge", "translate", "mask", "inpaint"];
-const STAGE_ORDER: StageId[] = ["prepare", "detect", "ocr", "merge", "translate", "mask", "inpaint", "render"];
-const ENGINE_PHASES: Record<StageId, string[]> = {
-  prepare: ["decode", "preprocessing"],
-  detect: ["detection"],
-  ocr: ["ocr"],
-  merge: ["text_merge"],
-  translate: ["translation"],
-  mask: ["mask"],
-  inpaint: ["inpainting"],
-  render: ["rendering"],
-};
-
-/**
- * The earliest step a change of settings affects, or null when nothing that
- * changes the picture differs (运行速度 settings never do).
- */
-function firstAffectedStage(settings: TranslationSettings, previous: TranslationSettings): StageId | null {
-  const changed = changedKeys(settings, previous);
-  let first: StageId | null = null;
-  for (const group of SETTING_GROUPS) {
-    if (!group.stage || !group.rows.some((row) => changed.has(row.key))) continue;
-    if (first === null || STAGE_ORDER.indexOf(group.stage) < STAGE_ORDER.indexOf(first)) first = group.stage;
-  }
-  return first;
 }
 
 /** A copy of a picture held in memory (see the restore below). */
@@ -868,7 +827,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       // 5. Create new snapshot
       if (resumeOf) {
         // Steps before the start were reused: keep their times.
-        const reused = STAGE_ORDER.slice(0, startIndex).flatMap((stage) => ENGINE_PHASES[stage]);
+        const reused = RUN_STEPS.slice(0, startIndex).flatMap((step) => step.phases);
         const earlier = Object.fromEntries(
           Object.entries(resumeOf.phaseBreakdown).filter(([phase]) => reused.includes(phase) && phase !== "decode"),
         );

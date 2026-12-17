@@ -1,20 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
-
-/** The steps a trial runs, in order, with the engine phases that make them up. */
-export const RUN_STEPS: Array<{ stage: StageId; phases: string[] }> = [
-  { stage: "prepare", phases: ["decode", "preprocessing"] },
-  { stage: "detect", phases: ["detection"] },
-  { stage: "ocr", phases: ["ocr"] },
-  { stage: "merge", phases: ["text_merge"] },
-  { stage: "translate", phases: ["translation"] },
-  { stage: "mask", phases: ["mask"] },
-  { stage: "inpaint", phases: ["inpainting"] },
-  { stage: "render", phases: ["rendering"] },
-];
-
-export const stageOfPhase = (phase: string): StageId | null => RUN_STEPS.find((step) => step.phases.includes(phase))?.stage ?? null;
+import { RUN_STEPS } from "./trialStages";
 
 /** A trial while it runs, as the job's events report it. */
 export interface LiveRun {
