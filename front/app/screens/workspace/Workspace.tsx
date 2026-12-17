@@ -299,6 +299,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   }, [volumes, activeVolumeId, kinds, otherKinds]);
 
   // ---- Virtualized grid
+  const gridVisible = proofIndex === null;
   const gridRef = useRef<HTMLDivElement>(null);
   const [gridBox, setGridBox] = useState({ width: 1000, height: 800, top: 0 });
   useEffect(() => {
@@ -310,7 +311,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     observer.observe(el);
     return () => observer.disconnect();
     // The grid element is replaced when the proofreading view closes.
-  }, [proofIndex === null]);
+  }, [gridVisible]);
   const columns = Math.max(2, Math.floor((gridBox.width + GRID_GAP) / (MIN_CARD + GRID_GAP)));
   const cardWidth = (gridBox.width - (columns - 1) * GRID_GAP) / columns;
   const rowHeight = (cardWidth - 16) * (4 / 3) + CARD_CHROME + GRID_GAP;

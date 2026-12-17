@@ -625,7 +625,7 @@ export const App: React.FC = () => {
     // The engine's SQLite store is the only project repository; legacy
     // IndexedDB data is not migrated. Re-import comics to use them.
     if (backend.status === "ready") configureEngineRepository(backend);
-  }, [backendSessionKey]);
+  }, [backend]);
 
   return (
     <SettingsProvider backendSessionKey={backendSessionKey}>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { Select } from "@/ui/Select";
 import { Icon } from "@iconify/react";
@@ -232,41 +232,6 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     window.addEventListener(USER_PRESETS_CHANGED_EVENT, reload);
     return () => window.removeEventListener(USER_PRESETS_CHANGED_EVENT, reload);
   }, []);
-  useEffect(() => {
-    if (!request) return;
-    if ("page" in request) {
-      // From 多页跑分: that page, with that run's settings on the left.
-      const { page, settings, settingsName } = request;
-      carryRef.current = true;
-      setBaseline({ id: "carried", name: settingsName, settings });
-      setTrial(settings);
-      setTrialCredential(null);
-      const { projectId, volumeId } = pickRef.current;
-      if (page.projectId !== projectId) {
-        pendingPickRef.current = { volumeId: page.volumeId, pageId: page.pageId };
-        setSelectedProjectId(page.projectId);
-      } else if (page.volumeId && page.volumeId !== volumeId) {
-        pendingPickRef.current = { volumeId: page.volumeId, pageId: page.pageId };
-        setSelectedVolumeId(page.volumeId);
-      }
-      void hydrateSourceFromPage(page.pageId, page.name);
-      return;
-    }
-    setSettingsFocus({ stage: request.stage, nonce: request.nonce });
-    if (!request.withSample) return;
-    let alive = true;
-    void sampleFile()
-      .then((file) => {
-        if (!alive) return;
-        setSourceFile(file);
-        setSourceFileName(file.name);
-        setSelectedPageId("");
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [request]);
   const trialTranslator = trial.translator;
   const trialModel = trial.llmModel ?? "";
   const pipelineMode = trial.pipelineMode ?? "translate";
@@ -369,13 +334,71 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
   useEffect(() => writePreference(DETECT_VIEW_KEY, stepView.detectView), [stepView.detectView]);
   const [sliderPosition, setSliderPosition] = useState<number>(50); // 0 - 100%
 
+  // An earlier page fetch must not replace a newer page, file or trial.
+  const sourceRevision = useRef(0);
+  const requestedSource = useRef(false);
+  const hydrateSourceFromPage = useCallback(async (pageId: string, fallbackName: string) => {
+    const revision = ++sourceRevision.current;
+    setSelectedPageId(pageId);
+    setSourceFileName(fallbackName);
+    if (backend.status !== "ready") return;
+    try {
+      const blob = await fetchPageBlob(backend, pageId, "original");
+      if (revision !== sourceRevision.current) return;
+      setSourceFile(new File([blob], fallbackName, { type: blob.type || "image/png" }));
+    } catch (err: unknown) {
+      if (revision !== sourceRevision.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setRunError(`无法加载原图: ${msg}`);
+    }
+  }, [backend]);
+
+  useEffect(() => {
+    if (!request) return;
+    if ("page" in request || request.withSample) requestedSource.current = true;
+    if ("page" in request) {
+      // From 多页跑分: that page, with that run's settings on the left.
+      const { page, settings, settingsName } = request;
+      carryRef.current = true;
+      setBaseline({ id: "carried", name: settingsName, settings });
+      setTrial(settings);
+      setTrialCredential(null);
+      const { projectId, volumeId } = pickRef.current;
+      if (page.projectId !== projectId) {
+        pendingPickRef.current = { volumeId: page.volumeId, pageId: page.pageId };
+        setSelectedProjectId(page.projectId);
+      } else if (page.volumeId && page.volumeId !== volumeId) {
+        pendingPickRef.current = { volumeId: page.volumeId, pageId: page.pageId };
+        setSelectedVolumeId(page.volumeId);
+      }
+      void hydrateSourceFromPage(page.pageId, page.name);
+      return;
+    }
+    setSettingsFocus({ stage: request.stage, nonce: request.nonce });
+    if (!request.withSample) return;
+    let alive = true;
+    const revision = ++sourceRevision.current;
+    void sampleFile()
+      .then((file) => {
+        if (!alive || revision !== sourceRevision.current) return;
+        setSourceFile(file);
+        setSourceFileName(file.name);
+        setSelectedPageId("");
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [request, hydrateSourceFromPage]);
+
   // Track created blob URLs for cleanup
   const blobUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    const urls = blobUrlsRef.current;
     return () => {
-      blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      blobUrlsRef.current.clear();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
     };
   }, []);
 
@@ -401,13 +424,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           // keep in-memory copies instead.
           trial.source = await inMemory(trial.source);
           trial.result = await inMemory(trial.result);
+          if (!alive) return;
           const url = (blob: Blob | null | undefined) => {
-            if (!blob) return null;
+            if (!alive || !blob) return null;
             const made = URL.createObjectURL(blob);
             blobUrlsRef.current.add(made);
             return made;
           };
           const steps = meta.steps ? await stepsFromFiles(meta.steps, trial.files, url) : null;
+          if (!alive) {
+            if (steps?.maskOverlayUrl) URL.revokeObjectURL(steps.maskOverlayUrl);
+            return;
+          }
           if (steps?.maskOverlayUrl) blobUrlsRef.current.add(steps.maskOverlayUrl);
           restored.push({
             ...meta,
@@ -424,10 +452,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
         // A version run before these loaded stays on top.
         setSnapshots((current) => [...current, ...restored.filter((r) => !current.some((c) => c.id === r.id))]);
         // Open the page worked on last, unless a page was asked for.
-        if (restored.length > 0 && !(request && ("page" in request || request.withSample))) openRecordPage(restored[0]);
+        if (restored.length > 0 && !requestedSource.current) openRecordPage(restored[0]);
         setRestored(true);
       })
       .catch((error) => {
+        if (!alive) return;
         console.warn("Could not load earlier lab records:", error);
         setRestored(true);
       });
@@ -443,11 +472,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       return;
     }
     const url = URL.createObjectURL(sourceFile);
-    blobUrlsRef.current.add(url);
     setSourcePreviewUrl(url);
     return () => {
       URL.revokeObjectURL(url);
-      blobUrlsRef.current.delete(url);
     };
   }, [sourceFile]);
 
@@ -479,6 +506,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     if (!selectedProjectId) return;
     if (projectVolumes.length > 0 && !selectedVolumeId) return;
     let cancelled = false;
+    const initialRevision = sourceRevision.current;
     setIsLoadingPages(true);
     void loadProjectPagesDB(selectedProjectId, selectedVolumeId || undefined, {
       includeThumbnails: false,
@@ -498,7 +526,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           // Opening a record: its picture is already in place.
           pendingPickRef.current = null;
           setSelectedPageId(qFiles.some((f) => f.id === pending.pageId) ? pending.pageId : "");
-        } else if (qFiles.length > 0) {
+        } else if (qFiles.length > 0 && initialRevision === sourceRevision.current) {
           void hydrateSourceFromPage(qFiles[0].id, qFiles[0].file.name);
         }
       })
@@ -508,19 +536,14 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     return () => {
       cancelled = true;
     };
-  }, [selectedProjectId, selectedVolumeId, projectVolumes.length]);
+  }, [selectedProjectId, selectedVolumeId, projectVolumes.length, hydrateSourceFromPage]);
 
-  const hydrateSourceFromPage = async (pageId: string, fallbackName: string) => {
-    setSelectedPageId(pageId);
-    setSourceFileName(fallbackName);
-    if (backend.status !== "ready") return;
-    try {
-      const blob = await fetchPageBlob(backend, pageId, "original");
-      setSourceFile(new File([blob], fallbackName, { type: blob.type || "image/png" }));
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setRunError(`无法加载原图: ${msg}`);
-    }
+  const selectLocalFile = (file: File) => {
+    requestedSource.current = true;
+    sourceRevision.current++;
+    setSourceFile(file);
+    setSourceFileName(file.name);
+    setSelectedPageId("");
   };
 
   // Handle local file drop
@@ -528,24 +551,21 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
     if (files.length > 0) {
-      setSourceFile(files[0]);
-      setSourceFileName(files[0].name);
-      setSelectedPageId("");
+      selectLocalFile(files[0]);
     }
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (files && files.length > 0) {
-      setSourceFile(files[0]);
-      setSourceFileName(files[0].name);
-      setSelectedPageId("");
+      selectLocalFile(files[0]);
     }
   };
 
   const handlePickProjectPage = (pageId: string) => {
     const target = projectPages.find((p) => p.id === pageId);
     if (target) {
+      requestedSource.current = true;
       void hydrateSourceFromPage(pageId, target.file.name);
     }
   };
@@ -573,6 +593,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     } else {
       setSelectedPageId("");
     }
+    requestedSource.current = true;
+    sourceRevision.current++;
     setSourceFile(version.source);
     setSourceFileName(ref?.name ?? "图片");
   }

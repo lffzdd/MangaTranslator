@@ -97,7 +97,7 @@ type Painter = (out: Uint8ClampedArray, maps: Uint8ClampedArray[], width: number
 const MapCanvas: React.FC<{
   width: number;
   height: number;
-  sources: string[];
+  sources: [string] | [string, string];
   paint: Painter;
   /** Repaints when this changes (the painter is a new function every render). */
   version?: string | number;
@@ -107,28 +107,32 @@ const MapCanvas: React.FC<{
   const ref = useRef<HTMLCanvasElement>(null);
   const [maps, setMaps] = useState<Uint8ClampedArray[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const key = sources.join("|");
+  const [primary, overlay] = sources;
+  const painter = useRef(paint);
+  useEffect(() => {
+    painter.current = paint;
+  }, [paint]);
 
   useEffect(() => {
     let alive = true;
     setMaps(null);
     setFailed(false);
-    Promise.all(sources.map(loadImage))
+    Promise.all((overlay === undefined ? [primary] : [primary, overlay]).map(loadImage))
       .then((images) => alive && setMaps(images.map((image) => pixels(image, width, height))))
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
     };
-  }, [key, width, height]);
+  }, [primary, overlay, width, height]);
 
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas || !maps) return;
     const context = canvas.getContext("2d")!;
     const image = context.createImageData(width, height);
-    paint(image.data, maps, width, height);
+    painter.current(image.data, maps, width, height);
     context.putImageData(image, 0, 0);
-  }, [maps, version]);
+  }, [maps, version, width, height]);
 
   if (failed) return <p className="m-0 p-6 text-center text-[13px] text-ink2">图没能加载出来。</p>;
   // The frame shrinks to the canvas, so overlays drawn over it line up with it.

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileStatus, QueuedFile } from "@/types";
 import {
   fetchPageBlob,
@@ -184,7 +184,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
   const imageUrl = useObjectUrl(shownBlob);
 
   const doc = load.state === "ready" ? load.doc : null;
-  const regions = doc?.regions ?? [];
+  const regions = useMemo(() => doc?.regions ?? [], [doc?.regions]);
   const selected = regions.find((region) => region.id === selectedId) ?? null;
   const editable = Boolean(doc?.editable) && !busy;
 

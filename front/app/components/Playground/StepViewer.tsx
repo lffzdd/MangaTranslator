@@ -128,7 +128,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
       // The lab stays mounted while another section is shown.
       if (!rootRef.current?.offsetParent) return;
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [role=listbox]")) return;
-      if (event.key === "ArrowRight") pick((i) => Math.min(viewSteps.length - 1, i + 1));
+      if (event.key === "ArrowRight") pick((i) => Math.min(latest.current.viewSteps.length - 1, i + 1));
       if (event.key === "ArrowLeft") pick((i) => Math.max(0, i - 1));
     };
     window.addEventListener("keydown", onKey);
