@@ -14,6 +14,7 @@ import io
 import logging
 import math
 import time
+from pathlib import Path
 from typing import Callable
 
 log = logging.getLogger(__name__)
@@ -23,18 +24,22 @@ log = logging.getLogger(__name__)
 #: 8 MP scan, 13 MB for a 2 MP page while it waits for translation.
 HELD_BYTES_PER_PIXEL = 7
 RECHECK_SECONDS = 1.0
+UNKNOWN_PAGE_COST = 64 * 1024**2
 
 
-def page_cost(source: bytes) -> int:
+def page_cost(source: bytes | Path) -> int:
     """Memory one page holds while it is in the pipeline, from its image header."""
     try:
         from PIL import Image
 
-        with Image.open(io.BytesIO(source)) as image:
+        # File-backed pages can be large. Let Pillow read the header before
+        # admission instead of allocating the entire compressed file twice.
+        size = source.stat().st_size if isinstance(source, Path) else len(source)
+        with Image.open(source if isinstance(source, Path) else io.BytesIO(source)) as image:
             width, height = image.size
-        return width * height * HELD_BYTES_PER_PIXEL + len(source)
+        return width * height * HELD_BYTES_PER_PIXEL + size
     except Exception:
-        return 64 * 1024**2  # unreadable header: count it as a large page
+        return UNKNOWN_PAGE_COST  # unreadable header: count it as a large page
 
 
 def default_room(share: float | None = None) -> int | None:

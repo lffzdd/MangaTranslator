@@ -6,10 +6,16 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
+from server.admission import AdmissionGate, UNKNOWN_PAGE_COST, page_cost
 from server.credentials import CredentialVault
 from server.memory_budget import share_for
+from server.pipeline_types import JobConfig, PageOutput, PipelinePolicy
+from server.storage import LAB_PROJECT_ID, Storage
+
+if TYPE_CHECKING:
+    from server.pipeline import PipelineRunner
 
 #: A page this long in one step gets a line in the log, then one a minute.
 SLOW_STEP_SECONDS = 30
@@ -27,14 +33,6 @@ _STEP_LABELS = {
 }
 
 
-def _source_cost(path: Any) -> int:
-    from server.admission import page_cost
-
-    with open(path, "rb") as handle:
-        head = handle.read()
-    return page_cost(head)
-
-
 def _log_release_failure(task: "asyncio.Task[Any]") -> None:
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).warning("could not release memory after a job", exc_info=task.exception())
@@ -42,8 +40,6 @@ def _log_release_failure(task: "asyncio.Task[Any]") -> None:
 
 def slow_step_message(position: int, phase: str, waited: float) -> str:
     return f"第 {position} 页在「{_STEP_LABELS.get(phase, phase)}」这一步已经 {int(waited)} 秒"
-from server.pipeline import JobConfig, PageOutput, PipelinePolicy, PipelineRunner
-from server.storage import LAB_PROJECT_ID, Storage
 
 
 TERMINAL_STATES = {"canceled", "completed", "failed", "interrupted"}
@@ -117,7 +113,6 @@ class JobManager:
         self.storage = storage
         self.vault = vault
         self.pipeline = pipeline
-        from server.admission import AdmissionGate
         #: Lets pages into the pipeline by memory; shared by every job.
         self.admission = AdmissionGate()
         # Upper bound for how long pause waits for in-flight pages to park.
@@ -552,11 +547,9 @@ class JobManager:
 
     def _page_cost(self, page_id: str) -> int:
         try:
-            return _source_cost(self.storage.read_page_file(page_id, "original"))
+            return page_cost(self.storage.read_page_file(page_id, "original"))
         except Exception:
-            from server.admission import page_cost
-
-            return page_cost(b"")
+            return UNKNOWN_PAGE_COST
 
     async def _emit(
         self,

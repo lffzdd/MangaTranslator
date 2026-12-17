@@ -1,6 +1,8 @@
 import asyncio
 import io
+import tempfile
 import unittest
+from pathlib import Path
 
 from server.admission import AdaptiveLimiter, AdmissionGate, is_rate_limited, page_cost
 
@@ -43,7 +45,14 @@ class AdmissionGateTest(unittest.IsolatedAsyncioTestCase):
 
         buffer = io.BytesIO()
         Image.new("RGB", (1000, 2000)).save(buffer, format="PNG")
-        self.assertGreaterEqual(page_cost(buffer.getvalue()), 1000 * 2000 * 7)
+        raw = buffer.getvalue()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "page.png"
+            source.write_bytes(raw)
+            self.assertEqual(page_cost(source), 1000 * 2000 * 7 + len(raw))
+            self.assertEqual(page_cost(raw), page_cost(source))
+            source.unlink()
+            self.assertEqual(page_cost(source), page_cost(b""))
 
 
 class AdaptiveLimiterTest(unittest.IsolatedAsyncioTestCase):

@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from server.credentials import CredentialHandleError, CredentialVault
-from server.pipeline import JobConfig
+from server.pipeline_types import JobConfig
 
 SAMPLE_TEXT = "こんにちは、はじめまして。"
 TIMEOUT_SECONDS = 45

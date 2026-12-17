@@ -1,5 +1,6 @@
 """Repeat the four-page API scenario in one process to catch large regressions."""
 
+import argparse
 import gc
 import os
 from pathlib import Path
@@ -25,13 +26,18 @@ def batch() -> float:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batches", type=int, default=5, help="Repeated four-page runs after warmup")
+    batches = parser.parse_args().batches
+    if batches < 3:
+        parser.error("--batches must be at least 3 for the rolling median")
     process = psutil.Process()
     batch()  # Exclude lazy imports and cache initialization.
     gc.collect()
     baseline = process.memory_info().rss
     times = []
     retained = []
-    for _ in range(5):
+    for _ in range(batches):
         times.append(batch())
         gc.collect()
         retained.append((process.memory_info().rss - baseline) / 2**20)
@@ -40,7 +46,7 @@ def main() -> None:
     growth = median(retained[-3:])
     report = (
         f"### {platform.system()} four-page API benchmark (synthetic translation)\n"
-        f"- Median of five batches: {seconds:.3f} s\n"
+        f"- Median of {batches} batches: {seconds:.3f} s\n"
         f"- Warm RSS: {baseline / 2**20:.1f} MiB\n"
         f"- Retained RSS delta after each batch (MiB): {', '.join(f'{v:.1f}' for v in retained)}\n"
     )
