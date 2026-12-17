@@ -2,8 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { DictionaryEntry } from "@/types";
 import type { RulesTab } from "./types";
-import { TerminologyTab } from "./TerminologyTab";
-import { OcrCorrectionTab } from "./OcrCorrectionTab";
+import { DictionaryTab } from "./DictionaryTab";
 import { FilterBlacklistTab } from "./FilterBlacklistTab";
 
 import { useSettings } from "@/context/SettingsContext";
@@ -154,10 +153,10 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-6">
           {activeTab === "post_dict" && (
-            <TerminologyTab entries={postDict} onChange={onUpdatePostDict} />
+            <DictionaryTab stage="post" entries={postDict} onChange={onUpdatePostDict} />
           )}
           {activeTab === "pre_dict" && (
-            <OcrCorrectionTab entries={preDict} onChange={onUpdatePreDict} />
+            <DictionaryTab stage="pre" entries={preDict} onChange={onUpdatePreDict} />
           )}
           {activeTab === "filter_text" && (
             <FilterBlacklistTab filterText={filterText} onChange={onUpdateFilterText} />

@@ -26,8 +26,7 @@ class ReleaseTests(unittest.TestCase):
         for name in ("package.json", "front/package.json", "front/package-lock.json"):
             self.assertEqual(manifest(name)["version"], version, name)
         packages = manifest("front/package-lock.json")["packages"]
-        for key in ("", ".."):
-            self.assertEqual(packages[key]["version"], version)
+        self.assertEqual(packages[""]["version"], version)
         self.assertEqual(manifest("src-tauri/Cargo.toml")["package"]["version"], version)
         self.assertEqual(manifest("pyproject.toml")["project"]["version"], version)
         for lock, name in (("src-tauri/Cargo.lock", "manga-translator"), ("uv.lock", "manga-image-translator")):

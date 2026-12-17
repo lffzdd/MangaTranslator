@@ -14,13 +14,11 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@headlessui/react": "^2.2.0",
     "@heroicons/react": "^2.2.0",
     "@iconify-json/carbon": "^1.2.27",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7.3",
     "fflate": "^0.8.3",
-    "manga-translator": "file:..",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router": "^7.18.3"
