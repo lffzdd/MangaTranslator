@@ -9,7 +9,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -273,12 +273,14 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        yield
-        await jobs.shutdown()
-        if hasattr(runner, "close"):
-            await runner.close()
-        vault.clear()
-        storage.close()
+        # Unwind in reverse order, even if a shutdown step fails.
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(storage.close)
+            cleanup.callback(vault.clear)
+            if hasattr(runner, "close"):
+                cleanup.push_async_callback(runner.close)
+            cleanup.push_async_callback(jobs.shutdown)
+            yield
 
     app = FastAPI(title="MangaTranslator Engine", version="1.0", lifespan=lifespan)
     app.state.storage = storage
@@ -347,7 +349,7 @@ def create_app(
         return {"modelIdleSeconds": getattr(runner, "model_idle_seconds", payload.modelIdleSeconds)}
 
     @app.post("/v1/system/reveal-file")
-    async def reveal_file(payload: RevealFilePayload):
+    def reveal_file(payload: RevealFilePayload):
         import subprocess
         import sys
         target = Path(payload.path).resolve()

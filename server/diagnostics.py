@@ -102,7 +102,7 @@ def generate_heuristic_diagnosis(
             )
             recommended_patch["maxConcurrency"] = 2
         recommendations.append(
-            "- **选用高响应模型**：若使用云端大模型，推荐选用轻量极速模型（如 `gemini-1.5-flash`、`gpt-4o-mini` 或 Groq），其首字输出速度远优于重型模型。"
+            "- **选用高响应模型**：若使用云端大模型，推荐选用轻量极速模型（如 `gemini-flash-lite-latest`、`gpt-4o-mini` 或 Groq），其首字输出速度远优于重型模型。"
         )
 
     elif top_phase in ("inpainting", "detection", "ocr"):
@@ -263,27 +263,28 @@ async def generate_ai_diagnosis(
                     or "http://localhost:11434/v1"
                 )
 
-            client = openai.AsyncOpenAI(api_key=credential.secret, base_url=base_url, timeout=20.0)
-            chat_completion = await client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {"role": "system", "content": "You are a professional system performance advisor for a manga translation engine."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.3,
-            )
-            ai_response_text = chat_completion.choices[0].message.content or ""
+            async with openai.AsyncOpenAI(api_key=credential.secret, base_url=base_url, timeout=20.0) as client:
+                chat_completion = await client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": "You are a professional system performance advisor for a manga translation engine."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.3,
+                )
+                ai_response_text = chat_completion.choices[0].message.content or ""
 
         elif provider == "gemini":
             from google import genai
 
-            client = genai.Client(api_key=credential.secret)
-            model_name = metrics.get("model") or "gemini-1.5-flash"
-            response = await client.aio.models.generate_content(
-                model=model_name,
-                contents=prompt,
-            )
-            ai_response_text = response.text or ""
+            model_name = metrics.get("model") or "gemini-flash-lite-latest"
+            with genai.Client(api_key=credential.secret) as client:
+                async with client.aio as aio:
+                    response = await aio.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                    )
+                    ai_response_text = response.text or ""
 
         if ai_response_text.strip():
             return {

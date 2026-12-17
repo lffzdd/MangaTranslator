@@ -46,11 +46,18 @@ class Storage:
         self._thumb_state_lock = threading.Lock()
         self._thumb_inflight: set[tuple[str, str]] = set()
         self._thumb_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumbnail-warmup")
-        self._configure()
-        self._migrate()
+        try:
+            self._configure()
+            self._migrate()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
-        self._closed = True
+        with self._thumb_state_lock:
+            self._closed = True
+            # Cancelled batches never reach their worker's finally block.
+            self._thumb_inflight.clear()
         self._thumb_executor.shutdown(wait=True, cancel_futures=True)
         with self._lock:
             self._connection.close()
@@ -800,10 +807,12 @@ class Storage:
 
     def warm_thumbnails_for_pages(self, page_ids: Sequence[str], variant: str = "original") -> None:
         """Deduplicated, bounded thumbnail preheat using a small worker pool."""
-        if not page_ids or self._closed:
+        if not page_ids:
             return
         to_submit: list[str] = []
         with self._thumb_state_lock:
+            if self._closed:
+                return
             for pid in page_ids:
                 key = (pid, variant)
                 if key not in self._thumb_inflight:

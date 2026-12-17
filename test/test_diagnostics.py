@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import httpx
@@ -26,6 +28,16 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.app.state.credentials.clear()
         self.app.state.storage.close()
         self.temporary.cleanup()
+
+    async def test_reveal_file_launches_off_event_loop(self):
+        threads = []
+        target = Path(self.temporary.name) / "sample.png"
+        target.touch()
+        with patch("subprocess.Popen", side_effect=lambda *_: threads.append(threading.get_ident())):
+            response = await self.client.post("/v1/system/reveal-file", json={"path": str(target)})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], threading.get_ident())
 
     def test_get_system_info(self) -> None:
         info = get_system_info()
