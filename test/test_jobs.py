@@ -344,6 +344,14 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(completed[0]["durationMs"], 0)
         self.assertIn("detection", completed[0]["phaseBreakdown"])
 
+    async def test_replayed_events_keep_when_they_happened(self) -> None:
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.manager._runtimes[job["id"]].task
+        times = [event["at"] for event in self.storage.list_events(job["id"])]
+        self.assertTrue(times)
+        self.assertEqual(times, sorted(times))  # in order, ms since the epoch
+        self.assertGreater(times[0], 1_600_000_000_000)
+
     async def test_null_project_job_rejects_pages_outside_the_lab(self) -> None:
         with self.assertRaises(ValueError):
             self.manager.submit(None, ["pg1"], {}, None)

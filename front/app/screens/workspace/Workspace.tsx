@@ -19,7 +19,8 @@ import { loadProjectPagesDB } from "@/utils/indexedDb";
 import { normalizePageStatus } from "@/utils/pageStatus";
 import { PageCard } from "./PageCard";
 import { ProgressMap, type MapRow } from "./ProgressMap";
-import { livePages, PIPELINE, stageCounts } from "./liveSteps";
+import { livePages, stageCounts } from "./liveSteps";
+import { RUN_STEPS, stepName } from "@/pipeline/runSteps";
 import { VolumeRail } from "./VolumeRail";
 import { ProofView } from "../proof/ProofView";
 import { recallWorkSpot, rememberWorkSpot } from "@/utils/workMemory";
@@ -765,17 +766,17 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           {isRunningHere && !paused && taskState !== "canceling" && (
             <div className="flex flex-col gap-2 rounded-xl border border-line bg-panel px-4 py-3 text-sm" aria-live="polite">
               <div className="flex flex-wrap items-center gap-1.5">
-                {PIPELINE.map((stage, i) => {
+                {RUN_STEPS.map((step, i) => {
                   const n = liveStages[i];
                   return (
-                    <React.Fragment key={stage.label}>
+                    <React.Fragment key={step.stage}>
                       {i > 0 && <span className="text-line">›</span>}
                       <span
                         className={`rounded-md px-2 py-0.5 ${
                           n > 0 ? "bg-main-soft font-bold text-ink" : "text-ink2/70"
                         }`}
                       >
-                        {stage.label}
+                        {stepName(step.stage)}
                         {n > 0 && <span className="ml-1 font-normal text-ink2">{n} 页</span>}
                       </span>
                     </React.Fragment>

@@ -22,3 +22,14 @@ export function formatDate(ms: number): string {
   const d = new Date(ms);
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
+
+/** 12.3 秒, or 2 分 10 秒. */
+export function duration(ms: number | null | undefined): string {
+  if (ms == null || !isFinite(ms)) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s.toFixed(1)} 秒`;
+  const seconds = Math.round(s);
+  const m = Math.floor(seconds / 60);
+  return `${m} 分 ${seconds % 60} 秒`;
+}

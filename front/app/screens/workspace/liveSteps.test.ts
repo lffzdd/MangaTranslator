@@ -24,7 +24,7 @@ describe("livePages", () => {
   it("lists only pages being worked on, in page order, with their step", () => {
     const pages = livePages(files, statuses);
     expect(pages.map((p) => p.index)).toEqual([1, 2, 4]);
-    expect(pages[0].step).toBe("背景修复");
+    expect(pages[0].step).toBe("去字修复");
     expect(pages[1].step).toBe("文本检测");
   });
 
@@ -35,7 +35,7 @@ describe("livePages", () => {
   });
 
   it("counts pages per pipeline stage", () => {
-    // 准备, 文本检测, 文字识别, 翻译, 去字修复, 渲染排版
-    expect(stageCounts(livePages(files, statuses))).toEqual([1, 1, 0, 0, 1, 0]);
+    // 读图准备, 文本检测, 文字识别, 合并文本行, 翻译, 遮罩细化, 去字修复, 渲染排版
+    expect(stageCounts(livePages(files, statuses))).toEqual([1, 1, 0, 0, 0, 0, 1, 0]);
   });
 });

@@ -1,17 +1,10 @@
-import { stageOfPhase } from "./trialStages";
+import { SLOW_STEP_MS, stageOfPhase, stepName } from "@/pipeline/runSteps";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+
+export { SLOW_STEP_MS, stepName };
 import { type BenchPage } from "@/utils/benchRuns";
 
-/** 12.3 秒, or 2 分 10 秒. */
-export function duration(ms: number | null | undefined): string {
-  if (ms == null || !isFinite(ms)) return "—";
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)} 秒`;
-  const seconds = Math.round(s);
-  const m = Math.floor(seconds / 60);
-  return `${m} 分 ${seconds % 60} 秒`;
-}
+export { duration } from "@/ui/format";
 
 /** A step's name from an engine phase. */
 export function phaseName(phase: string): string {
@@ -28,14 +21,6 @@ export interface PageStep {
   since: number;
 }
 
-/** A step this long is called out: the page may be stuck rather than slow. */
-export const SLOW_STEP_MS = 30_000;
-
-/** A step's name for a page while it runs. */
-export function stepName(stage: StageId): string {
-  if (stage === "prepare") return "读图、准备模型";
-  return STAGE_BY_ID[stage].name;
-}
 
 /** How long the rest of a run should take, from how fast pages have been finishing. */
 export function remainingMs(elapsed: number, finished: number, total: number): number | null {

@@ -6,7 +6,8 @@ import { LiveLogDrawer } from "@/components/LiveLogDrawer";
 import { StandaloneLogsView } from "@/components/StandaloneLogsView";
 import { SideNav, type NavTarget } from "@/ui/SideNav";
 import { TaskBar } from "@/ui/TaskBar";
-import { livePages, PIPELINE, stepNumber } from "@/screens/workspace/liveSteps";
+import { livePages, stepNumber } from "@/screens/workspace/liveSteps";
+import { RUN_STEPS } from "@/pipeline/runSteps";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { useTheme } from "@/ui/theme";
 import { Library } from "@/screens/Library";
@@ -340,14 +341,14 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
           if (batchTiming && batchTiming.totalCount > 0) {
             // A one-page run (「翻译此页」): the bar follows that page's steps instead.
             const single = batchTiming.totalCount === 1 && live.length === 1 && !live[0].download;
-            const at = single ? stepNumber(live[0].status) : 0;
+            const at = single ? stepNumber(live[0]) : 0;
             return {
               title: taskProject.title,
               done: batchTiming.finishedCount,
               failed: batchTiming.failedCount,
               pageSteps:
                 single && at > 0 && taskState === "running"
-                  ? { page: live[0].index + 1, at, of: PIPELINE.length, label: PIPELINE[at - 1].label }
+                  ? { page: live[0].index + 1, at, of: RUN_STEPS.length, label: live[0].step }
                   : null,
               total: batchTiming.totalCount,
               state: taskState,

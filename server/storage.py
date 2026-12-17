@@ -886,13 +886,16 @@ class Storage:
 
     def append_event(self, job_id: str, page_id: str | None, phase: str, progress: float | None, error: str | None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         extra_json = json.dumps(extra, ensure_ascii=False) if extra else None
+        at = now_ms()
         with self.transaction() as connection:
             seq = connection.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM job_events WHERE job_id=?", (job_id,)).fetchone()[0]
             connection.execute(
                 "INSERT INTO job_events(job_id, seq, page_id, phase, progress, error, extra_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (job_id, seq, page_id, phase, progress, error, extra_json, now_ms()),
+                (job_id, seq, page_id, phase, progress, error, extra_json, at),
             )
-        event = {"seq": seq, "jobId": job_id, "pageId": page_id, "phase": phase, "progress": progress, "error": error}
+        # "at" (ms since the epoch) lets a client that replays events after
+        # reconnecting still tell when each step began.
+        event = {"seq": seq, "jobId": job_id, "pageId": page_id, "phase": phase, "progress": progress, "error": error, "at": at}
         if extra:
             event.update(extra)
         return event
@@ -902,7 +905,8 @@ class Storage:
         events = []
         for row in rows:
             event = {"seq": row["seq"], "jobId": row["job_id"], "pageId": row["page_id"],
-                     "phase": row["phase"], "progress": row["progress"], "error": row["error"]}
+                     "phase": row["phase"], "progress": row["progress"], "error": row["error"],
+                     "at": row["created_at"]}
             extra_json = row["extra_json"] if "extra_json" in row.keys() else None
             if extra_json:
                 try:

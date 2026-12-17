@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo } from "react";
 import { Icon } from "@iconify/react";
 import { PhaseTimingBar } from "./PhaseTimingBar";
+import { StepProgress } from "@/ui/StepProgress";
 import { describeChanges, type SettingChange } from "./TrialSettings";
-import { RUN_STEPS } from "./trialStages";
 import type { TranslationSettings } from "@/types";
 import { suggestFor, type Suggestion } from "@/utils/benchAdvice";
 import { envDifferences, gb, NOISE_RATIO, runWasTight, type RunEnv } from "@/utils/machine";
-import { type StageId } from "@/pipeline/stages";
 import { averageSteps, perPageMs, type BenchPage, type BenchRun } from "@/utils/benchRuns";
 import { duration, phaseName, remainingMs, slowestStep, stepName, SLOW_STEP_MS, type PageStep } from "./benchmarkTiming";
 
@@ -306,7 +305,7 @@ export const RunView: React.FC<{
                   ) : page.error ? (
                     <Icon icon="carbon:warning-alt" className="h-6 w-6 text-accent-ink" />
                   ) : step ? (
-                    <PageStepTile stage={step.stage} ms={stepMs} slow={slow} />
+                    <StepProgress stage={step.stage} since={step.since} now={live?.now} />
                   ) : pending ? (
                     <span className="text-xs text-ink2">{live ? (live.started.has(page.index) ? "开始了" : "排队中") : "没跑到"}</span>
                   ) : (
@@ -386,29 +385,6 @@ const EnvLine: React.FC<{ env: RunEnv }> = ({ env }) => {
 };
 
 /** A page tile while the page runs: its step, how far along, and for how long. */
-const PageStepTile: React.FC<{ stage: StageId; ms: number; slow: boolean }> = ({ stage, ms, slow }) => {
-  const at = RUN_STEPS.findIndex((s) => s.stage === stage);
-  return (
-    <div className="flex w-full flex-col items-center gap-2 px-3 text-center">
-      <span className={`text-[11px] tabular-nums ${slow ? "text-warn" : "text-ink2"}`}>
-        第 {at + 1} 步 / 共 {RUN_STEPS.length} 步
-      </span>
-      <span className={`text-[13px] font-semibold ${slow ? "text-warn" : "text-main"}`}>{stepName(stage)}</span>
-      <div className="flex w-full gap-0.5">
-        {RUN_STEPS.map((s, i) => (
-          <span
-            key={s.stage}
-            className={`h-1 flex-1 rounded-full ${i < at ? "bg-main" : i === at ? (slow ? "bg-warn" : "bg-main/50") : "bg-line"}`}
-          />
-        ))}
-      </div>
-      <span className={`text-xs tabular-nums ${slow ? "font-semibold text-warn" : "text-ink2"}`}>
-        {slow ? `已等 ${duration(ms)}` : duration(ms)}
-      </span>
-    </div>
-  );
-};
-
 const Stat: React.FC<{ label: string; value: string; note?: string; strong?: boolean; warn?: boolean }> = ({
   label,
   value,

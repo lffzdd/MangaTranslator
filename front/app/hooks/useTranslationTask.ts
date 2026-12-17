@@ -5,7 +5,10 @@ import type {
   FileStatus,
   ComicProject,
   FinishedImage,
+  StatusKey,
 } from "@/types";
+import type { StageId } from "@/pipeline/stages";
+import { stageOfStatus } from "@/pipeline/runSteps";
 import {
   isEngineRepositoryConfigured,
   loadProjectPagesDB,
@@ -133,6 +136,27 @@ export function useTranslationTask({
       }
     },
     [flushStatusUpdates]
+  );
+
+  // The step each running page is on and when it entered it, so replayed or
+  // repeated events of the same step keep the original start time.
+  const stepStartsRef = useRef(new Map<string, { stage: StageId | null; since: number }>());
+  const queuePhaseUpdate = useCallback(
+    (event: JobEvent, status: NonNullable<StatusKey>) => {
+      const pageId = event.pageId!;
+      const stage = stageOfStatus(status);
+      let current = stepStartsRef.current.get(pageId);
+      if (!current || current.stage !== stage) {
+        current = { stage, since: event.at ?? Date.now() };
+        stepStartsRef.current.set(pageId, current);
+      }
+      queueStatusUpdate(pageId, {
+        status,
+        progress: event.progress === null ? null : String(event.progress),
+        stepSince: stage ? current.since : null,
+      });
+    },
+    [queueStatusUpdate]
   );
 
   const refreshBatchTiming = useCallback((now = Date.now(), isTerminal = false) => {
@@ -324,7 +348,7 @@ export function useTranslationTask({
         }
         const status = event.pageId ? normalizePageStatus(event.phase) : null;
         if (status && event.pageId) {
-          queueStatusUpdate(event.pageId, { status, progress: event.progress === null ? null : String(event.progress) });
+          queuePhaseUpdate(event, status);
         }
       };
 
@@ -358,7 +382,7 @@ export function useTranslationTask({
         }
       }
     },
-    [queueStatusUpdate, refreshBatchTiming, scheduleProjectStatsSync]
+    [queuePhaseUpdate, queueStatusUpdate, refreshBatchTiming, scheduleProjectStatsSync]
   );
 
   // Load pages and detect interrupted/paused/active project states
@@ -410,6 +434,7 @@ export function useTranslationTask({
         let hasUnfinished = false;
         let hasInterrupted = false;
         completedPageIdsRef.current.clear();
+        stepStartsRef.current.clear();
 
         for (const p of dbPages) {
           loadedStatuses.set(p.id, {
@@ -604,7 +629,7 @@ export function useTranslationTask({
         }
         const status = event.pageId ? normalizePageStatus(event.phase) : null;
         if (status && event.pageId) {
-          queueStatusUpdate(event.pageId, { status, progress: event.progress === null ? null : String(event.progress) });
+          queuePhaseUpdate(event, status);
         }
       };
       await streamJobEvents(backend, job.id, handleEvent, controller.signal);
@@ -652,6 +677,7 @@ export function useTranslationTask({
     batchFailedRef.current = new Set();
     completionTimesRef.current = [];
     completedPageIdsRef.current.clear();
+    stepStartsRef.current.clear();
     setBatchTiming({
       elapsedMs: 0,
       speedSec: null,

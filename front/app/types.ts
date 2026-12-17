@@ -128,6 +128,8 @@ export interface FileStatus {
   phaseBreakdown?: Record<string, number> | null;
   /** Local receipt time of the most recent backend event. */
   updatedAt?: number | null;
+  /** When the page entered its current step (ms since the epoch, engine time), while it runs. */
+  stepSince?: number | null;
 }
 
 export interface QueuedFile {

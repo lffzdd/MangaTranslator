@@ -23,6 +23,8 @@ export interface JobEvent {
   phase: string;
   progress: number | null;
   error: string | null;
+  /** When the engine recorded the event, ms since the epoch; kept when events are replayed. */
+  at?: number;
   durationMs?: number | null;
   phaseBreakdown?: Record<string, number> | null;
   queueBreakdown?: Record<string, number> | null;

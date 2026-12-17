@@ -2,6 +2,8 @@ import React from "react";
 import type { FileStatus, QueuedFile } from "@/types";
 import { fetchStatusText } from "@/utils/fetchStatusText";
 import { usePageThumb } from "@/ui/usePageThumb";
+import { StepProgress } from "@/ui/StepProgress";
+import { stageOfStatus, stepName } from "@/pipeline/runSteps";
 import { KIND_BG, KIND_LABEL, type PageKind } from "./pageKind";
 
 export interface PageCardProps {
@@ -21,8 +23,9 @@ export interface PageCardProps {
 function label(kind: PageKind, idle: boolean, status: FileStatus | undefined): string {
   if (kind === "queue") return idle ? "未翻译" : "排队";
   if (kind === "run") {
-    const step = fetchStatusText(status?.status ?? null, null, null, null);
-    return step && step !== "准备中" ? step : "处理中";
+    if (status?.status === "model_download") return fetchStatusText(status.status, null, null, null) || "下载模型";
+    // The step itself is shown on the thumbnail.
+    return "处理中";
   }
   return KIND_LABEL[kind];
 }
@@ -41,6 +44,7 @@ export const PageCard = React.memo(function PageCard({
 }: PageCardProps) {
   const { ref, url } = usePageThumb(file, status, thumbVersion);
   const text = label(kind, idle, status);
+  const stage = kind === "run" ? stageOfStatus(status?.status) : null;
 
   return (
     <div
@@ -56,12 +60,19 @@ export const PageCard = React.memo(function PageCard({
           if (e.shiftKey || e.metaKey || e.ctrlKey) onToggleSelect(file.id, e);
           else onOpen(file);
         }}
-        title={kind === "fail" ? status?.error || "翻译失败" : `第 ${index + 1} 页 · ${text}`}
+        title={kind === "fail" ? status?.error || "翻译失败" : `第 ${index + 1} 页 · ${stage ? stepName(stage) : text}`}
         className="flex flex-col gap-1.5 text-left"
       >
         <div ref={ref} className="relative aspect-[3/4] w-full overflow-hidden rounded bg-paper">
           {url && <img src={url} alt="" loading="lazy" draggable={false} className="h-full w-full object-cover" />}
-          {kind === "run" && <span className="absolute inset-x-0 bottom-0 h-1 animate-pulse bg-main" />}
+          {kind === "run" &&
+            (stage ? (
+              <div className="absolute inset-x-0 bottom-0 border-t border-line bg-panel/90 py-2 backdrop-blur-sm">
+                <StepProgress stage={stage} since={status?.stepSince ?? null} />
+              </div>
+            ) : (
+              <span className="absolute inset-x-0 bottom-0 h-1 animate-pulse bg-main" />
+            ))}
         </div>
         <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
           <span className={`h-2 w-2 shrink-0 rounded-full ${KIND_BG[kind]}`} />

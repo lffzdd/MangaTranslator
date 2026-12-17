@@ -2,19 +2,8 @@ import type { TranslationSettings } from "@/types";
 import type { StageId } from "@/pipeline/stages";
 import { SETTING_GROUPS, changedKeys } from "@/screens/settings/schema";
 
-/** The steps a trial runs, in order, with the engine phases that make them up. */
-export const RUN_STEPS: Array<{ stage: StageId; phases: string[] }> = [
-  { stage: "prepare", phases: ["decode", "preprocessing"] },
-  { stage: "detect", phases: ["detection"] },
-  { stage: "ocr", phases: ["ocr"] },
-  { stage: "merge", phases: ["text_merge"] },
-  { stage: "translate", phases: ["translation"] },
-  { stage: "mask", phases: ["mask"] },
-  { stage: "inpaint", phases: ["inpainting"] },
-  { stage: "render", phases: ["rendering"] },
-];
-
-export const stageOfPhase = (phase: string): StageId | null => RUN_STEPS.find((step) => step.phases.includes(phase))?.stage ?? null;
+export { RUN_STEPS, stageOfPhase } from "@/pipeline/runSteps";
+import { RUN_STEPS } from "@/pipeline/runSteps";
 
 /**
  * The engine's name for each step a trial can be rerun from (the steps before
