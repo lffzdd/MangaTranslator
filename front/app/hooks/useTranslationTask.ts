@@ -26,6 +26,7 @@ import {
   listProjectJobs,
   streamJobEvents,
   type JobEvent,
+  type JobKind,
   type TranslationJob,
 } from "@/api/client";
 import { getBlobUrl } from "@/utils/blobUrlCache";
@@ -70,6 +71,7 @@ export function useTranslationTask({
   const [activeVolumeIdInTask, setActiveVolumeIdInTask] = useState<string | null>(null);
   const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
   const [batchTiming, setBatchTiming] = useState<BatchTimingInfo | null>(null);
+  const [runsVersion, setRunsVersion] = useState<number>(0);
 
   const backendRef = useRef(backend);
   backendRef.current = backend;
@@ -320,6 +322,10 @@ export function useTranslationTask({
             error: null,
             durationMs: event.durationMs ?? null,
             phaseBreakdown: event.phaseBreakdown ?? null,
+            ...(event.lastTranslator !== undefined ? { lastTranslator: event.lastTranslator } : {}),
+            ...(event.lastModel !== undefined ? { lastModel: event.lastModel } : {}),
+            ...(event.usage !== undefined ? { lastUsage: event.usage } : {}),
+            lastJobId: event.jobId,
           }, true);
           trackResultHydration((async () => {
             try {
@@ -445,6 +451,10 @@ export function useTranslationTask({
             error: p.error || null,
             durationMs: p.durationMs || null,
             phaseBreakdown: p.phaseBreakdown || null,
+            lastTranslator: p.lastTranslator ?? null,
+            lastModel: p.lastModel ?? null,
+            lastJobId: p.lastJobId ?? null,
+            lastUsage: p.lastUsage ?? null,
           });
           if (p.resultBlob) {
             resultsRef.current.set(p.id, p.resultBlob);
@@ -520,7 +530,7 @@ export function useTranslationTask({
     [detachActiveStreams, queueStatusUpdate, streamExistingJob]
   );
 
-  const processFilesJob = async (queuedFiles: QueuedFile[], config: string) => {
+  const processFilesJob = async (queuedFiles: QueuedFile[], config: string, kind?: JobKind) => {
     if (queuedFiles.length === 0) return;
     const controller = new AbortController();
     const byId = new Map(queuedFiles.map((item) => [item.id, item]));
@@ -544,6 +554,7 @@ export function useTranslationTask({
         pageIds: queuedFiles.map((item) => item.id),
         config: JSON.parse(config) as Record<string, unknown>,
         credentialHandle: credentialHandle || undefined,
+        ...(kind ? { kind } : {}),
       });
       for (const { id } of queuedFiles) jobIdsRef.current.set(id, job.id);
       let terminal: string | null = null;
@@ -590,6 +601,10 @@ export function useTranslationTask({
             error: null,
             durationMs,
             phaseBreakdown,
+            ...(event.lastTranslator !== undefined ? { lastTranslator: event.lastTranslator } : {}),
+            ...(event.lastModel !== undefined ? { lastModel: event.lastModel } : {}),
+            ...(event.usage !== undefined ? { lastUsage: event.usage } : {}),
+            lastJobId: event.jobId,
           }, true);
           trackResultHydration((async () => {
             try {
@@ -664,7 +679,7 @@ export function useTranslationTask({
     }
   };
 
-  const processTranslation = async (selectedFiles: QueuedFile[]) => {
+  const processTranslation = async (selectedFiles: QueuedFile[], kind?: JobKind) => {
     const runGeneration = pageLoadRequestRef.current;
     const config = buildTranslationConfig();
     cancelRequestedRef.current = false;
@@ -702,7 +717,7 @@ export function useTranslationTask({
       // One persisted backend job owns the complete page list. The engine is
       // the sole scheduler and resource-lock owner; UI concurrency settings
       // remain part of the immutable snapshot for pipeline batching policy.
-      await processFilesJob(selectedFiles, config);
+      await processFilesJob(selectedFiles, config, kind);
     } catch (err) {
       console.error("Batch translation completed with errors:", err);
     } finally {
@@ -715,6 +730,7 @@ export function useTranslationTask({
       if (batchStartTimeRef.current) {
         refreshBatchTiming(Date.now(), true);
       }
+      setRunsVersion((v) => v + 1);
 
       // Determine final task state (cancel always wins over a prior pause).
       if (cancelRequestedRef.current) {
@@ -906,7 +922,7 @@ export function useTranslationTask({
     }
 
     resetFileStatuses(failedFiles);
-    await processTranslation(failedFiles);
+    await processTranslation(failedFiles, "retry");
   };
 
   const recoverInterrupted = async () => {
@@ -936,7 +952,7 @@ export function useTranslationTask({
       return;
     }
     resetFileStatuses([queuedFile]);
-    await processTranslation([queuedFile]);
+    await processTranslation([queuedFile], "single");
   };
 
   return {
@@ -947,6 +963,7 @@ export function useTranslationTask({
     fileStatuses,
     isLoadingPages,
     batchTiming,
+    runsVersion,
     isProcessing,
     isProcessingAllFinished,
     finishedCountInWorkspace,

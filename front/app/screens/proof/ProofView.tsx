@@ -15,6 +15,7 @@ import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { RUN_STEPS, stageOfStatus, stepIndex, stepName } from "@/pipeline/runSteps";
 import { fetchStatusText } from "@/utils/fetchStatusText";
 import { usePageThumb } from "@/ui/usePageThumb";
+import { cacheHitRate, formatRunDuration, formatTokens, formatTranslatorAndModel } from "@/utils/runMetrics";
 import { pageKind, KIND_BG } from "../workspace/pageKind";
 
 export interface ProofViewProps {
@@ -437,6 +438,27 @@ export const ProofView: React.FC<ProofViewProps> = ({
           <Button size="sm" variant="quiet" onClick={() => void go(1)} disabled={index >= files.length - 1} aria-label="下一页" title="下一页（J）">
             ›
           </Button>
+          {finished && (status?.lastTranslator || status?.lastModel || status?.durationMs) && (() => {
+            const providerText =
+              status?.lastTranslator || status?.lastModel
+                ? formatTranslatorAndModel(status?.lastTranslator, status?.lastModel)
+                : null;
+            const durText = status?.durationMs ? formatRunDuration(status.durationMs) : null;
+            const u = status?.lastUsage;
+            const hit = cacheHitRate(u);
+            const usageTitle =
+              u && (u.inputTokens > 0 || u.outputTokens > 0)
+                ? `上次翻译：${providerText ?? "—"} · 耗时 ${durText ?? "—"} · 输入 ${formatTokens(u.inputTokens)}${hit != null && hit > 0 ? `（缓存 ${hit}%）` : ""} · 输出 ${formatTokens(u.outputTokens)}`
+                : `上次翻译：${[providerText, durText].filter(Boolean).join(" · ")}`;
+            return (
+              <span
+                title={usageTitle}
+                className="hidden max-w-[280px] truncate rounded-full border border-line bg-sunk/70 px-2.5 py-0.5 text-xs text-ink2 tabular-nums md:inline-block"
+              >
+                {[providerText, durText].filter(Boolean).join(" · ")}
+              </span>
+            );
+          })()}
           <div className="flex-1" />
           {finished && (
             <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label="显示">

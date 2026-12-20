@@ -152,8 +152,19 @@
         "title": "ImageSize",
         "type": "object"
       },
-      "JobPageResponse": {
+      "JobDetailPageResponse": {
         "properties": {
+          "durationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Durationms"
+          },
           "error": {
             "anyOf": [
               {
@@ -165,9 +176,60 @@
             ],
             "title": "Error"
           },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "pageExists": {
+            "title": "Pageexists",
+            "type": "boolean"
+          },
           "pageId": {
             "title": "Pageid",
             "type": "string"
+          },
+          "pageIndex": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pageindex"
+          },
+          "pageName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pagename"
+          },
+          "phaseBreakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phasebreakdown"
           },
           "position": {
             "title": "Position",
@@ -176,62 +238,67 @@
           "state": {
             "title": "State",
             "type": "string"
+          },
+          "superseded": {
+            "title": "Superseded",
+            "type": "boolean"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TranslationUsageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
+          },
+          "volumeName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumename"
           }
         },
         "required": [
           "pageId",
           "position",
-          "state"
+          "state",
+          "superseded",
+          "pageExists"
         ],
-        "title": "JobPageResponse",
+        "title": "JobDetailPageResponse",
         "type": "object"
       },
-      "JobRequest": {
+      "JobDetailResponse": {
         "properties": {
-          "config": {
-            "title": "Config",
-            "type": "object"
-          },
-          "credentialHandle": {
+          "activeDurationMs": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Credentialhandle"
+            "title": "Activedurationms"
           },
-          "pageIds": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "title": "Pageids",
-            "type": "array"
-          },
-          "projectId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Projectid"
-          }
-        },
-        "required": [
-          "pageIds",
-          "config"
-        ],
-        "title": "JobRequest",
-        "type": "object"
-      },
-      "JobResponse": {
-        "properties": {
           "config": {
             "title": "Config",
             "type": "object"
@@ -262,8 +329,364 @@
             ],
             "title": "Error"
           },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "batch",
+            "enum": [
+              "batch",
+              "retry",
+              "single"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/JobDetailPageResponse"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projectid"
+          },
+          "projectTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projecttitle"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "pausing",
+              "paused",
+              "canceling",
+              "canceled",
+              "completed",
+              "failed",
+              "interrupted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobSummaryResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedAt": {
+            "title": "Updatedat",
+            "type": "integer"
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "state",
+          "config",
+          "createdAt",
+          "updatedAt",
+          "pages"
+        ],
+        "title": "JobDetailResponse",
+        "type": "object"
+      },
+      "JobPageResponse": {
+        "properties": {
+          "durationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Durationms"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "pageId": {
+            "title": "Pageid",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TranslationUsageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "pageId",
+          "position",
+          "state"
+        ],
+        "title": "JobPageResponse",
+        "type": "object"
+      },
+      "JobQuotaSummaryResponse": {
+        "properties": {
+          "afterAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Afterat"
+          },
+          "beforeAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Beforeat"
+          },
+          "fiveHour": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuotaWindowDeltaResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "groupId": {
+            "title": "Groupid",
+            "type": "string"
+          },
+          "groupName": {
+            "title": "Groupname",
+            "type": "string"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "weekly": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuotaWindowDeltaResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "groupId",
+          "groupName"
+        ],
+        "title": "JobQuotaSummaryResponse",
+        "type": "object"
+      },
+      "JobRequest": {
+        "properties": {
+          "config": {
+            "title": "Config",
+            "type": "object"
+          },
+          "credentialHandle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentialhandle"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "batch",
+                  "retry",
+                  "single"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "pageIds": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Pageids",
+            "type": "array"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projectid"
+          }
+        },
+        "required": [
+          "pageIds",
+          "config"
+        ],
+        "title": "JobRequest",
+        "type": "object"
+      },
+      "JobResponse": {
+        "properties": {
+          "activeDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activedurationms"
+          },
+          "config": {
+            "title": "Config",
+            "type": "object"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "integer"
+          },
+          "credentialHandle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentialhandle"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "batch",
+            "enum": [
+              "batch",
+              "retry",
+              "single"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "pages": {
@@ -284,6 +707,17 @@
             ],
             "title": "Projectid"
           },
+          "projectTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projecttitle"
+          },
           "state": {
             "enum": [
               "queued",
@@ -299,9 +733,30 @@
             "title": "State",
             "type": "string"
           },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobSummaryResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "title": "Updatedat",
             "type": "integer"
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
           }
         },
         "required": [
@@ -314,6 +769,299 @@
           "pages"
         ],
         "title": "JobResponse",
+        "type": "object"
+      },
+      "JobRunItemResponse": {
+        "properties": {
+          "activeDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activedurationms"
+          },
+          "config": {
+            "title": "Config",
+            "type": "object"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "batch",
+              "retry",
+              "single"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projectid"
+          },
+          "projectTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projecttitle"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "pausing",
+              "paused",
+              "canceling",
+              "canceled",
+              "completed",
+              "failed",
+              "interrupted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/JobSummaryResponse"
+          },
+          "updatedAt": {
+            "title": "Updatedat",
+            "type": "integer"
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "kind",
+          "state",
+          "createdAt",
+          "updatedAt",
+          "config",
+          "summary"
+        ],
+        "title": "JobRunItemResponse",
+        "type": "object"
+      },
+      "JobSummaryResponse": {
+        "properties": {
+          "activeDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activedurationms"
+          },
+          "avgExecDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avgexecdurationms"
+          },
+          "avgPageDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avgpagedurationms"
+          },
+          "canceledPages": {
+            "default": 0,
+            "title": "Canceledpages",
+            "type": "integer"
+          },
+          "completedPages": {
+            "title": "Completedpages",
+            "type": "integer"
+          },
+          "failedPages": {
+            "title": "Failedpages",
+            "type": "integer"
+          },
+          "interruptedPages": {
+            "default": 0,
+            "title": "Interruptedpages",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "batch",
+              "retry",
+              "single"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "phaseBreakdownAvg": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Phasebreakdownavg",
+            "type": "object"
+          },
+          "pipelineMode": {
+            "title": "Pipelinemode",
+            "type": "string"
+          },
+          "quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobQuotaSummaryResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "targetLanguage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetlanguage"
+          },
+          "throughputMsPerPage": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Throughputmsperpage"
+          },
+          "totalPages": {
+            "title": "Totalpages",
+            "type": "integer"
+          },
+          "translator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translator"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TranslationUsageResponse"
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
+          },
+          "volumeName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumename"
+          }
+        },
+        "required": [
+          "kind",
+          "pipelineMode",
+          "totalPages",
+          "completedPages",
+          "failedPages",
+          "usage"
+        ],
+        "title": "JobSummaryResponse",
         "type": "object"
       },
       "MemoryPolicyPayload": {
@@ -371,6 +1119,65 @@
           "pages"
         ],
         "title": "MigrationCompletion",
+        "type": "object"
+      },
+      "ModelUsageBucketResponse": {
+        "properties": {
+          "activeDurationMs": {
+            "title": "Activedurationms",
+            "type": "integer"
+          },
+          "avgPageDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avgpagedurationms"
+          },
+          "completedPages": {
+            "title": "Completedpages",
+            "type": "integer"
+          },
+          "failedPages": {
+            "title": "Failedpages",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "translator": {
+            "title": "Translator",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TranslationUsageResponse"
+          }
+        },
+        "required": [
+          "translator",
+          "runs",
+          "completedPages",
+          "failedPages",
+          "activeDurationMs",
+          "usage"
+        ],
+        "title": "ModelUsageBucketResponse",
         "type": "object"
       },
       "PageRegionsResponse": {
@@ -591,6 +1398,209 @@
         "title": "ProjectPayload",
         "type": "object"
       },
+      "ProviderUsageBucketResponse": {
+        "properties": {
+          "activeDurationMs": {
+            "title": "Activedurationms",
+            "type": "integer"
+          },
+          "avgPageDurationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avgpagedurationms"
+          },
+          "completedPages": {
+            "title": "Completedpages",
+            "type": "integer"
+          },
+          "failedPages": {
+            "title": "Failedpages",
+            "type": "integer"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "translator": {
+            "title": "Translator",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TranslationUsageResponse"
+          }
+        },
+        "required": [
+          "translator",
+          "models",
+          "runs",
+          "completedPages",
+          "failedPages",
+          "activeDurationMs",
+          "usage"
+        ],
+        "title": "ProviderUsageBucketResponse",
+        "type": "object"
+      },
+      "QuotaBucketResponse": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "remainingFraction": {
+            "title": "Remainingfraction",
+            "type": "number"
+          },
+          "remainingPct": {
+            "title": "Remainingpct",
+            "type": "number"
+          },
+          "resetTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resettime"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "window",
+          "remainingFraction",
+          "remainingPct"
+        ],
+        "title": "QuotaBucketResponse",
+        "type": "object"
+      },
+      "QuotaGroupResponse": {
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/QuotaBucketResponse"
+            },
+            "title": "Buckets",
+            "type": "array"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "buckets"
+        ],
+        "title": "QuotaGroupResponse",
+        "type": "object"
+      },
+      "QuotaWindowDeltaResponse": {
+        "properties": {
+          "afterRemainingPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Afterremainingpct"
+          },
+          "beforeRemainingPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Beforeremainingpct"
+          },
+          "resetOccurred": {
+            "default": false,
+            "title": "Resetoccurred",
+            "type": "boolean"
+          },
+          "resetTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resettime"
+          },
+          "usedPct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usedpct"
+          }
+        },
+        "title": "QuotaWindowDeltaResponse",
+        "type": "object"
+      },
       "RegionPatchPayload": {
         "additionalProperties": false,
         "properties": {
@@ -701,6 +1711,95 @@
         "title": "RevealFilePayload",
         "type": "object"
       },
+      "RunListResponse": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/JobRunItemResponse"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "total"
+        ],
+        "title": "RunListResponse",
+        "type": "object"
+      },
+      "RunStatsResponse": {
+        "properties": {
+          "activeDurationMs": {
+            "title": "Activedurationms",
+            "type": "integer"
+          },
+          "batchRuns": {
+            "title": "Batchruns",
+            "type": "integer"
+          },
+          "byModel": {
+            "items": {
+              "$ref": "#/components/schemas/ModelUsageBucketResponse"
+            },
+            "title": "Bymodel",
+            "type": "array"
+          },
+          "byProvider": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderUsageBucketResponse"
+            },
+            "title": "Byprovider",
+            "type": "array"
+          },
+          "completedPages": {
+            "title": "Completedpages",
+            "type": "integer"
+          },
+          "failedPages": {
+            "title": "Failedpages",
+            "type": "integer"
+          },
+          "retryRuns": {
+            "title": "Retryruns",
+            "type": "integer"
+          },
+          "singleRuns": {
+            "title": "Singleruns",
+            "type": "integer"
+          },
+          "totalPages": {
+            "title": "Totalpages",
+            "type": "integer"
+          },
+          "totalRuns": {
+            "title": "Totalruns",
+            "type": "integer"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TranslationUsageResponse"
+          }
+        },
+        "required": [
+          "totalRuns",
+          "batchRuns",
+          "retryRuns",
+          "singleRuns",
+          "totalPages",
+          "completedPages",
+          "failedPages",
+          "activeDurationMs",
+          "usage",
+          "byProvider",
+          "byModel"
+        ],
+        "title": "RunStatsResponse",
+        "type": "object"
+      },
       "TextRegionResponse": {
         "properties": {
           "alignment": {
@@ -800,6 +1899,79 @@
           "targetLang"
         ],
         "title": "TextRegionResponse",
+        "type": "object"
+      },
+      "TranslationUsageResponse": {
+        "properties": {
+          "cacheReadTokens": {
+            "default": 0,
+            "title": "Cachereadtokens",
+            "type": "integer"
+          },
+          "inputTokens": {
+            "default": 0,
+            "title": "Inputtokens",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "outputTokens": {
+            "default": 0,
+            "title": "Outputtokens",
+            "type": "integer"
+          },
+          "requests": {
+            "default": 0,
+            "title": "Requests",
+            "type": "integer"
+          },
+          "retries": {
+            "default": 0,
+            "title": "Retries",
+            "type": "integer"
+          },
+          "sourceChars": {
+            "default": 0,
+            "title": "Sourcechars",
+            "type": "integer"
+          },
+          "splits": {
+            "default": 0,
+            "title": "Splits",
+            "type": "integer"
+          },
+          "textBlocks": {
+            "default": 0,
+            "title": "Textblocks",
+            "type": "integer"
+          },
+          "thinkingTokens": {
+            "default": 0,
+            "title": "Thinkingtokens",
+            "type": "integer"
+          },
+          "translator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translator"
+          }
+        },
+        "title": "TranslationUsageResponse",
         "type": "object"
       },
       "TranslatorCheckPayload": {
@@ -908,6 +2080,48 @@
           "translation"
         ],
         "title": "TranslatorCheckSample",
+        "type": "object"
+      },
+      "TranslatorQuotaResponse": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "fetchedAt": {
+            "title": "Fetchedat",
+            "type": "integer"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/QuotaGroupResponse"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "available",
+          "fetchedAt",
+          "groups"
+        ],
+        "title": "TranslatorQuotaResponse",
         "type": "object"
       },
       "TranslatorRuntimeStatusResponse": {
@@ -1379,6 +2593,45 @@
           }
         },
         "summary": "Cancel Job"
+      }
+    },
+    "/v1/jobs/{job_id}/detail": {
+      "get": {
+        "operationId": "get_job_detail_v1_jobs__job_id__detail_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Job Detail"
       }
     },
     "/v1/jobs/{job_id}/events": {
@@ -2684,6 +3937,203 @@
         "summary": "Create Volume"
       }
     },
+    "/v1/runs": {
+      "get": {
+        "operationId": "list_runs_v1_runs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Projectid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "batch",
+                    "retry",
+                    "single"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sinceMs",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sincems"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Days"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Runs"
+      }
+    },
+    "/v1/runs/stats": {
+      "get": {
+        "operationId": "get_run_stats_v1_runs_stats_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Projectid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sinceMs",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sincems"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Stats"
+      }
+    },
     "/v1/system/info": {
       "get": {
         "operationId": "system_info_v1_system_info_get",
@@ -2880,6 +4330,55 @@
           }
         },
         "summary": "Check Translator Connection"
+      }
+    },
+    "/v1/translators/{provider}/quota": {
+      "get": {
+        "operationId": "translator_quota_v1_translators__provider__quota_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslatorQuotaResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Translator Quota"
       }
     },
     "/v1/translators/{provider}/runtime-status": {

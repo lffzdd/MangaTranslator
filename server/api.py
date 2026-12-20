@@ -104,11 +104,15 @@ class VolumePayload(BaseModel):
     updatedAt: int | None = None
 
 
+JobKind = Literal["batch", "retry", "single"]
+
+
 class JobRequest(BaseModel):
     projectId: str | None = None
     pageIds: list[str] = Field(min_length=1)
     config: dict[str, Any]
     credentialHandle: str | None = None
+    kind: JobKind | None = None
 
 
 class TranslatorCheckPayload(BaseModel):
@@ -143,6 +147,50 @@ class TranslatorRuntimeStatusResponse(BaseModel):
     hint: str | None = None
 
 
+class QuotaBucketResponse(BaseModel):
+    id: str
+    name: str
+    window: str
+    remainingFraction: float
+    remainingPct: float
+    resetTime: str | None = None
+    description: str | None = None
+
+
+class QuotaGroupResponse(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    buckets: list[QuotaBucketResponse]
+
+
+class TranslatorQuotaResponse(BaseModel):
+    provider: str
+    available: bool
+    fetchedAt: int
+    groups: list[QuotaGroupResponse]
+    error: str | None = None
+
+
+class QuotaWindowDeltaResponse(BaseModel):
+    beforeRemainingPct: float | None = None
+    afterRemainingPct: float | None = None
+    usedPct: float | None = None
+    resetTime: str | None = None
+    resetOccurred: bool = False
+
+
+class JobQuotaSummaryResponse(BaseModel):
+    provider: str
+    groupId: str
+    groupName: str
+    pending: bool = False
+    beforeAt: int | None = None
+    afterAt: int | None = None
+    fiveHour: QuotaWindowDeltaResponse | None = None
+    weekly: QuotaWindowDeltaResponse | None = None
+
+
 class RetryJobPayload(BaseModel):
     credentialHandle: str | None = None
 
@@ -153,23 +201,159 @@ JobState = Literal[
 ]
 
 
+class TranslationUsageResponse(BaseModel):
+    inputTokens: int = 0
+    outputTokens: int = 0
+    cacheReadTokens: int = 0
+    thinkingTokens: int = 0
+    requests: int = 0
+    retries: int = 0
+    splits: int = 0
+    textBlocks: int = 0
+    sourceChars: int = 0
+    translator: str | None = None
+    model: str | None = None
+
+
+class JobSummaryResponse(BaseModel):
+    kind: JobKind
+    pipelineMode: str
+    translator: str | None = None
+    model: str | None = None
+    targetLanguage: str | None = None
+    volumeId: str | None = None
+    volumeName: str | None = None
+    totalPages: int
+    completedPages: int
+    failedPages: int
+    canceledPages: int = 0
+    interruptedPages: int = 0
+    activeDurationMs: int | None = None
+    avgPageDurationMs: int | None = None
+    avgExecDurationMs: int | None = None
+    throughputMsPerPage: int | None = None
+    phaseBreakdownAvg: dict[str, int] = Field(default_factory=dict)
+    usage: TranslationUsageResponse
+    quota: JobQuotaSummaryResponse | None = None
+
+
 class JobPageResponse(BaseModel):
     pageId: str
     position: int
     state: str
     error: str | None = None
+    durationMs: int | None = None
+    usage: TranslationUsageResponse | None = None
 
 
 class JobResponse(BaseModel):
     id: str
     projectId: str | None
+    projectTitle: str | None = None
+    volumeId: str | None = None
+    kind: JobKind = "batch"
     state: JobState
     config: dict[str, Any]
     credentialHandle: str | None = None
     error: str | None = None
     createdAt: int
     updatedAt: int
+    finishedAt: int | None = None
+    activeDurationMs: int | None = None
+    summary: JobSummaryResponse | None = None
     pages: list[JobPageResponse]
+
+
+class JobDetailPageResponse(BaseModel):
+    pageId: str
+    position: int
+    pageIndex: int | None = None
+    pageName: str | None = None
+    volumeId: str | None = None
+    volumeName: str | None = None
+    state: str
+    error: str | None = None
+    durationMs: int | None = None
+    phaseBreakdown: dict[str, int] | None = None
+    usage: TranslationUsageResponse | None = None
+    finishedAt: int | None = None
+    superseded: bool
+    pageExists: bool
+
+
+class JobDetailResponse(BaseModel):
+    id: str
+    projectId: str | None
+    projectTitle: str | None = None
+    volumeId: str | None = None
+    kind: JobKind = "batch"
+    state: JobState
+    config: dict[str, Any]
+    credentialHandle: str | None = None
+    error: str | None = None
+    createdAt: int
+    updatedAt: int
+    finishedAt: int | None = None
+    activeDurationMs: int | None = None
+    summary: JobSummaryResponse | None = None
+    pages: list[JobDetailPageResponse]
+
+
+class JobRunItemResponse(BaseModel):
+    id: str
+    projectId: str | None
+    projectTitle: str | None = None
+    volumeId: str | None = None
+    kind: JobKind
+    state: JobState
+    error: str | None = None
+    createdAt: int
+    updatedAt: int
+    finishedAt: int | None = None
+    activeDurationMs: int | None = None
+    config: dict[str, Any]
+    summary: JobSummaryResponse
+
+
+class RunListResponse(BaseModel):
+    runs: list[JobRunItemResponse]
+    total: int
+
+
+class ProviderUsageBucketResponse(BaseModel):
+    translator: str
+    models: list[str]
+    runs: int
+    completedPages: int
+    failedPages: int
+    activeDurationMs: int
+    avgPageDurationMs: int | None = None
+    usage: TranslationUsageResponse
+
+
+class ModelUsageBucketResponse(BaseModel):
+    translator: str
+    model: str | None = None
+    runs: int
+    completedPages: int
+    failedPages: int
+    activeDurationMs: int
+    avgPageDurationMs: int | None = None
+    usage: TranslationUsageResponse
+
+
+class RunStatsResponse(BaseModel):
+    totalRuns: int
+    batchRuns: int
+    retryRuns: int
+    singleRuns: int
+    totalPages: int
+    completedPages: int
+    failedPages: int
+    activeDurationMs: int
+    usage: TranslationUsageResponse
+    byProvider: list[ProviderUsageBucketResponse]
+    byModel: list[ModelUsageBucketResponse]
 
 
 class MemoryReleasePayload(BaseModel):
@@ -399,6 +583,15 @@ def create_app(
             status = await probe_antigravity_runtime(force=refresh)
             return status.to_api_dict()
         raise _not_found("translator runtime", provider)
+
+    @app.get("/v1/translators/{provider}/quota", response_model=TranslatorQuotaResponse)
+    async def translator_quota(provider: str, refresh: bool = False):
+        normalized = provider.strip().lower()
+        if normalized == "antigravity":
+            from manga_translator.translators.antigravity_runtime import fetch_antigravity_quota
+            snapshot = await fetch_antigravity_quota(force=refresh)
+            return snapshot.to_api_dict()
+        raise _not_found("translator quota", provider)
 
     @app.post("/v1/benchmark/diagnose")
     async def benchmark_diagnose(payload: dict[str, Any]):
@@ -687,7 +880,7 @@ def create_app(
     @app.post("/v1/jobs", status_code=202, response_model=JobResponse)
     async def create_job(payload: JobRequest):
         try:
-            return jobs.submit(payload.projectId, payload.pageIds, payload.config, payload.credentialHandle)
+            return jobs.submit(payload.projectId, payload.pageIds, payload.config, payload.credentialHandle, kind=payload.kind)
         except (KeyError, ValueError) as error:
             raise HTTPException(422, detail=vault.diagnostic(error)) from error
 
@@ -697,6 +890,39 @@ def create_app(
             return jobs.get(job_id)
         except KeyError as error:
             raise _not_found("job", job_id) from error
+
+    @app.get("/v1/jobs/{job_id}/detail", response_model=JobDetailResponse)
+    async def get_job_detail(job_id: str):
+        try:
+            return jobs.get_detail(job_id)
+        except KeyError as error:
+            raise _not_found("job", job_id) from error
+
+    @app.get("/v1/runs", response_model=RunListResponse)
+    async def list_runs(
+        projectId: str | None = None,
+        kind: JobKind | None = None,
+        sinceMs: int | None = None,
+        days: int | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ):
+        return jobs.list_runs(
+            project_id=projectId,
+            kind=kind,
+            since_ms=sinceMs,
+            days=days,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/v1/runs/stats", response_model=RunStatsResponse)
+    async def get_run_stats(
+        projectId: str | None = None,
+        sinceMs: int | None = None,
+        days: int | None = None,
+    ):
+        return jobs.get_run_stats(project_id=projectId, since_ms=sinceMs, days=days)
 
     @app.get("/v1/jobs/{job_id}/events")
     async def job_events(job_id: str, last_event_id: str | None = Header(None, alias="Last-Event-ID")):

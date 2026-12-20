@@ -56,6 +56,8 @@ class PageOutput:
     #: snapped to the page's strokes, before widening; ``textmap`` the
     #: detector's text pixels with how sure it is of each (grey PNG).
     steps: dict[str, bytes] | None = None
+    #: Per-page translation telemetry (token/cache/retry/model counts), when recorded.
+    usage: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,8 +118,11 @@ class PageWork:
     regions: dict[str, Any] | None = None
     base: bytes | None = None
     steps: dict[str, bytes] | None = None
+    #: Per-page translation telemetry (token/cache/retry/model counts), when recorded.
+    usage: dict[str, Any] | None = None
     execution_breakdown: dict[str, int] = field(default_factory=dict)
     queue_breakdown: dict[str, int] = field(default_factory=dict)
+    usage: Any = None  # manga_translator.translators.usage.TranslationUsage | None
 
     async def checkpoint(self, phase: str) -> None:
         if self.cancellation.is_set():

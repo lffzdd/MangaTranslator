@@ -18,6 +18,9 @@ import { activateKeyProfile, listKeyProfiles, type KeyProfile } from "@/utils/ba
 import { activeBindingFor, credentialFor, providerSearchOrder } from "@/utils/credentials";
 import {
   getAvailableModels,
+  getCachedCliRuntimeStatus,
+  isCachedCliStatusReady,
+  loadAllCachedCliRuntimeStatus,
   refreshExternalCliModels,
   refreshProviderModels,
   resolveModelForProvider,
@@ -272,10 +275,14 @@ export const SettingsProvider: React.FC<{
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
   const [targetLanguage, setTargetLanguage] = useState(initialSettings.targetLanguage || "CHS");
   const [activeCredential, setActiveCredential] = useState<CredentialBinding | null>(null);
-  const [cliRuntimeStatus, setCliRuntimeStatus] = useState<Record<string, TranslatorRuntimeStatus | null>>({});
-  const [llmModel, setLlmModel] = useState(() =>
-    resolveModelForProvider(initialSettings.translator || "deepseek", initialSettings.llmModel)
+  const [cliRuntimeStatus, setCliRuntimeStatus] = useState<Record<string, TranslatorRuntimeStatus | null>>(() =>
+    loadAllCachedCliRuntimeStatus()
   );
+  const [llmModel, setLlmModel] = useState(() => {
+    const initialProvider = initialSettings.translator || "deepseek";
+    const cachedCli = isExternalCliProvider(initialProvider) ? getCachedCliRuntimeStatus(initialProvider) : null;
+    return resolveModelForProvider(initialProvider, initialSettings.llmModel, cachedCli?.models, cachedCli?.defaultModel);
+  });
   const translatorRef = useRef<TranslatorKey>(translator);
   translatorRef.current = translator;
   // When applyPreset sets both translator and an explicit valid model together,
@@ -572,6 +579,9 @@ export const SettingsProvider: React.FC<{
   const cliProbedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!backend || !isExternalCliProvider(translator)) return;
+    // Mirror cloud API providers: if a ready CLI status + model list is already
+    // persisted in localStorage, do not re-run `agy models` on every startup.
+    if (isCachedCliStatusReady(getCachedCliRuntimeStatus(translator))) return;
     const probeKey = `${translator}|${backendSessionKey ?? backend.baseUrl}`;
     if (cliProbedRef.current === probeKey) return;
     cliProbedRef.current = probeKey;

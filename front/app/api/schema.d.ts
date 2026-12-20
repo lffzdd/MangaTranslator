@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/jobs/{job_id}/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job Detail */
+        get: operations["get_job_detail_v1_jobs__job_id__detail_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/jobs/{job_id}/events": {
         parameters: {
             query?: never;
@@ -597,6 +614,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_v1_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runs/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run Stats */
+        get: operations["get_run_stats_v1_runs_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/system/info": {
         parameters: {
             query?: never;
@@ -693,6 +744,23 @@ export interface paths {
         put?: never;
         /** Check Translator Connection */
         post: operations["check_translator_connection_v1_translators_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/translators/{provider}/quota": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Translator Quota */
+        get: operations["translator_quota_v1_translators__provider__quota_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -798,30 +866,42 @@ export interface components {
             /** Width */
             width: number;
         };
-        /** JobPageResponse */
-        JobPageResponse: {
+        /** JobDetailPageResponse */
+        JobDetailPageResponse: {
+            /** Durationms */
+            durationMs?: number | null;
             /** Error */
             error?: string | null;
+            /** Finishedat */
+            finishedAt?: number | null;
+            /** Pageexists */
+            pageExists: boolean;
             /** Pageid */
             pageId: string;
+            /** Pageindex */
+            pageIndex?: number | null;
+            /** Pagename */
+            pageName?: string | null;
+            /** Phasebreakdown */
+            phaseBreakdown?: {
+                [key: string]: number;
+            } | null;
             /** Position */
             position: number;
             /** State */
             state: string;
+            /** Superseded */
+            superseded: boolean;
+            usage?: components["schemas"]["TranslationUsageResponse"] | null;
+            /** Volumeid */
+            volumeId?: string | null;
+            /** Volumename */
+            volumeName?: string | null;
         };
-        /** JobRequest */
-        JobRequest: {
-            /** Config */
-            config: Record<string, unknown>;
-            /** Credentialhandle */
-            credentialHandle?: string | null;
-            /** Pageids */
-            pageIds: string[];
-            /** Projectid */
-            projectId?: string | null;
-        };
-        /** JobResponse */
-        JobResponse: {
+        /** JobDetailResponse */
+        JobDetailResponse: {
+            /** Activedurationms */
+            activeDurationMs?: number | null;
             /** Config */
             config: Record<string, unknown>;
             /** Createdat */
@@ -830,19 +910,202 @@ export interface components {
             credentialHandle?: string | null;
             /** Error */
             error?: string | null;
+            /** Finishedat */
+            finishedAt?: number | null;
             /** Id */
             id: string;
+            /**
+             * Kind
+             * @default batch
+             * @enum {string}
+             */
+            kind: "batch" | "retry" | "single";
             /** Pages */
-            pages: components["schemas"]["JobPageResponse"][];
+            pages: components["schemas"]["JobDetailPageResponse"][];
             /** Projectid */
             projectId: string | null;
+            /** Projecttitle */
+            projectTitle?: string | null;
             /**
              * State
              * @enum {string}
              */
             state: "queued" | "running" | "pausing" | "paused" | "canceling" | "canceled" | "completed" | "failed" | "interrupted";
+            summary?: components["schemas"]["JobSummaryResponse"] | null;
             /** Updatedat */
             updatedAt: number;
+            /** Volumeid */
+            volumeId?: string | null;
+        };
+        /** JobPageResponse */
+        JobPageResponse: {
+            /** Durationms */
+            durationMs?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Pageid */
+            pageId: string;
+            /** Position */
+            position: number;
+            /** State */
+            state: string;
+            usage?: components["schemas"]["TranslationUsageResponse"] | null;
+        };
+        /** JobQuotaSummaryResponse */
+        JobQuotaSummaryResponse: {
+            /** Afterat */
+            afterAt?: number | null;
+            /** Beforeat */
+            beforeAt?: number | null;
+            fiveHour?: components["schemas"]["QuotaWindowDeltaResponse"] | null;
+            /** Groupid */
+            groupId: string;
+            /** Groupname */
+            groupName: string;
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
+            /** Provider */
+            provider: string;
+            weekly?: components["schemas"]["QuotaWindowDeltaResponse"] | null;
+        };
+        /** JobRequest */
+        JobRequest: {
+            /** Config */
+            config: Record<string, unknown>;
+            /** Credentialhandle */
+            credentialHandle?: string | null;
+            /** Kind */
+            kind?: ("batch" | "retry" | "single") | null;
+            /** Pageids */
+            pageIds: string[];
+            /** Projectid */
+            projectId?: string | null;
+        };
+        /** JobResponse */
+        JobResponse: {
+            /** Activedurationms */
+            activeDurationMs?: number | null;
+            /** Config */
+            config: Record<string, unknown>;
+            /** Createdat */
+            createdAt: number;
+            /** Credentialhandle */
+            credentialHandle?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Finishedat */
+            finishedAt?: number | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @default batch
+             * @enum {string}
+             */
+            kind: "batch" | "retry" | "single";
+            /** Pages */
+            pages: components["schemas"]["JobPageResponse"][];
+            /** Projectid */
+            projectId: string | null;
+            /** Projecttitle */
+            projectTitle?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "pausing" | "paused" | "canceling" | "canceled" | "completed" | "failed" | "interrupted";
+            summary?: components["schemas"]["JobSummaryResponse"] | null;
+            /** Updatedat */
+            updatedAt: number;
+            /** Volumeid */
+            volumeId?: string | null;
+        };
+        /** JobRunItemResponse */
+        JobRunItemResponse: {
+            /** Activedurationms */
+            activeDurationMs?: number | null;
+            /** Config */
+            config: Record<string, unknown>;
+            /** Createdat */
+            createdAt: number;
+            /** Error */
+            error?: string | null;
+            /** Finishedat */
+            finishedAt?: number | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "batch" | "retry" | "single";
+            /** Projectid */
+            projectId: string | null;
+            /** Projecttitle */
+            projectTitle?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "pausing" | "paused" | "canceling" | "canceled" | "completed" | "failed" | "interrupted";
+            summary: components["schemas"]["JobSummaryResponse"];
+            /** Updatedat */
+            updatedAt: number;
+            /** Volumeid */
+            volumeId?: string | null;
+        };
+        /** JobSummaryResponse */
+        JobSummaryResponse: {
+            /** Activedurationms */
+            activeDurationMs?: number | null;
+            /** Avgexecdurationms */
+            avgExecDurationMs?: number | null;
+            /** Avgpagedurationms */
+            avgPageDurationMs?: number | null;
+            /**
+             * Canceledpages
+             * @default 0
+             */
+            canceledPages: number;
+            /** Completedpages */
+            completedPages: number;
+            /** Failedpages */
+            failedPages: number;
+            /**
+             * Interruptedpages
+             * @default 0
+             */
+            interruptedPages: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "batch" | "retry" | "single";
+            /** Model */
+            model?: string | null;
+            /** Phasebreakdownavg */
+            phaseBreakdownAvg?: {
+                [key: string]: number;
+            };
+            /** Pipelinemode */
+            pipelineMode: string;
+            quota?: components["schemas"]["JobQuotaSummaryResponse"] | null;
+            /** Targetlanguage */
+            targetLanguage?: string | null;
+            /** Throughputmsperpage */
+            throughputMsPerPage?: number | null;
+            /** Totalpages */
+            totalPages: number;
+            /** Translator */
+            translator?: string | null;
+            usage: components["schemas"]["TranslationUsageResponse"];
+            /** Volumeid */
+            volumeId?: string | null;
+            /** Volumename */
+            volumeName?: string | null;
         };
         /** MemoryPolicyPayload */
         MemoryPolicyPayload: {
@@ -867,6 +1130,24 @@ export interface components {
             pages: Record<string, unknown>[];
             /** Resultbytes */
             resultBytes: number;
+        };
+        /** ModelUsageBucketResponse */
+        ModelUsageBucketResponse: {
+            /** Activedurationms */
+            activeDurationMs: number;
+            /** Avgpagedurationms */
+            avgPageDurationMs?: number | null;
+            /** Completedpages */
+            completedPages: number;
+            /** Failedpages */
+            failedPages: number;
+            /** Model */
+            model?: string | null;
+            /** Runs */
+            runs: number;
+            /** Translator */
+            translator: string;
+            usage: components["schemas"]["TranslationUsageResponse"];
         };
         /** PageRegionsResponse */
         PageRegionsResponse: {
@@ -954,6 +1235,68 @@ export interface components {
              */
             volumeSortMode: string;
         };
+        /** ProviderUsageBucketResponse */
+        ProviderUsageBucketResponse: {
+            /** Activedurationms */
+            activeDurationMs: number;
+            /** Avgpagedurationms */
+            avgPageDurationMs?: number | null;
+            /** Completedpages */
+            completedPages: number;
+            /** Failedpages */
+            failedPages: number;
+            /** Models */
+            models: string[];
+            /** Runs */
+            runs: number;
+            /** Translator */
+            translator: string;
+            usage: components["schemas"]["TranslationUsageResponse"];
+        };
+        /** QuotaBucketResponse */
+        QuotaBucketResponse: {
+            /** Description */
+            description?: string | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Remainingfraction */
+            remainingFraction: number;
+            /** Remainingpct */
+            remainingPct: number;
+            /** Resettime */
+            resetTime?: string | null;
+            /** Window */
+            window: string;
+        };
+        /** QuotaGroupResponse */
+        QuotaGroupResponse: {
+            /** Buckets */
+            buckets: components["schemas"]["QuotaBucketResponse"][];
+            /** Description */
+            description?: string | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** QuotaWindowDeltaResponse */
+        QuotaWindowDeltaResponse: {
+            /** Afterremainingpct */
+            afterRemainingPct?: number | null;
+            /** Beforeremainingpct */
+            beforeRemainingPct?: number | null;
+            /**
+             * Resetoccurred
+             * @default false
+             */
+            resetOccurred: boolean;
+            /** Resettime */
+            resetTime?: string | null;
+            /** Usedpct */
+            usedPct?: number | null;
+        };
         /** RegionPatchPayload */
         RegionPatchPayload: {
             /** Alignment */
@@ -982,6 +1325,37 @@ export interface components {
         RevealFilePayload: {
             /** Path */
             path: string;
+        };
+        /** RunListResponse */
+        RunListResponse: {
+            /** Runs */
+            runs: components["schemas"]["JobRunItemResponse"][];
+            /** Total */
+            total: number;
+        };
+        /** RunStatsResponse */
+        RunStatsResponse: {
+            /** Activedurationms */
+            activeDurationMs: number;
+            /** Batchruns */
+            batchRuns: number;
+            /** Bymodel */
+            byModel: components["schemas"]["ModelUsageBucketResponse"][];
+            /** Byprovider */
+            byProvider: components["schemas"]["ProviderUsageBucketResponse"][];
+            /** Completedpages */
+            completedPages: number;
+            /** Failedpages */
+            failedPages: number;
+            /** Retryruns */
+            retryRuns: number;
+            /** Singleruns */
+            singleRuns: number;
+            /** Totalpages */
+            totalPages: number;
+            /** Totalruns */
+            totalRuns: number;
+            usage: components["schemas"]["TranslationUsageResponse"];
         };
         /** TextRegionResponse */
         TextRegionResponse: {
@@ -1016,6 +1390,58 @@ export interface components {
             /** Translation */
             translation: string;
         };
+        /** TranslationUsageResponse */
+        TranslationUsageResponse: {
+            /**
+             * Cachereadtokens
+             * @default 0
+             */
+            cacheReadTokens: number;
+            /**
+             * Inputtokens
+             * @default 0
+             */
+            inputTokens: number;
+            /** Model */
+            model?: string | null;
+            /**
+             * Outputtokens
+             * @default 0
+             */
+            outputTokens: number;
+            /**
+             * Requests
+             * @default 0
+             */
+            requests: number;
+            /**
+             * Retries
+             * @default 0
+             */
+            retries: number;
+            /**
+             * Sourcechars
+             * @default 0
+             */
+            sourceChars: number;
+            /**
+             * Splits
+             * @default 0
+             */
+            splits: number;
+            /**
+             * Textblocks
+             * @default 0
+             */
+            textBlocks: number;
+            /**
+             * Thinkingtokens
+             * @default 0
+             */
+            thinkingTokens: number;
+            /** Translator */
+            translator?: string | null;
+        };
         /** TranslatorCheckPayload */
         TranslatorCheckPayload: {
             /** Config */
@@ -1043,6 +1469,19 @@ export interface components {
             source: string;
             /** Translation */
             translation: string;
+        };
+        /** TranslatorQuotaResponse */
+        TranslatorQuotaResponse: {
+            /** Available */
+            available: boolean;
+            /** Error */
+            error?: string | null;
+            /** Fetchedat */
+            fetchedAt: number;
+            /** Groups */
+            groups: components["schemas"]["QuotaGroupResponse"][];
+            /** Provider */
+            provider: string;
         };
         /** TranslatorRuntimeStatusResponse */
         TranslatorRuntimeStatusResponse: {
@@ -1348,6 +1787,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_job_detail_v1_jobs__job_id__detail_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2335,6 +2805,75 @@ export interface operations {
             };
         };
     };
+    list_runs_v1_runs_get: {
+        parameters: {
+            query?: {
+                projectId?: string | null;
+                kind?: ("batch" | "retry" | "single") | null;
+                sinceMs?: number | null;
+                days?: number | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_stats_v1_runs_stats_get: {
+        parameters: {
+            query?: {
+                projectId?: string | null;
+                sinceMs?: number | null;
+                days?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunStatsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     system_info_v1_system_info_get: {
         parameters: {
             query?: never;
@@ -2494,6 +3033,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranslatorCheckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translator_quota_v1_translators__provider__quota_get: {
+        parameters: {
+            query?: {
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslatorQuotaResponse"];
                 };
             };
             /** @description Validation Error */

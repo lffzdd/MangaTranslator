@@ -12,6 +12,7 @@ import time
 from typing import List
 from .common import CommonTranslator, InvalidServerResponse, VALID_LANGUAGES
 from .keys import CUSTOM_OPENAI_API_KEY, CUSTOM_OPENAI_API_BASE, CUSTOM_OPENAI_MODEL, CUSTOM_OPENAI_MODEL_CONF
+from .usage import record_openai_usage, record_translation_retry
 
 
 class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
@@ -146,11 +147,13 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
                     if timeout_attempt >= self._TIMEOUT_RETRY_ATTEMPTS:
                         raise Exception('ollama servers did not respond quickly enough.')
                     timeout_attempt += 1
+                    record_translation_retry()
                     self.logger.warning(f'Restarting request due to timeout. Attempt: {timeout_attempt}')
                 except openai.RateLimitError:  # Server returned ratelimit response
                     ratelimit_attempt += 1
                     if ratelimit_attempt >= self._RATELIMIT_RETRY_ATTEMPTS:
                         raise
+                    record_translation_retry()
                     self.logger.warning(
                         f'Restarting request due to ratelimiting by Ollama servers. Attempt: {ratelimit_attempt}')
                     await asyncio.sleep(2)
@@ -160,6 +163,7 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
                         self.logger.error(
                             'Ollama encountered a server error, possibly due to high server load. Use a different translator or try again later.')
                         raise
+                    record_translation_retry()
                     self.logger.warning(f'Restarting request due to a server error. Attempt: {server_error_attempt}')
                     await asyncio.sleep(1)
 
@@ -249,5 +253,6 @@ class CustomOpenAiTranslator(ConfigGPT, CommonTranslator):
         if usage is not None and getattr(usage, 'total_tokens', None) is not None:
             self.token_count += usage.total_tokens
             self.token_count_last = usage.total_tokens
+        record_openai_usage(usage, model=self.model or CUSTOM_OPENAI_MODEL, translator="custom_openai")
 
         return content

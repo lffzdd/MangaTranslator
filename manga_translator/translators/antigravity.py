@@ -19,6 +19,7 @@ from .antigravity_runtime import (
     AntigravityWorkerPool,
     get_antigravity_pool,
 )
+from .usage import record_translation_retry, record_translation_split, record_translation_usage
 from .common import InvalidServerResponse, VALID_LANGUAGES
 from .common_gpt import CommonGPTTranslator, _CommonGPTTranslator_JSON
 from .keys import ANTIGRAVITY_MODEL
@@ -171,6 +172,8 @@ class AntigravityTranslator(CommonGPTTranslator):
             last_error: Exception | None = None
 
             for attempt in range(self._RETRY_ATTEMPTS):
+                if attempt > 0:
+                    record_translation_retry()
                 try:
                     result, parsed = await self._pool().run_turn(
                         model=self.model,
@@ -179,8 +182,20 @@ class AntigravityTranslator(CommonGPTTranslator):
                         timeout=float(self._TIMEOUT),
                         validator=lambda raw: parse_translation_json(raw, batch_queries),
                     )
-                    self.token_count_last = result.turn_input_tokens + result.output_tokens
+                    turn_out = result.turn_output_tokens or result.output_tokens
+                    turn_cache = result.turn_cache_read_tokens if result.turn_cache_read_tokens or result.turn_output_tokens else result.cache_read_tokens
+                    turn_thinking = result.turn_thinking_tokens
+                    self.token_count_last = result.turn_input_tokens + turn_out
                     self.token_count += self.token_count_last
+                    record_translation_usage(
+                        input_tokens=result.turn_input_tokens,
+                        output_tokens=turn_out,
+                        cache_read_tokens=turn_cache,
+                        thinking_tokens=turn_thinking,
+                        requests=1,
+                        model=self.model,
+                        translator="antigravity",
+                    )
                     for idx, translated in zip(batch_indices, parsed):
                         translations[idx] = translated
                     return True
@@ -202,6 +217,7 @@ class AntigravityTranslator(CommonGPTTranslator):
                         await asyncio.sleep(0.5)
 
             if split_level < max_split_attempts and len(batch_queries) > 1:
+                record_translation_split()
                 mid = len(batch_queries) // 2
                 left_ok = await translate_batch(batch_queries[:mid], batch_indices[:mid], split_level + 1)
                 right_ok = await translate_batch(batch_queries[mid:], batch_indices[mid:], split_level + 1)

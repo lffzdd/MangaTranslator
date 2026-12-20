@@ -134,6 +134,10 @@ class Storage:
                     error TEXT,
                     duration_ms INTEGER,
                     phase_breakdown_json TEXT,
+                    last_translator TEXT,
+                    last_model TEXT,
+                    last_job_id TEXT,
+                    last_usage_json TEXT,
                     updated_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS pages_project_order
@@ -144,18 +148,31 @@ class Storage:
                     id TEXT PRIMARY KEY,
                     project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
                     state TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'batch',
+                    volume_id TEXT,
                     config_json TEXT NOT NULL,
                     credential_handle TEXT,
                     error TEXT,
+                    finished_at INTEGER,
+                    active_duration_ms INTEGER,
+                    summary_json TEXT,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS jobs_created_at
+                    ON jobs(created_at DESC);
+                CREATE INDEX IF NOT EXISTS jobs_project_created
+                    ON jobs(project_id, created_at DESC);
                 CREATE TABLE IF NOT EXISTS job_pages (
                     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
                     page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
                     position INTEGER NOT NULL,
                     state TEXT NOT NULL,
                     error TEXT,
+                    duration_ms INTEGER,
+                    phase_breakdown_json TEXT,
+                    usage_json TEXT,
+                    finished_at INTEGER,
                     PRIMARY KEY(job_id, page_id)
                 );
                 CREATE TABLE IF NOT EXISTS job_events (
@@ -181,6 +198,34 @@ class Storage:
                 self._connection.execute("ALTER TABLE pages ADD COLUMN duration_ms INTEGER")
             if "phase_breakdown_json" not in page_cols:
                 self._connection.execute("ALTER TABLE pages ADD COLUMN phase_breakdown_json TEXT")
+            if "last_translator" not in page_cols:
+                self._connection.execute("ALTER TABLE pages ADD COLUMN last_translator TEXT")
+            if "last_model" not in page_cols:
+                self._connection.execute("ALTER TABLE pages ADD COLUMN last_model TEXT")
+            if "last_job_id" not in page_cols:
+                self._connection.execute("ALTER TABLE pages ADD COLUMN last_job_id TEXT")
+            if "last_usage_json" not in page_cols:
+                self._connection.execute("ALTER TABLE pages ADD COLUMN last_usage_json TEXT")
+            job_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "kind" not in job_cols:
+                self._connection.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'batch'")
+            if "volume_id" not in job_cols:
+                self._connection.execute("ALTER TABLE jobs ADD COLUMN volume_id TEXT")
+            if "finished_at" not in job_cols:
+                self._connection.execute("ALTER TABLE jobs ADD COLUMN finished_at INTEGER")
+            if "active_duration_ms" not in job_cols:
+                self._connection.execute("ALTER TABLE jobs ADD COLUMN active_duration_ms INTEGER")
+            if "summary_json" not in job_cols:
+                self._connection.execute("ALTER TABLE jobs ADD COLUMN summary_json TEXT")
+            job_page_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(job_pages)").fetchall()}
+            if "duration_ms" not in job_page_cols:
+                self._connection.execute("ALTER TABLE job_pages ADD COLUMN duration_ms INTEGER")
+            if "phase_breakdown_json" not in job_page_cols:
+                self._connection.execute("ALTER TABLE job_pages ADD COLUMN phase_breakdown_json TEXT")
+            if "usage_json" not in job_page_cols:
+                self._connection.execute("ALTER TABLE job_pages ADD COLUMN usage_json TEXT")
+            if "finished_at" not in job_page_cols:
+                self._connection.execute("ALTER TABLE job_pages ADD COLUMN finished_at INTEGER")
             event_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(job_events)").fetchall()}
             if "extra_json" not in event_cols:
                 self._connection.execute("ALTER TABLE job_events ADD COLUMN extra_json TEXT")
@@ -198,10 +243,10 @@ class Storage:
             ).fetchall()]
             cursor = connection.execute(
                 """
-                UPDATE jobs SET state = 'interrupted', updated_at = ?
+                UPDATE jobs SET state = 'interrupted', finished_at = COALESCE(finished_at, ?), updated_at = ?
                 WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')
                 """,
-                (timestamp,),
+                (timestamp, timestamp),
             )
             if job_ids:
                 placeholders = ",".join("?" for _ in job_ids)
@@ -236,6 +281,8 @@ class Storage:
                     """,
                     (timestamp, *job_ids),
                 )
+                for interrupted_id in job_ids:
+                    self._refresh_job_summary_in_tx(connection, interrupted_id)
             return cursor.rowcount
 
     def cancel_unfinished_job_pages(self, job_id: str) -> None:
@@ -562,14 +609,25 @@ class Storage:
         error: str | None = None,
         duration_ms: int | None = None,
         phase_breakdown: dict[str, Any] | None = None,
+        last_translator: str | None = None,
+        last_model: str | None = None,
+        last_job_id: str | None = None,
+        last_usage: dict[str, Any] | None = None,
     ) -> None:
         with self.transaction() as connection:
-            if duration_ms is not None or phase_breakdown is not None:
+            if any(
+                v is not None
+                for v in (duration_ms, phase_breakdown, last_translator, last_model, last_job_id, last_usage)
+            ):
                 connection.execute(
                     """
                     UPDATE pages SET status=?, progress=?, error=?,
                         duration_ms=COALESCE(?, duration_ms),
                         phase_breakdown_json=COALESCE(?, phase_breakdown_json),
+                        last_translator=COALESCE(?, last_translator),
+                        last_model=COALESCE(?, last_model),
+                        last_job_id=COALESCE(?, last_job_id),
+                        last_usage_json=COALESCE(?, last_usage_json),
                         updated_at=?
                     WHERE id=?
                     """,
@@ -579,6 +637,10 @@ class Storage:
                         error,
                         duration_ms,
                         json.dumps(phase_breakdown) if phase_breakdown is not None else None,
+                        last_translator,
+                        last_model,
+                        last_job_id,
+                        json.dumps(last_usage, ensure_ascii=False) if last_usage is not None else None,
                         now_ms(),
                         page_id,
                     ),
@@ -647,6 +709,12 @@ class Storage:
                 phase_breakdown = json.loads(row["phase_breakdown_json"])
             except Exception:
                 pass
+        last_usage = None
+        if "last_usage_json" in keys and row["last_usage_json"]:
+            try:
+                last_usage = json.loads(row["last_usage_json"])
+            except Exception:
+                pass
         return {"id": row["id"], "projectId": row["project_id"], "volumeId": row["volume_id"],
                 "pageIndex": row["page_index"], "globalOrder": row["global_order"], "name": row["name"],
                 "sourcePath": row["source_path"], "originalPath": row["original_path"],
@@ -655,7 +723,11 @@ class Storage:
                 "resultSize": row["result_size"], "status": row["status"], "progress": row["progress"],
                 "error": row["error"], "updatedAt": row["updated_at"],
                 "durationMs": row["duration_ms"] if "duration_ms" in keys else None,
-                "phaseBreakdown": phase_breakdown}
+                "phaseBreakdown": phase_breakdown,
+                "lastTranslator": row["last_translator"] if "last_translator" in keys else None,
+                "lastModel": row["last_model"] if "last_model" in keys else None,
+                "lastJobId": row["last_job_id"] if "last_job_id" in keys else None,
+                "lastUsage": last_usage}
 
     def delete_page(self, page_id: str) -> None:
         page = self.get_page(page_id)
@@ -840,31 +912,410 @@ class Storage:
                 for pid in to_submit:
                     self._thumb_inflight.discard((pid, variant))
 
-    def create_job(self, job_id: str, project_id: str | None, page_ids: Sequence[str], config: dict[str, Any], credential_handle: str | None) -> dict[str, Any]:
+    @staticmethod
+    def _empty_usage_totals() -> dict[str, int]:
+        return {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cacheReadTokens": 0,
+            "thinkingTokens": 0,
+            "requests": 0,
+            "retries": 0,
+            "splits": 0,
+            "textBlocks": 0,
+            "sourceChars": 0,
+        }
+
+    @staticmethod
+    def _infer_pipeline_mode(config: dict[str, Any]) -> str:
+        t_cfg = config.get("translator") if isinstance(config.get("translator"), dict) else {}
+        translator = str(t_cfg.get("translator") or "").strip().lower()
+        if translator and translator != "none":
+            return "translate"
+        d_cfg = config.get("detector") if isinstance(config.get("detector"), dict) else {}
+        i_cfg = config.get("inpainter") if isinstance(config.get("inpainter"), dict) else {}
+        c_cfg = config.get("colorizer") if isinstance(config.get("colorizer"), dict) else {}
+        u_cfg = config.get("upscale") if isinstance(config.get("upscale"), dict) else {}
+        if c_cfg.get("colorizer") and str(c_cfg.get("colorizer")).lower() != "none":
+            return "colorize"
+        if u_cfg.get("upscale_ratio"):
+            return "upscale"
+        if str(d_cfg.get("detector") or "").lower() == "none" and str(i_cfg.get("inpainter") or "").lower() == "none":
+            return "upscale"
+        return "raw"
+
+    @classmethod
+    def _build_job_summary(
+        cls,
+        *,
+        config: dict[str, Any],
+        kind: str,
+        volume_id: str | None,
+        volume_name: str | None,
+        created_at: int,
+        finished_at: int | None,
+        active_duration_ms: int | None,
+        page_rows: Sequence[sqlite3.Row],
+    ) -> dict[str, Any]:
+        t_cfg = config.get("translator") if isinstance(config.get("translator"), dict) else {}
+        cfg_translator = str(t_cfg.get("translator") or "").strip() or None
+        cfg_model = str(t_cfg.get("model") or "").strip() or None
+        target_lang = str(t_cfg.get("target_lang") or "").strip() or None
+        pipeline_mode = cls._infer_pipeline_mode(config)
+
+        usage_totals = cls._empty_usage_totals()
+        observed_translator: str | None = None
+        observed_model: str | None = None
+        completed_pages = 0
+        failed_pages = 0
+        canceled_pages = 0
+        interrupted_pages = 0
+        duration_sum = 0
+        duration_count = 0
+        exec_duration_sum = 0
+        exec_duration_count = 0
+        phase_sums: dict[str, int] = {}
+        phase_counts: dict[str, int] = {}
+
+        for p in page_rows:
+            p_keys = p.keys()
+            state = p["state"]
+            if state == "completed":
+                completed_pages += 1
+            elif state == "failed":
+                failed_pages += 1
+            elif state == "canceled":
+                canceled_pages += 1
+            elif state == "interrupted":
+                interrupted_pages += 1
+
+            dur = p["duration_ms"] if "duration_ms" in p_keys else None
+            if dur is not None and dur > 0 and state == "completed":
+                duration_sum += int(dur)
+                duration_count += 1
+
+            pb_raw = p["phase_breakdown_json"] if "phase_breakdown_json" in p_keys else None
+            if pb_raw and state == "completed":
+                try:
+                    pb = json.loads(pb_raw)
+                except Exception:
+                    pb = None
+                if isinstance(pb, dict):
+                    page_exec_sum = 0
+                    for phase_name, ms in pb.items():
+                        if isinstance(ms, (int, float)) and ms >= 0:
+                            ms_int = int(ms)
+                            phase_sums[phase_name] = phase_sums.get(phase_name, 0) + ms_int
+                            phase_counts[phase_name] = phase_counts.get(phase_name, 0) + 1
+                            page_exec_sum += ms_int
+                    if page_exec_sum > 0:
+                        exec_duration_sum += page_exec_sum
+                        exec_duration_count += 1
+
+            u_raw = p["usage_json"] if "usage_json" in p_keys else None
+            if u_raw:
+                try:
+                    u = json.loads(u_raw)
+                except Exception:
+                    u = None
+                if isinstance(u, dict):
+                    for key in usage_totals:
+                        val = u.get(key)
+                        if isinstance(val, (int, float)) and val > 0:
+                            usage_totals[key] += int(val)
+                    if not observed_translator and u.get("translator"):
+                        observed_translator = str(u["translator"])
+                    if not observed_model and u.get("model"):
+                        observed_model = str(u["model"])
+
+        phase_avg = {
+            name: round(phase_sums[name] / phase_counts[name])
+            for name in phase_sums
+            if phase_counts.get(name)
+        }
+        effective_duration = active_duration_ms
+        if effective_duration is None and finished_at is not None and created_at:
+            effective_duration = max(0, int(finished_at) - int(created_at))
+
+        avg_exec_ms = (
+            round(exec_duration_sum / exec_duration_count)
+            if exec_duration_count > 0
+            else (sum(phase_avg.values()) if phase_avg else None)
+        )
+        throughput_ms = (
+            round(effective_duration / completed_pages)
+            if effective_duration and effective_duration > 0 and completed_pages > 0
+            else None
+        )
+
+        return {
+            "kind": kind or ("single" if len(page_rows) == 1 else "batch"),
+            "pipelineMode": pipeline_mode,
+            "translator": observed_translator or cfg_translator,
+            "model": observed_model or cfg_model,
+            "targetLanguage": target_lang,
+            "volumeId": volume_id,
+            "volumeName": volume_name,
+            "totalPages": len(page_rows),
+            "completedPages": completed_pages,
+            "failedPages": failed_pages,
+            "canceledPages": canceled_pages,
+            "interruptedPages": interrupted_pages,
+            "activeDurationMs": effective_duration,
+            "avgPageDurationMs": round(duration_sum / duration_count) if duration_count > 0 else None,
+            "avgExecDurationMs": avg_exec_ms,
+            "throughputMsPerPage": throughput_ms,
+            "phaseBreakdownAvg": phase_avg,
+            "usage": usage_totals,
+            "quota": None,
+        }
+
+    def _refresh_job_summary_in_tx(
+        self,
+        connection: sqlite3.Connection,
+        job_id: str,
+        *,
+        quota: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        row = connection.execute(
+            """
+            SELECT j.*, v.name AS volume_name
+            FROM jobs j
+            LEFT JOIN volumes v ON v.id = j.volume_id
+            WHERE j.id = ?
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        existing_quota: dict[str, Any] | None = None
+        if quota is None and "summary_json" in row.keys() and row["summary_json"]:
+            try:
+                prev_summary = json.loads(row["summary_json"])
+                if isinstance(prev_summary, dict) and isinstance(prev_summary.get("quota"), dict):
+                    existing_quota = prev_summary["quota"]
+            except Exception:
+                pass
+        page_rows = connection.execute(
+            "SELECT page_id, position, state, error, duration_ms, phase_breakdown_json, usage_json, finished_at FROM job_pages WHERE job_id=? ORDER BY position",
+            (job_id,),
+        ).fetchall()
+        config = json.loads(row["config_json"])
+        summary = self._build_job_summary(
+            config=config,
+            kind=row["kind"] if "kind" in row.keys() and row["kind"] else ("single" if len(page_rows) == 1 else "batch"),
+            volume_id=row["volume_id"] if "volume_id" in row.keys() else None,
+            volume_name=row["volume_name"] if "volume_name" in row.keys() else None,
+            created_at=row["created_at"],
+            finished_at=row["finished_at"] if "finished_at" in row.keys() else None,
+            active_duration_ms=row["active_duration_ms"] if "active_duration_ms" in row.keys() else None,
+            page_rows=page_rows,
+        )
+        summary["quota"] = quota if quota is not None else existing_quota
+        connection.execute(
+            "UPDATE jobs SET summary_json=? WHERE id=?",
+            (json.dumps(summary, ensure_ascii=False, separators=(",", ":")), job_id),
+        )
+        return summary
+
+    def patch_job_summary(self, job_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        with self.transaction() as connection:
+            rows = connection.execute(
+                """
+                SELECT j.*, v.name AS volume_name
+                FROM jobs j
+                LEFT JOIN volumes v ON v.id = j.volume_id
+                WHERE j.id = ?
+                """,
+                (job_id,),
+            ).fetchall()
+            if not rows:
+                return None
+            summary = self._job_summary_from_row(rows[0])
+            summary.update(patch)
+            connection.execute(
+                "UPDATE jobs SET summary_json=?, updated_at=? WHERE id=?",
+                (json.dumps(summary, ensure_ascii=False, separators=(",", ":")), now_ms(), job_id),
+            )
+            return summary
+
+    def create_job(
+        self,
+        job_id: str,
+        project_id: str | None,
+        page_ids: Sequence[str],
+        config: dict[str, Any],
+        credential_handle: str | None,
+        *,
+        kind: str | None = None,
+    ) -> dict[str, Any]:
         timestamp = now_ms()
         config_json = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        resolved_kind = kind if kind in ("batch", "retry", "single") else ("single" if len(page_ids) == 1 else "batch")
         with self.transaction() as connection:
+            volume_id: str | None = None
+            if page_ids:
+                placeholders = ",".join("?" for _ in page_ids)
+                vol_rows = connection.execute(
+                    f"SELECT DISTINCT volume_id FROM pages WHERE id IN ({placeholders})",
+                    tuple(page_ids),
+                ).fetchall()
+                distinct_vols = [r[0] for r in vol_rows if r[0]]
+                if len(distinct_vols) == 1:
+                    volume_id = str(distinct_vols[0])
             connection.execute(
-                "INSERT INTO jobs(id, project_id, state, config_json, credential_handle, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)",
-                (job_id, project_id, config_json, credential_handle, timestamp, timestamp),
+                """
+                INSERT INTO jobs(id, project_id, state, kind, volume_id, config_json, credential_handle, created_at, updated_at)
+                VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)
+                """,
+                (job_id, project_id, resolved_kind, volume_id, config_json, credential_handle, timestamp, timestamp),
             )
             for position, page_id in enumerate(page_ids):
                 connection.execute(
                     "INSERT INTO job_pages(job_id, page_id, position, state) VALUES (?, ?, ?, 'queued')",
                     (job_id, page_id, position),
                 )
+            self._refresh_job_summary_in_tx(connection, job_id)
         return self.get_job(job_id)
 
+    def _job_summary_from_row(self, row: sqlite3.Row, page_rows: Sequence[sqlite3.Row] | None = None) -> dict[str, Any]:
+        keys = row.keys()
+        raw = row["summary_json"] if "summary_json" in keys else None
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    # Backfill derived execution & throughput metrics for rows saved earlier.
+                    if parsed.get("avgExecDurationMs") is None:
+                        pb = parsed.get("phaseBreakdownAvg")
+                        if isinstance(pb, dict) and pb:
+                            exec_sum = sum(int(v) for v in pb.values() if isinstance(v, (int, float)) and v > 0)
+                            parsed["avgExecDurationMs"] = exec_sum if exec_sum > 0 else None
+                    if parsed.get("throughputMsPerPage") is None:
+                        dur = parsed.get("activeDurationMs")
+                        done = parsed.get("completedPages")
+                        if isinstance(dur, (int, float)) and dur > 0 and isinstance(done, int) and done > 0:
+                            parsed["throughputMsPerPage"] = round(dur / done)
+                    parsed.setdefault("quota", None)
+                    return parsed
+            except Exception:
+                pass
+        if page_rows is None:
+            page_rows = self._query(
+                "SELECT page_id, position, state, error, duration_ms, phase_breakdown_json, usage_json, finished_at FROM job_pages WHERE job_id=? ORDER BY position",
+                (row["id"],),
+            )
+        vol_name = row["volume_name"] if "volume_name" in keys else None
+        return self._build_job_summary(
+            config=json.loads(row["config_json"]),
+            kind=row["kind"] if "kind" in keys and row["kind"] else ("single" if len(page_rows) == 1 else "batch"),
+            volume_id=row["volume_id"] if "volume_id" in keys else None,
+            volume_name=vol_name,
+            created_at=row["created_at"],
+            finished_at=row["finished_at"] if "finished_at" in keys else None,
+            active_duration_ms=row["active_duration_ms"] if "active_duration_ms" in keys else None,
+            page_rows=page_rows,
+        )
+
     def get_job(self, job_id: str) -> dict[str, Any]:
-        rows = self._query("SELECT * FROM jobs WHERE id=?", (job_id,))
+        rows = self._query(
+            """
+            SELECT j.*, p.title AS project_title, v.name AS volume_name
+            FROM jobs j
+            LEFT JOIN projects p ON p.id = j.project_id
+            LEFT JOIN volumes v ON v.id = j.volume_id
+            WHERE j.id=?
+            """,
+            (job_id,),
+        )
         if not rows:
             raise KeyError(job_id)
         row = rows[0]
-        pages = self._query("SELECT page_id, position, state, error FROM job_pages WHERE job_id=? ORDER BY position", (job_id,))
-        return {"id": row["id"], "projectId": row["project_id"], "state": row["state"],
-                "config": json.loads(row["config_json"]), "credentialHandle": row["credential_handle"],
-                "error": row["error"], "createdAt": row["created_at"], "updatedAt": row["updated_at"],
-                "pages": [{"pageId": p["page_id"], "position": p["position"], "state": p["state"], "error": p["error"]} for p in pages]}
+        pages = self._query(
+            "SELECT page_id, position, state, error, duration_ms, phase_breakdown_json, usage_json, finished_at FROM job_pages WHERE job_id=? ORDER BY position",
+            (job_id,),
+        )
+        keys = row.keys()
+        summary = self._job_summary_from_row(row, pages)
+        return {
+            "id": row["id"],
+            "projectId": row["project_id"],
+            "projectTitle": row["project_title"] if "project_title" in keys else None,
+            "volumeId": row["volume_id"] if "volume_id" in keys else None,
+            "kind": row["kind"] if "kind" in keys and row["kind"] else summary["kind"],
+            "state": row["state"],
+            "config": json.loads(row["config_json"]),
+            "credentialHandle": row["credential_handle"],
+            "error": row["error"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+            "finishedAt": row["finished_at"] if "finished_at" in keys else None,
+            "activeDurationMs": row["active_duration_ms"] if "active_duration_ms" in keys else None,
+            "summary": summary,
+            "pages": [
+                {
+                    "pageId": p["page_id"],
+                    "position": p["position"],
+                    "state": p["state"],
+                    "error": p["error"],
+                    "durationMs": p["duration_ms"],
+                    "usage": json.loads(p["usage_json"]) if p["usage_json"] else None,
+                }
+                for p in pages
+            ],
+        }
+
+    def get_job_detail(self, job_id: str) -> dict[str, Any]:
+        base = self.get_job(job_id)
+        rows = self._query(
+            """
+            SELECT jp.page_id, jp.position, jp.state, jp.error,
+                   jp.duration_ms, jp.phase_breakdown_json, jp.usage_json, jp.finished_at,
+                   pg.id AS existing_page_id, pg.page_index, pg.name AS page_name,
+                   pg.volume_id, pg.last_job_id, v.name AS volume_name
+            FROM job_pages jp
+            LEFT JOIN pages pg ON pg.id = jp.page_id
+            LEFT JOIN volumes v ON v.id = pg.volume_id
+            WHERE jp.job_id=?
+            ORDER BY jp.position
+            """,
+            (job_id,),
+        )
+        detailed_pages: list[dict[str, Any]] = []
+        for r in rows:
+            pb = None
+            if r["phase_breakdown_json"]:
+                try:
+                    pb = json.loads(r["phase_breakdown_json"])
+                except Exception:
+                    pb = None
+            usage = None
+            if r["usage_json"]:
+                try:
+                    usage = json.loads(r["usage_json"])
+                except Exception:
+                    usage = None
+            page_exists = r["existing_page_id"] is not None
+            last_job_id = r["last_job_id"]
+            superseded = bool(page_exists and last_job_id and last_job_id != job_id)
+            detailed_pages.append({
+                "pageId": r["page_id"],
+                "position": r["position"],
+                "pageIndex": r["page_index"],
+                "pageName": r["page_name"],
+                "volumeId": r["volume_id"],
+                "volumeName": r["volume_name"],
+                "state": r["state"],
+                "error": r["error"],
+                "durationMs": r["duration_ms"],
+                "phaseBreakdown": pb,
+                "usage": usage,
+                "finishedAt": r["finished_at"],
+                "superseded": superseded,
+                "pageExists": page_exists,
+            })
+        base["pages"] = detailed_pages
+        return base
 
     def list_project_jobs(self, project_id: str, active_only: bool = False) -> list[dict[str, Any]]:
         if active_only:
@@ -876,13 +1327,301 @@ class Storage:
             rows = self._query("SELECT id FROM jobs WHERE project_id=? ORDER BY created_at DESC", (project_id,))
         return [self.get_job(row["id"]) for row in rows]
 
+    def list_runs(
+        self,
+        *,
+        project_id: str | None = None,
+        kind: str | None = None,
+        since_ms: int | None = None,
+        days: int | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        clauses = ["j.project_id IS NOT NULL", "j.project_id != ?"]
+        params: list[Any] = [LAB_PROJECT_ID]
+        if project_id:
+            clauses.append("j.project_id = ?")
+            params.append(project_id)
+        if kind in ("batch", "retry", "single"):
+            clauses.append("j.kind = ?")
+            params.append(kind)
+        cutoff = since_ms
+        if cutoff is None and days is not None and days > 0:
+            cutoff = now_ms() - int(days) * 86_400_000
+        if cutoff is not None:
+            clauses.append("j.created_at >= ?")
+            params.append(int(cutoff))
+        where_sql = " AND ".join(clauses)
+        total = int(
+            self._query(f"SELECT COUNT(*) AS c FROM jobs j WHERE {where_sql}", tuple(params))[0]["c"]
+        )
+        rows = self._query(
+            f"""
+            SELECT j.*, p.title AS project_title, v.name AS volume_name
+            FROM jobs j
+            LEFT JOIN projects p ON p.id = j.project_id
+            LEFT JOIN volumes v ON v.id = j.volume_id
+            WHERE {where_sql}
+            ORDER BY j.created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, max(1, min(200, int(limit))), max(0, int(offset))),
+        )
+        runs: list[dict[str, Any]] = []
+        for row in rows:
+            summary = self._job_summary_from_row(row)
+            runs.append({
+                "id": row["id"],
+                "projectId": row["project_id"],
+                "projectTitle": row["project_title"],
+                "volumeId": row["volume_id"],
+                "kind": row["kind"] or summary["kind"],
+                "state": row["state"],
+                "error": row["error"],
+                "createdAt": row["created_at"],
+                "updatedAt": row["updated_at"],
+                "finishedAt": row["finished_at"],
+                "activeDurationMs": row["active_duration_ms"],
+                "config": json.loads(row["config_json"]),
+                "summary": summary,
+            })
+        return {"runs": runs, "total": total}
+
+    def get_run_stats(
+        self,
+        *,
+        project_id: str | None = None,
+        since_ms: int | None = None,
+        days: int | None = None,
+    ) -> dict[str, Any]:
+        clauses = ["j.project_id IS NOT NULL", "j.project_id != ?"]
+        params: list[Any] = [LAB_PROJECT_ID]
+        if project_id:
+            clauses.append("j.project_id = ?")
+            params.append(project_id)
+        cutoff = since_ms
+        if cutoff is None and days is not None and days > 0:
+            cutoff = now_ms() - int(days) * 86_400_000
+        if cutoff is not None:
+            clauses.append("j.created_at >= ?")
+            params.append(int(cutoff))
+        where_sql = " AND ".join(clauses)
+        rows = self._query(
+            f"""
+            SELECT j.*, v.name AS volume_name
+            FROM jobs j
+            LEFT JOIN volumes v ON v.id = j.volume_id
+            WHERE {where_sql}
+            ORDER BY j.created_at DESC
+            """,
+            tuple(params),
+        )
+        totals_usage = self._empty_usage_totals()
+        total_runs = 0
+        batch_runs = 0
+        retry_runs = 0
+        single_runs = 0
+        total_pages = 0
+        completed_pages = 0
+        failed_pages = 0
+        active_duration_ms = 0
+
+        provider_buckets: dict[str, dict[str, Any]] = {}
+        model_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+
+        for row in rows:
+            summary = self._job_summary_from_row(row)
+            total_runs += 1
+            kind = str(summary.get("kind") or row["kind"] or "batch")
+            if kind == "retry":
+                retry_runs += 1
+            elif kind == "single":
+                single_runs += 1
+            else:
+                batch_runs += 1
+
+            t_pages = int(summary.get("totalPages") or 0)
+            c_pages = int(summary.get("completedPages") or 0)
+            f_pages = int(summary.get("failedPages") or 0)
+            dur = int(summary.get("activeDurationMs") or 0)
+            usage = summary.get("usage") if isinstance(summary.get("usage"), dict) else {}
+
+            total_pages += t_pages
+            completed_pages += c_pages
+            failed_pages += f_pages
+            active_duration_ms += dur
+            for key in totals_usage:
+                totals_usage[key] += int(usage.get(key) or 0)
+
+            translator = str(summary.get("translator") or "none")
+            model = str(summary.get("model") or "")
+            p_bucket = provider_buckets.setdefault(
+                translator,
+                {
+                    "translator": translator,
+                    "models": set(),
+                    "runs": 0,
+                    "completedPages": 0,
+                    "failedPages": 0,
+                    "activeDurationMs": 0,
+                    "pageDurWeightedSum": 0,
+                    "pageDurCount": 0,
+                    "usage": self._empty_usage_totals(),
+                },
+            )
+            if model:
+                p_bucket["models"].add(model)
+            p_bucket["runs"] += 1
+            p_bucket["completedPages"] += c_pages
+            p_bucket["failedPages"] += f_pages
+            p_bucket["activeDurationMs"] += dur
+            if summary.get("avgPageDurationMs") and c_pages > 0:
+                p_bucket["pageDurWeightedSum"] += int(summary["avgPageDurationMs"]) * c_pages
+                p_bucket["pageDurCount"] += c_pages
+            for key in totals_usage:
+                p_bucket["usage"][key] += int(usage.get(key) or 0)
+
+            m_key = (translator, model)
+            m_bucket = model_buckets.setdefault(
+                m_key,
+                {
+                    "translator": translator,
+                    "model": model or None,
+                    "runs": 0,
+                    "completedPages": 0,
+                    "failedPages": 0,
+                    "activeDurationMs": 0,
+                    "pageDurWeightedSum": 0,
+                    "pageDurCount": 0,
+                    "usage": self._empty_usage_totals(),
+                },
+            )
+            m_bucket["runs"] += 1
+            m_bucket["completedPages"] += c_pages
+            m_bucket["failedPages"] += f_pages
+            m_bucket["activeDurationMs"] += dur
+            if summary.get("avgPageDurationMs") and c_pages > 0:
+                m_bucket["pageDurWeightedSum"] += int(summary["avgPageDurationMs"]) * c_pages
+                m_bucket["pageDurCount"] += c_pages
+            for key in totals_usage:
+                m_bucket["usage"][key] += int(usage.get(key) or 0)
+
+        by_provider = []
+        for bucket in sorted(provider_buckets.values(), key=lambda b: (-b["completedPages"], -b["runs"], b["translator"])):
+            throughput = (
+                round(bucket["activeDurationMs"] / bucket["completedPages"])
+                if bucket["completedPages"] > 0 and bucket["activeDurationMs"] > 0
+                else (round(bucket["pageDurWeightedSum"] / bucket["pageDurCount"]) if bucket["pageDurCount"] > 0 else None)
+            )
+            by_provider.append({
+                "translator": bucket["translator"],
+                "models": sorted(bucket["models"]),
+                "runs": bucket["runs"],
+                "completedPages": bucket["completedPages"],
+                "failedPages": bucket["failedPages"],
+                "activeDurationMs": bucket["activeDurationMs"],
+                "avgPageDurationMs": throughput,
+                "usage": bucket["usage"],
+            })
+
+        by_model = []
+        for bucket in sorted(model_buckets.values(), key=lambda b: (-b["completedPages"], -b["runs"], b["translator"])):
+            throughput = (
+                round(bucket["activeDurationMs"] / bucket["completedPages"])
+                if bucket["completedPages"] > 0 and bucket["activeDurationMs"] > 0
+                else (round(bucket["pageDurWeightedSum"] / bucket["pageDurCount"]) if bucket["pageDurCount"] > 0 else None)
+            )
+            by_model.append({
+                "translator": bucket["translator"],
+                "model": bucket["model"],
+                "runs": bucket["runs"],
+                "completedPages": bucket["completedPages"],
+                "failedPages": bucket["failedPages"],
+                "activeDurationMs": bucket["activeDurationMs"],
+                "avgPageDurationMs": throughput,
+                "usage": bucket["usage"],
+            })
+
+        return {
+            "totalRuns": total_runs,
+            "batchRuns": batch_runs,
+            "retryRuns": retry_runs,
+            "singleRuns": single_runs,
+            "totalPages": total_pages,
+            "completedPages": completed_pages,
+            "failedPages": failed_pages,
+            "activeDurationMs": active_duration_ms,
+            "usage": totals_usage,
+            "byProvider": by_provider,
+            "byModel": by_model,
+        }
+
     def update_job_state(self, job_id: str, state: str, error: str | None = None) -> None:
         with self.transaction() as connection:
             connection.execute("UPDATE jobs SET state=?, error=?, updated_at=? WHERE id=?", (state, error, now_ms(), job_id))
 
-    def update_job_page(self, job_id: str, page_id: str, state: str, error: str | None = None) -> None:
+    def finalize_job(
+        self,
+        job_id: str,
+        state: str,
+        *,
+        error: str | None = None,
+        active_duration_ms: int | None = None,
+        finished_at: int | None = None,
+        quota: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        ts = int(finished_at or now_ms())
         with self.transaction() as connection:
-            connection.execute("UPDATE job_pages SET state=?, error=? WHERE job_id=? AND page_id=?", (state, error, job_id, page_id))
+            connection.execute(
+                """
+                UPDATE jobs
+                SET state=?, error=?, finished_at=?, active_duration_ms=?, updated_at=?
+                WHERE id=?
+                """,
+                (state, error, ts, active_duration_ms, ts, job_id),
+            )
+            return self._refresh_job_summary_in_tx(connection, job_id, quota=quota)
+
+    def update_job_page(
+        self,
+        job_id: str,
+        page_id: str,
+        state: str,
+        error: str | None = None,
+        *,
+        duration_ms: int | None = None,
+        phase_breakdown: dict[str, Any] | None = None,
+        usage: dict[str, Any] | None = None,
+        finished_at: int | None = None,
+    ) -> None:
+        with self.transaction() as connection:
+            if any(v is not None for v in (duration_ms, phase_breakdown, usage, finished_at)):
+                connection.execute(
+                    """
+                    UPDATE job_pages
+                    SET state=?, error=?,
+                        duration_ms=COALESCE(?, duration_ms),
+                        phase_breakdown_json=COALESCE(?, phase_breakdown_json),
+                        usage_json=COALESCE(?, usage_json),
+                        finished_at=COALESCE(?, finished_at)
+                    WHERE job_id=? AND page_id=?
+                    """,
+                    (
+                        state,
+                        error,
+                        duration_ms,
+                        json.dumps(phase_breakdown) if phase_breakdown is not None else None,
+                        json.dumps(usage, ensure_ascii=False) if usage is not None else None,
+                        finished_at,
+                        job_id,
+                        page_id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    "UPDATE job_pages SET state=?, error=? WHERE job_id=? AND page_id=?",
+                    (state, error, job_id, page_id),
+                )
 
     def append_event(self, job_id: str, page_id: str | None, phase: str, progress: float | None, error: str | None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         extra_json = json.dumps(extra, ensure_ascii=False) if extra else None

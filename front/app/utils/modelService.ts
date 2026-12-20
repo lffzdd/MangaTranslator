@@ -2,6 +2,7 @@ import { invokeDesktop } from "./backend";
 import { fetchTranslatorRuntimeStatus, type ReadyBackend, type TranslatorRuntimeStatus } from "@/api/client";
 
 const CACHE_STORAGE_KEY = "manga_translator_models_cache_v2";
+const CLI_STATUS_STORAGE_KEY = "manga_translator_cli_status_cache_v1";
 
 interface ModelCacheEntry {
   models: string[];
@@ -9,6 +10,66 @@ interface ModelCacheEntry {
 }
 
 type ModelCacheStore = Record<string, ModelCacheEntry>;
+
+interface CliStatusCacheEntry {
+  status: TranslatorRuntimeStatus;
+  updatedAt: number;
+}
+
+type CliStatusCacheStore = Record<string, CliStatusCacheEntry>;
+
+function readCliStatusCache(): CliStatusCacheStore {
+  if (typeof window === "undefined" || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(CLI_STATUS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as CliStatusCacheStore) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCliStatusCache(store: CliStatusCacheStore): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(CLI_STATUS_STORAGE_KEY, JSON.stringify(store));
+  } catch (e) {
+    console.warn("Failed to persist CLI runtime status cache:", e);
+  }
+}
+
+export function getCachedCliRuntimeStatus(provider: string): TranslatorRuntimeStatus | null {
+  const entry = readCliStatusCache()[provider];
+  if (!entry || !entry.status || typeof entry.status !== "object") return null;
+  const models = Array.isArray(entry.status.models) ? entry.status.models : [];
+  return { ...entry.status, models };
+}
+
+export function loadAllCachedCliRuntimeStatus(): Record<string, TranslatorRuntimeStatus | null> {
+  const store = readCliStatusCache();
+  const out: Record<string, TranslatorRuntimeStatus | null> = {};
+  for (const [provider, entry] of Object.entries(store)) {
+    if (entry && entry.status && typeof entry.status === "object") {
+      out[provider] = {
+        ...entry.status,
+        models: Array.isArray(entry.status.models) ? entry.status.models : [],
+      };
+    }
+  }
+  return out;
+}
+
+export function setCachedCliRuntimeStatus(provider: string, status: TranslatorRuntimeStatus): void {
+  const store = readCliStatusCache();
+  store[provider] = {
+    status: { ...status, models: Array.isArray(status.models) ? status.models : [] },
+    updatedAt: Date.now(),
+  };
+  writeCliStatusCache(store);
+}
+
+export function isCachedCliStatusReady(status: TranslatorRuntimeStatus | null | undefined): boolean {
+  return Boolean(status && status.available && status.loggedIn && Array.isArray(status.models) && status.models.length > 0);
+}
 
 function readModelCache(): ModelCacheStore {
   if (typeof window === "undefined" || !window.localStorage) return {};
@@ -169,16 +230,25 @@ export async function refreshProviderModels(
 /**
  * Probes an external local CLI provider (e.g. `agy`) through the Python engine
  * and caches its reported models alongside the live status payload.
+ * When `force` is false and a ready cached status already exists in localStorage,
+ * returns the cached snapshot without re-running the CLI subprocess.
  */
 export async function refreshExternalCliModels(
   backend: ReadyBackend,
   provider: string,
   force = true,
 ): Promise<{ status: TranslatorRuntimeStatus; models: string[] }> {
+  if (!force) {
+    const cached = getCachedCliRuntimeStatus(provider);
+    if (isCachedCliStatusReady(cached) && cached) {
+      return { status: cached, models: cached.models };
+    }
+  }
   const status = await fetchTranslatorRuntimeStatus(backend, provider, force);
   const models = Array.isArray(status.models) ? status.models : [];
+  setCachedCliRuntimeStatus(provider, { ...status, models });
   if (models.length > 0) {
     setCachedModels(provider, models);
   }
-  return { status, models };
+  return { status: { ...status, models }, models };
 }

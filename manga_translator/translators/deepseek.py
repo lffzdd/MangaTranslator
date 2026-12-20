@@ -13,6 +13,7 @@ from .common import MissingAPIKeyException, InvalidServerResponse
 from .common_gpt import CommonGPTTranslator
 from .keys import DEEPSEEK_API_KEY, DEEPSEEK_API_BASE, DEEPSEEK_REASONING_EFFORT, deepseek_model_id
 from .tokenizers.token_counters import deepseekTokenCounter
+from .usage import record_openai_usage, record_translation_retry, record_translation_split
 
 
 class DeepseekTranslator(CommonGPTTranslator):
@@ -157,6 +158,8 @@ class DeepseekTranslator(CommonGPTTranslator):
 
             server_error_attempt = 0
             for attempt in range(RETRY_ATTEMPTS):
+                if attempt > 0:
+                    record_translation_retry()
                 try:
                     # Start the translation request with cancellable wait_for timeout handling
                     timeout_attempt = 0
@@ -239,6 +242,7 @@ class DeepseekTranslator(CommonGPTTranslator):
 
             # If retries exhausted and still not successful, proceed to split if allowed  
             if split_level < MAX_SPLIT_ATTEMPTS and len(prompt_queries) > 1:
+                record_translation_split()
                 if split_level == 0:  
                     self.logger.warning('Retry limit reached. Starting to split the translation batch.')  
                 else:  
@@ -309,9 +313,11 @@ class DeepseekTranslator(CommonGPTTranslator):
             if not hasattr(response, 'usage') or response.usage is None or getattr(response.usage, 'total_tokens', None) is None:
                 self.logger.warning("Response does not contain usage information")
                 self.token_count_last = 0
+                record_openai_usage(getattr(response, 'usage', None), model=self.model, translator="deepseek")
             else:
                 self.token_count += response.usage.total_tokens
                 self.token_count_last = response.usage.total_tokens
+                record_openai_usage(response.usage, model=self.model, translator="deepseek")
             
             # 获取响应文本
             # Get the response text

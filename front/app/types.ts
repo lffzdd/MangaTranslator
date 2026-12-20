@@ -120,6 +120,20 @@ export const validTranslators: TranslatorKey[] = [
   "none",  
 ];  
 
+export interface PageUsageSummary {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  thinkingTokens: number;
+  requests: number;
+  retries: number;
+  splits: number;
+  textBlocks: number;
+  sourceChars: number;
+  translator?: string | null;
+  model?: string | null;
+}
+
 export interface FileStatus {
   status: StatusKey | null;
   progress: string | null;
@@ -128,6 +142,10 @@ export interface FileStatus {
   error: string | null;
   durationMs?: number | null;
   phaseBreakdown?: Record<string, number> | null;
+  lastTranslator?: string | null;
+  lastModel?: string | null;
+  lastJobId?: string | null;
+  lastUsage?: PageUsageSummary | null;
   /** Local receipt time of the most recent backend event. */
   updatedAt?: number | null;
   /** When the page entered its current step (ms since the epoch, engine time), while it runs. */
@@ -218,6 +236,10 @@ export interface ComicProjectPage {
   error?: string | null;
   durationMs?: number | null;
   phaseBreakdown?: Record<string, number> | null;
+  lastTranslator?: string | null;
+  lastModel?: string | null;
+  lastJobId?: string | null;
+  lastUsage?: PageUsageSummary | null;
   updatedAt?: number;
 }
 

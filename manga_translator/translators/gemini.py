@@ -14,6 +14,7 @@ from .common_gpt import (
     _CommonGPTTranslator_JSON,
     strip_prompt_index_tags,
 )
+from .usage import record_gemini_usage, record_translation_retry, record_translation_split
 
 
 _RETRY_DELAY_RE = re.compile(
@@ -540,6 +541,7 @@ class GeminiTranslator(CommonGPTTranslator):
                             f'Gemini RPM rate limit hit (attempt {rate_limit_attempt}/{self._RATELIMIT_RETRY_ATTEMPTS}); '
                             f'cooling down {delay:.1f}s before retrying'
                         )
+                        record_translation_retry()
                         await self._wait_for_cooldown()
                         continue
 
@@ -551,6 +553,7 @@ class GeminiTranslator(CommonGPTTranslator):
                         self.logger.error(
                             f'Gemini encountered a server error on model {self.model}: {msg}')
                         raise
+                    record_translation_retry()
                     self.logger.warning(f'Restarting request due to a server error. Attempt: {server_error_attempt}, sleep {delay:.1f}s')
                     await asyncio.sleep(delay)
                 except asyncio.CancelledError:
@@ -561,6 +564,7 @@ class GeminiTranslator(CommonGPTTranslator):
                         if timeout_attempt >= self._TIMEOUT_RETRY_ATTEMPTS:
                             self.logger.error(f'Gemini did not answer within {self._TIMEOUT}s, {timeout_attempt} times in a row, on model {self.model}')
                             raise TimeoutError(f'Gemini 连续 {timeout_attempt} 次在 {self._TIMEOUT} 秒内没有回应（模型 {self.model}）') from e
+                        record_translation_retry()
                         self.logger.warning(f'Gemini did not answer within {self._TIMEOUT}s; retrying (attempt {timeout_attempt}/{self._TIMEOUT_RETRY_ATTEMPTS})')
                         await asyncio.sleep(self._TIMEOUT_RETRY_PAUSE)
                         continue
@@ -568,10 +572,12 @@ class GeminiTranslator(CommonGPTTranslator):
                     self.logger.error(f'Error during translation attempt: {e}')
                     if parse_attempt >= RETRY_ATTEMPTS:
                         raise
+                    record_translation_retry()
                     await asyncio.sleep(1)  
 
             # If retries exhausted and still not successful, proceed to split if allowed  
             if split_level < MAX_SPLIT_ATTEMPTS and len(prompt_queries) > 1:
+                record_translation_split()
                 if split_level == 0:  
                     self.logger.warning('Retry limit reached. Starting to split the translation batch.')  
                 else:  
@@ -664,9 +670,11 @@ class GeminiTranslator(CommonGPTTranslator):
             if not hasattr(response, 'usage_metadata') or response.usage_metadata is None:
                 self.logger.warning("Response does not contain usage information")
                 self.token_count_last = 0
+                record_gemini_usage(None, model=self.model, translator="gemini")
             else:
                 self.token_count += (response.usage_metadata.prompt_token_count or 0)
                 self.token_count_last = (response.usage_metadata.total_token_count or 0)
+                record_gemini_usage(response.usage_metadata, model=self.model, translator="gemini")
 
             response_text = _extract_response_text(response)
             if response_text is None:
@@ -778,9 +786,11 @@ class _GeminiTranslator_json (_CommonGPTTranslator_JSON):
             if not hasattr(response, 'usage_metadata') or response.usage_metadata is None:
                 self.logger.warning("Response does not contain usage information")
                 self.translator.token_count_last = 0
+                record_gemini_usage(None, model=self.translator.model, translator="gemini")
             else:
                 self.translator.token_count += (response.usage_metadata.prompt_token_count or 0)
                 self.translator.token_count_last = (response.usage_metadata.total_token_count or 0)
+                record_gemini_usage(response.usage_metadata, model=self.translator.model, translator="gemini")
 
             response_text = _extract_response_text(response)
             if response_text is None:

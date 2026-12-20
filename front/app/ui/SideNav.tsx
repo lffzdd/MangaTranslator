@@ -4,6 +4,7 @@ import {
   AdjustmentsHorizontalIcon,
   BeakerIcon,
   BookOpenIcon,
+  ClockIcon,
   ComputerDesktopIcon,
   DocumentTextIcon,
   ExclamationTriangleIcon,
@@ -13,7 +14,7 @@ import {
 import type { BackendState } from "@/utils/backend";
 import type { ThemePreference } from "./theme";
 
-export type NavTarget = "library" | "work" | "todo" | "lab" | "settings";
+export type NavTarget = "library" | "work" | "todo" | "runs" | "lab" | "settings";
 
 /** A work listed under 作品库: the one being translated, the open one, the recently opened ones. */
 export interface NavWork {
@@ -58,6 +59,7 @@ const ITEM_ICON: Record<NavTarget, React.ComponentType<{ className?: string }>> 
   library: BookOpenIcon,
   work: DocumentTextIcon,
   todo: ExclamationTriangleIcon,
+  runs: ClockIcon,
   lab: BeakerIcon,
   settings: AdjustmentsHorizontalIcon,
 };
@@ -112,6 +114,7 @@ export const SideNav: React.FC<SideNavProps> = ({
   const running = works.find((work) => work.progress && !work.progress.paused) ?? null;
   const tail: { key: NavTarget; label: string; badge?: string }[] = [
     ...(todoCount > 0 ? [{ key: "todo" as const, label: "待处理", badge: `${todoCount} 失败` }] : []),
+    { key: "runs", label: "运行记录" },
     { key: "lab", label: "预设与实验" },
     { key: "settings", label: "翻译参数" },
   ];

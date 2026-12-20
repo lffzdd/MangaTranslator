@@ -137,6 +137,61 @@ class AntigravityRuntimeStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class AntigravityQuotaBucket:
+    id: str
+    name: str
+    window: str
+    remaining_fraction: float
+    reset_time: str | None = None
+    description: str | None = None
+
+    def to_api_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "window": self.window,
+            "remainingFraction": self.remaining_fraction,
+            "remainingPct": round(self.remaining_fraction * 100.0, 2),
+            "resetTime": self.reset_time,
+            "description": self.description,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AntigravityQuotaGroup:
+    id: str
+    name: str
+    description: str | None = None
+    buckets: list[AntigravityQuotaBucket] = field(default_factory=list)
+
+    def to_api_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "buckets": [b.to_api_dict() for b in self.buckets],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AntigravityQuotaSnapshot:
+    available: bool
+    fetched_at: int
+    groups: list[AntigravityQuotaGroup] = field(default_factory=list)
+    error: str | None = None
+    checked_monotonic: float = 0.0
+
+    def to_api_dict(self) -> dict[str, Any]:
+        return {
+            "provider": "antigravity",
+            "available": self.available,
+            "fetchedAt": self.fetched_at,
+            "groups": [g.to_api_dict() for g in self.groups],
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class AntigravityTurnResult:
     text: str
     conversation_id: str | None
@@ -145,10 +200,16 @@ class AntigravityTurnResult:
     output_tokens: int
     cache_read_tokens: int
     turn_input_tokens: int
+    turn_output_tokens: int = 0
+    turn_cache_read_tokens: int = 0
+    turn_thinking_tokens: int = 0
 
 
 _SANDBOX_ROOT: Path | None = None
 _PROBE_CACHE: AntigravityRuntimeStatus | None = None
+_QUOTA_CACHE: AntigravityQuotaSnapshot | None = None
+_QUOTA_INFLIGHT: asyncio.Task[AntigravityQuotaSnapshot] | None = None
+DEFAULT_QUOTA_CACHE_SECONDS = 30.0
 
 
 def configure_antigravity_sandbox(root: Path | None) -> None:
@@ -446,6 +507,251 @@ async def probe_antigravity_runtime(
     return status
 
 
+def _quota_group_id(name: str) -> str:
+    lower = name.strip().lower()
+    if "gemini" in lower:
+        return "gemini"
+    if "claude" in lower or "gpt" in lower or "3p" in lower:
+        return "claude_gpt"
+    return re.sub(r"[^a-z0-9]+", "_", lower).strip("_") or "other"
+
+
+def quota_group_for_model(model: str | None) -> str:
+    m = (model or "").strip().lower()
+    if m.startswith(("claude", "gpt", "o1", "o3", "o4")):
+        return "claude_gpt"
+    return "gemini"
+
+
+def parse_usage_json_output(raw: str, *, fetched_at: int | None = None) -> AntigravityQuotaSnapshot:
+    """Parse ``agy usage --json`` stdout into structured quota groups and buckets."""
+    ts = int(fetched_at if fetched_at is not None else time.time() * 1000)
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw or "").strip()
+    if not cleaned:
+        return AntigravityQuotaSnapshot(available=False, fetched_at=ts, error="agy usage 未返回内容", checked_monotonic=time.monotonic())
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start < 0 or end <= start:
+        return AntigravityQuotaSnapshot(available=False, fetched_at=ts, error="agy usage 输出不是有效 JSON", checked_monotonic=time.monotonic())
+    try:
+        payload = json.loads(cleaned[start : end + 1])
+    except json.JSONDecodeError as exc:
+        return AntigravityQuotaSnapshot(available=False, fetched_at=ts, error=f"解析 agy usage 失败：{exc}", checked_monotonic=time.monotonic())
+
+    if str(payload.get("status") or "").upper() not in ("", "SUCCESS"):
+        detail = str(payload.get("error") or payload.get("response") or payload.get("status"))
+        return AntigravityQuotaSnapshot(available=False, fetched_at=ts, error=detail[:200], checked_monotonic=time.monotonic())
+
+    cmd_data = ((payload.get("command") or {}).get("data") or {}) if isinstance(payload, dict) else {}
+    raw_groups = cmd_data.get("groups") if isinstance(cmd_data, dict) else None
+    if not isinstance(raw_groups, list):
+        return AntigravityQuotaSnapshot(available=False, fetched_at=ts, error="agy usage 响应缺少 groups 字段", checked_monotonic=time.monotonic())
+
+    groups: list[AntigravityQuotaGroup] = []
+    for raw_group in raw_groups:
+        if not isinstance(raw_group, dict):
+            continue
+        g_name = str(raw_group.get("name") or "").strip()
+        if not g_name:
+            continue
+        g_id = _quota_group_id(g_name)
+        g_desc = str(raw_group.get("description") or "").strip() or None
+        buckets: list[AntigravityQuotaBucket] = []
+        for raw_bucket in raw_group.get("buckets") or []:
+            if not isinstance(raw_bucket, dict):
+                continue
+            b_id = str(raw_bucket.get("id") or "").strip()
+            b_name = str(raw_bucket.get("name") or "").strip()
+            b_window = str(raw_bucket.get("window") or "").strip().lower()
+            frac_raw = raw_bucket.get("remaining_fraction")
+            if frac_raw is None:
+                continue
+            try:
+                frac = max(0.0, min(1.0, float(frac_raw)))
+            except (TypeError, ValueError):
+                continue
+            buckets.append(
+                AntigravityQuotaBucket(
+                    id=b_id or f"{g_id}-{b_window}",
+                    name=b_name or b_window,
+                    window=b_window,
+                    remaining_fraction=frac,
+                    reset_time=str(raw_bucket.get("reset_time") or "").strip() or None,
+                    description=str(raw_bucket.get("description") or "").strip() or None,
+                )
+            )
+        groups.append(AntigravityQuotaGroup(id=g_id, name=g_name, description=g_desc, buckets=buckets))
+
+    return AntigravityQuotaSnapshot(
+        available=bool(groups),
+        fetched_at=ts,
+        groups=groups,
+        error=None if groups else "未解析到额度分组信息",
+        checked_monotonic=time.monotonic(),
+    )
+
+
+def compute_quota_delta(
+    before: AntigravityQuotaSnapshot | None,
+    after: AntigravityQuotaSnapshot | None,
+    model: str | None,
+) -> dict[str, Any] | None:
+    """Compute 5-hour and weekly quota consumption between two snapshots for ``model``."""
+    target_gid = quota_group_for_model(model)
+
+    def _find_group(snap: AntigravityQuotaSnapshot | None) -> AntigravityQuotaGroup | None:
+        if snap is None or not snap.available or not snap.groups:
+            return None
+        for g in snap.groups:
+            if g.id == target_gid:
+                return g
+        return snap.groups[0]
+
+    b_group = _find_group(before)
+    a_group = _find_group(after)
+    if b_group is None and a_group is None:
+        return None
+
+    ref_group = a_group or b_group
+    assert ref_group is not None
+
+    def _bucket(group: AntigravityQuotaGroup | None, window: str) -> AntigravityQuotaBucket | None:
+        if group is None:
+            return None
+        for b in group.buckets:
+            if b.window == window:
+                return b
+        return None
+
+    def _window_delta(window: str) -> dict[str, Any] | None:
+        bb = _bucket(b_group, window)
+        ab = _bucket(a_group, window)
+        if bb is None and ab is None:
+            return None
+        before_pct = round(bb.remaining_fraction * 100.0, 2) if bb is not None else None
+        after_pct = round(ab.remaining_fraction * 100.0, 2) if ab is not None else None
+        reset_time = (ab.reset_time if ab is not None else None) or (bb.reset_time if bb is not None else None)
+        used_pct: float | None = None
+        reset_occurred = False
+        if bb is not None and ab is not None:
+            if (
+                bb.reset_time
+                and ab.reset_time
+                and bb.reset_time != ab.reset_time
+                and ab.remaining_fraction > bb.remaining_fraction + 0.001
+            ) or (ab.remaining_fraction > bb.remaining_fraction + 0.005):
+                reset_occurred = True
+            else:
+                used_pct = round(max(0.0, bb.remaining_fraction - ab.remaining_fraction) * 100.0, 2)
+        return {
+            "beforeRemainingPct": before_pct,
+            "afterRemainingPct": after_pct,
+            "usedPct": used_pct,
+            "resetTime": reset_time,
+            "resetOccurred": reset_occurred,
+        }
+
+    return {
+        "provider": "antigravity",
+        "groupId": ref_group.id,
+        "groupName": ref_group.name,
+        "pending": False,
+        "beforeAt": before.fetched_at if before is not None and before.available else None,
+        "afterAt": after.fetched_at if after is not None and after.available else None,
+        "fiveHour": _window_delta("5h"),
+        "weekly": _window_delta("weekly"),
+    }
+
+
+async def _run_quota_subprocess(binary: str, timeout: float) -> AntigravityQuotaSnapshot:
+    now_ts = int(time.time() * 1000)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            "usage",
+            "--json",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            return AntigravityQuotaSnapshot(
+                available=False,
+                fetched_at=now_ts,
+                error="读取 `agy usage` 超时",
+                checked_monotonic=time.monotonic(),
+            )
+    except OSError as exc:
+        return AntigravityQuotaSnapshot(
+            available=False,
+            fetched_at=now_ts,
+            error=f"无法启动 `agy usage`：{exc}",
+            checked_monotonic=time.monotonic(),
+        )
+    stdout = stdout_b.decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace").strip()
+    snap = parse_usage_json_output(stdout, fetched_at=now_ts)
+    if not snap.available and stderr and not snap.error:
+        return AntigravityQuotaSnapshot(
+            available=False,
+            fetched_at=now_ts,
+            error=_ANSI_ESCAPE_RE.sub("", stderr)[:200],
+            checked_monotonic=time.monotonic(),
+        )
+    return snap
+
+
+async def fetch_antigravity_quota(
+    *,
+    force: bool = False,
+    timeout: float = 15.0,
+    binary_override: str | None = None,
+) -> AntigravityQuotaSnapshot:
+    """Query local `agy usage --json` for 5-hour & weekly subscription quota."""
+    global _QUOTA_CACHE, _QUOTA_INFLIGHT
+    now = time.monotonic()
+    if (
+        not force
+        and binary_override is None
+        and _QUOTA_CACHE is not None
+        and (now - _QUOTA_CACHE.checked_monotonic) < DEFAULT_QUOTA_CACHE_SECONDS
+    ):
+        return _QUOTA_CACHE
+
+    binary = binary_override or resolve_agy_binary()
+    if not binary:
+        snap = AntigravityQuotaSnapshot(
+            available=False,
+            fetched_at=int(time.time() * 1000),
+            error="未在本机检测到 Antigravity CLI（agy）",
+            checked_monotonic=now,
+        )
+        if binary_override is None:
+            _QUOTA_CACHE = snap
+        return snap
+
+    if binary_override is not None:
+        return await _run_quota_subprocess(binary, timeout)
+
+    if _QUOTA_INFLIGHT is not None and not _QUOTA_INFLIGHT.done():
+        return await asyncio.shield(_QUOTA_INFLIGHT)
+
+    task = asyncio.create_task(_run_quota_subprocess(binary, timeout))
+    _QUOTA_INFLIGHT = task
+    try:
+        snap = await task
+        _QUOTA_CACHE = snap
+        return snap
+    finally:
+        if _QUOTA_INFLIGHT is task:
+            _QUOTA_INFLIGHT = None
+
+
 class _AntigravityWorker:
     """One persistent `agy --input-format stream-json --output-format stream-json` process."""
 
@@ -481,6 +787,9 @@ class _AntigravityWorker:
         self.turns = 0
         self.last_turn_input_tokens = 0
         self._prev_cumulative_input_tokens = 0
+        self._prev_cumulative_output_tokens = 0
+        self._prev_cumulative_cache_read_tokens = 0
+        self._prev_cumulative_thinking_tokens = 0
         self.last_used_at = time.monotonic()
         self.closed = False
 
@@ -625,11 +934,18 @@ class _AntigravityWorker:
                         self.conversation_id = str(cid)
                     usage = result_obj.get("usage") if isinstance(result_obj.get("usage"), dict) else {}
                     cum_input = int(usage.get("input_tokens") or 0)
-                    out_tokens = int(usage.get("output_tokens") or 0)
-                    cache_read = int(usage.get("cache_read_tokens") or 0)
-                    # `stream-json` reports cumulative input_tokens across turns.
+                    cum_output = int(usage.get("output_tokens") or 0)
+                    cum_cache_read = int(usage.get("cache_read_tokens") or 0)
+                    cum_thinking = int(usage.get("thinking_tokens") or 0)
+                    # `stream-json` reports cumulative usage totals across turns in the session.
                     turn_input = max(0, cum_input - self._prev_cumulative_input_tokens) if cum_input >= self._prev_cumulative_input_tokens else cum_input
+                    turn_output = max(0, cum_output - self._prev_cumulative_output_tokens) if cum_output >= self._prev_cumulative_output_tokens else cum_output
+                    turn_cache_read = max(0, cum_cache_read - self._prev_cumulative_cache_read_tokens) if cum_cache_read >= self._prev_cumulative_cache_read_tokens else cum_cache_read
+                    turn_thinking = max(0, cum_thinking - self._prev_cumulative_thinking_tokens) if cum_thinking >= self._prev_cumulative_thinking_tokens else cum_thinking
                     self._prev_cumulative_input_tokens = max(self._prev_cumulative_input_tokens, cum_input)
+                    self._prev_cumulative_output_tokens = max(self._prev_cumulative_output_tokens, cum_output)
+                    self._prev_cumulative_cache_read_tokens = max(self._prev_cumulative_cache_read_tokens, cum_cache_read)
+                    self._prev_cumulative_thinking_tokens = max(self._prev_cumulative_thinking_tokens, cum_thinking)
                     self.last_turn_input_tokens = turn_input
                     self.turns += 1
                     self.last_used_at = time.monotonic()
@@ -641,9 +957,12 @@ class _AntigravityWorker:
                         conversation_id=self.conversation_id,
                         duration_seconds=duration,
                         input_tokens=cum_input,
-                        output_tokens=out_tokens,
-                        cache_read_tokens=cache_read,
+                        output_tokens=cum_output,
+                        cache_read_tokens=cum_cache_read,
                         turn_input_tokens=turn_input,
+                        turn_output_tokens=turn_output,
+                        turn_cache_read_tokens=min(turn_cache_read, turn_input),
+                        turn_thinking_tokens=turn_thinking,
                     )
         except asyncio.CancelledError:
             await self.close(force_kill=True)

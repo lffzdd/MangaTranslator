@@ -16,6 +16,17 @@ export type JobState =
   | "failed"
   | "interrupted";
 
+export type JobKind = "batch" | "retry" | "single";
+export type TranslationUsage = components["schemas"]["TranslationUsageResponse"];
+export type JobSummary = components["schemas"]["JobSummaryResponse"];
+export type JobDetailPage = components["schemas"]["JobDetailPageResponse"];
+export type JobDetail = components["schemas"]["JobDetailResponse"];
+export type JobRunItem = components["schemas"]["JobRunItemResponse"];
+export type RunList = components["schemas"]["RunListResponse"];
+export type ProviderUsageBucket = components["schemas"]["ProviderUsageBucketResponse"];
+export type ModelUsageBucket = components["schemas"]["ModelUsageBucketResponse"];
+export type RunStats = components["schemas"]["RunStatsResponse"];
+
 export interface JobEvent {
   seq: number;
   jobId: string;
@@ -29,13 +40,32 @@ export interface JobEvent {
   phaseBreakdown?: Record<string, number> | null;
   queueBreakdown?: Record<string, number> | null;
   residencyBreakdown?: Record<string, number> | null;
+  usage?: TranslationUsage | null;
+  lastTranslator?: string | null;
+  lastModel?: string | null;
+  summary?: JobSummary | null;
 }
 
 export interface TranslationJob {
   id: string;
   projectId: string | null;
+  projectTitle?: string | null;
+  volumeId?: string | null;
+  kind?: JobKind;
   state: JobState;
-  pages: Array<{ pageId: string; position: number; state: string; error: string | null }>;
+  createdAt?: number;
+  updatedAt?: number;
+  finishedAt?: number | null;
+  activeDurationMs?: number | null;
+  summary?: JobSummary | null;
+  pages: Array<{
+    pageId: string;
+    position: number;
+    state: string;
+    error: string | null;
+    durationMs?: number | null;
+    usage?: TranslationUsage | null;
+  }>;
 }
 
 /**
@@ -341,6 +371,11 @@ export type TextRegion = components["schemas"]["TextRegionResponse"];
 export type RegionPatch = components["schemas"]["RegionPatchPayload"];
 export type PageRenderResult = components["schemas"]["PageRenderResponse"];
 export type TranslatorRuntimeStatus = components["schemas"]["TranslatorRuntimeStatusResponse"];
+export type TranslatorQuota = components["schemas"]["TranslatorQuotaResponse"];
+export type QuotaGroup = components["schemas"]["QuotaGroupResponse"];
+export type QuotaBucket = components["schemas"]["QuotaBucketResponse"];
+export type JobQuotaSummary = components["schemas"]["JobQuotaSummaryResponse"];
+export type QuotaWindowDelta = components["schemas"]["QuotaWindowDeltaResponse"];
 
 export async function fetchTranslatorRuntimeStatus(
   backend: ReadyBackend,
@@ -350,6 +385,21 @@ export async function fetchTranslatorRuntimeStatus(
   const query = refresh ? "?refresh=true" : "";
   const response = await checked(
     await fetch(`${backend.baseUrl}/v1/translators/${encodeURIComponent(provider)}/runtime-status${query}`, {
+      headers: headers(backend),
+      cache: "no-store",
+    }),
+  );
+  return response.json();
+}
+
+export async function fetchTranslatorQuota(
+  backend: ReadyBackend,
+  provider = "antigravity",
+  refresh = false,
+): Promise<TranslatorQuota> {
+  const query = refresh ? "?refresh=true" : "";
+  const response = await checked(
+    await fetch(`${backend.baseUrl}/v1/translators/${encodeURIComponent(provider)}/quota${query}`, {
       headers: headers(backend),
       cache: "no-store",
     }),
@@ -386,6 +436,67 @@ export async function patchPageRegion(
     `${backend.baseUrl}/v1/pages/${encodeURIComponent(pageId)}/regions/${encodeURIComponent(regionId)}`,
     { method: "PATCH", headers: headers(backend, true), body: JSON.stringify(patch) },
   ));
+  return response.json();
+}
+
+export async function fetchJobDetail(
+  backend: ReadyBackend,
+  jobId: string,
+): Promise<JobDetail> {
+  const response = await checked(
+    await fetch(`${backend.baseUrl}/v1/jobs/${encodeURIComponent(jobId)}/detail`, {
+      headers: headers(backend),
+      cache: "no-store",
+    }),
+  );
+  return response.json();
+}
+
+export async function listRuns(
+  backend: ReadyBackend,
+  params?: {
+    projectId?: string;
+    kind?: JobKind;
+    sinceMs?: number;
+    days?: number;
+    limit?: number;
+    offset?: number;
+  },
+): Promise<RunList> {
+  const url = new URL(`${backend.baseUrl}/v1/runs`);
+  if (params?.projectId) url.searchParams.set("projectId", params.projectId);
+  if (params?.kind) url.searchParams.set("kind", params.kind);
+  if (params?.sinceMs !== undefined) url.searchParams.set("sinceMs", String(params.sinceMs));
+  if (params?.days !== undefined && params.days > 0) url.searchParams.set("days", String(params.days));
+  if (params?.limit !== undefined) url.searchParams.set("limit", String(params.limit));
+  if (params?.offset !== undefined) url.searchParams.set("offset", String(params.offset));
+  const response = await checked(
+    await fetch(url, {
+      headers: headers(backend),
+      cache: "no-store",
+    }),
+  );
+  return response.json();
+}
+
+export async function fetchRunStats(
+  backend: ReadyBackend,
+  params?: {
+    projectId?: string;
+    sinceMs?: number;
+    days?: number;
+  },
+): Promise<RunStats> {
+  const url = new URL(`${backend.baseUrl}/v1/runs/stats`);
+  if (params?.projectId) url.searchParams.set("projectId", params.projectId);
+  if (params?.sinceMs !== undefined) url.searchParams.set("sinceMs", String(params.sinceMs));
+  if (params?.days !== undefined && params.days > 0) url.searchParams.set("days", String(params.days));
+  const response = await checked(
+    await fetch(url, {
+      headers: headers(backend),
+      cache: "no-store",
+    }),
+  );
   return response.json();
 }
 

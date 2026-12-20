@@ -3,6 +3,7 @@ import { useSettings } from "@/context/SettingsContext";
 import {
   DEFAULT_RECOMMENDED_SETTINGS,
   FALLBACK_FONTS,
+  getTranslatorLabel,
   isExternalCliProvider,
   languageOptions,
   needsManagedKey,
@@ -15,7 +16,12 @@ import type { PipelineMode, PresetProfile, TranslationSettings, TranslatorKey } 
 import { backendHeaders, listKeyProfiles, type BackendState } from "@/utils/backend";
 import { MachineAdvice } from "./MachineAdvice";
 import { addUserPreset, deleteUserPreset, loadUserPresets, updateUserPreset, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
-import { getAvailableModels, refreshProviderModels, resolveModelForProvider } from "@/utils/modelService";
+import {
+  getAvailableModels,
+  isCachedCliStatusReady,
+  refreshProviderModels,
+  resolveModelForProvider,
+} from "@/utils/modelService";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { buildConfigPayload } from "@/utils/translationConfig";
 import { Button } from "@/ui/Button";
@@ -85,8 +91,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   const {
     currentSettings,
     applyPreset,
-    activeBinding,
+    activeCredential,
     activeKeyProfileId,
+    credentialFor,
     onUseKey,
     cliRuntimeStatus,
     refreshCliRuntimeStatus,
@@ -112,8 +119,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   const [naming, setNaming] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
   const [cliProbing, setCliProbing] = useState(false);
-  const [cliCheck, setCliCheck] = useState<{ ok: boolean; text: string } | null>(null);
-  const [cliChecking, setCliChecking] = useState(false);
+  const [providerCheck, setProviderCheck] = useState<{ ok: boolean; text: string } | null>(null);
+  const [providerChecking, setProviderChecking] = useState(false);
   const [modelList, setModelList] = useState<{ provider: string; models: string[]; busy: boolean; error: string | null }>(() => ({
     provider: currentSettings.translator,
     models: getAvailableModels(currentSettings.translator).models,
@@ -195,11 +202,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   );
 
   useEffect(() => {
-    if (!ready) return;
-    void probeCliProvider("antigravity", false);
-    // Probe once when the drawer opens with a ready backend.
+    if (!ready || !isExternalCliProvider(draft.translator)) return;
+    if (isCachedCliStatusReady(cliRuntimeStatus[draft.translator])) return;
+    void probeCliProvider(draft.translator, false);
+    // Only auto-probe when an external CLI provider is active and has no cached ready status yet.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
+  }, [ready, draft.translator]);
 
   // Remediation links open the drawer at the right place.
   useEffect(() => {
@@ -248,50 +256,56 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
       }
       return;
     }
-    const profileId = activeBinding?.provider === provider ? activeBinding.profileId : null;
+    const profileId = activeCredential?.provider === provider ? activeCredential.profileId : null;
     if (!profileId) {
-      setModelList((prev) => ({ ...prev, error: "先为这个服务连上一个 Key" }));
+      setModelList((prev) => ({ ...prev, provider, error: "先为这个服务连上一个 Key" }));
       return;
     }
-    setModelList((prev) => ({ ...prev, busy: true, error: null }));
+    setModelList((prev) => ({ ...prev, provider, busy: true, error: null }));
     try {
       const models = await refreshProviderModels(provider, profileId);
       setModelList({ provider, models, busy: false, error: null });
       setDraft((prev) => (prev.llmModel && models.includes(prev.llmModel) ? prev : { ...prev, llmModel: models[0] ?? "" }));
     } catch (error) {
-      setModelList((prev) => ({ ...prev, busy: false, error: error instanceof Error ? error.message : String(error) }));
+      setModelList((prev) => ({ ...prev, provider, busy: false, error: error instanceof Error ? error.message : String(error) }));
     }
   };
 
-  const runCliCheck = async () => {
+  const runProviderCheck = async () => {
     if (!ready) {
-      setCliCheck({ ok: false, text: "本地引擎还没连上。" });
+      setProviderCheck({ ok: false, text: "本地引擎还没连上。" });
       return;
     }
-    setCliChecking(true);
-    setCliCheck(null);
+    const provider = draft.translator;
+    const handle = isExternalCliProvider(provider) ? null : credentialFor(provider);
+    if (needsManagedKey(provider) && !handle) {
+      setProviderCheck({ ok: false, text: `请先为「${getTranslatorLabel(provider)}」连接一个 API Key。` });
+      return;
+    }
+    setProviderChecking(true);
+    setProviderCheck(null);
     try {
       const config = buildConfigPayload(draft);
       const res = await fetch(`${ready.baseUrl}/v1/translators/check`, {
         method: "POST",
         headers: { ...backendHeaders(ready), "Content-Type": "application/json" },
-        body: JSON.stringify({ config, credentialHandle: null }),
+        body: JSON.stringify({ config, credentialHandle: handle }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setCliCheck({ ok: false, text: String(data.detail ?? `HTTP ${res.status}`) });
+        setProviderCheck({ ok: false, text: String(data.detail ?? `HTTP ${res.status}`) });
       } else if (data.ok) {
-        setCliCheck({
+        setProviderCheck({
           ok: true,
           text: `连接成功 · ${data.latencyMs} ms · 试译「${data.sample.source}」→「${data.sample.translation}」`,
         });
       } else {
-        setCliCheck({ ok: false, text: friendlyTranslationError(String(data.error ?? "测试失败")) });
+        setProviderCheck({ ok: false, text: friendlyTranslationError(String(data.error ?? "测试失败")) });
       }
     } catch (error) {
-      setCliCheck({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      setProviderCheck({ ok: false, text: error instanceof Error ? error.message : String(error) });
     } finally {
-      setCliChecking(false);
+      setProviderChecking(false);
     }
   };
 
@@ -306,7 +320,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   const matchingPreset = allPresets.find((p) => presetMatchesSettings(p, draft));
 
   const selectTranslator = (nextProvider: TranslatorKey) => {
-    setCliCheck(null);
+    setProviderCheck(null);
     const cliStatus = isExternalCliProvider(nextProvider) ? cliRuntimeStatus[nextProvider] : null;
     const nextModel = resolveModelForProvider(nextProvider, undefined, cliStatus?.models, cliStatus?.defaultModel);
     setDraft((prev) => ({
@@ -314,7 +328,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
       translator: nextProvider,
       llmModel: nextModel,
     }));
-    if (isExternalCliProvider(nextProvider) && !cliStatus?.models.length) {
+    if (isExternalCliProvider(nextProvider) && !isCachedCliStatusReady(cliStatus)) {
       void probeCliProvider(nextProvider, false);
     }
   };
@@ -323,6 +337,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     if (key === "translator") {
       selectTranslator(value as TranslatorKey);
       return;
+    }
+    if (key === "llmModel") {
+      setProviderCheck(null);
     }
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
@@ -404,7 +421,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
       };
     }
     if (!needsManagedKey(provider)) return { text: "不需要 Key", tone: "plain" };
-    if (activeBinding && activeBinding.provider === provider) return { text: `已连接 · ${activeBinding.label}`, tone: "ok" };
+    if (activeCredential && activeCredential.provider === provider) return { text: `已连接 · ${activeCredential.label}`, tone: "ok" };
     const count = keyCounts[provider] ?? 0;
     return count > 0 ? { text: `有 ${count} 个 Key`, tone: "plain" } : { text: "需要 Key", tone: "warn" };
   };
@@ -619,53 +636,116 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                       {!PROVIDERS.some((p) => p.key === draft.translator) && (
                         <p className="text-[13px] text-ink2">现在用的是其它服务（{draft.translator}），在「高级」里可以改。</p>
                       )}
-                      {isExternalCliProvider(draft.translator) && (() => {
-                        const cliStatus = cliRuntimeStatus[draft.translator];
-                        const cliModels = cliStatus?.models.length ? cliStatus.models : modelList.models;
+                      {(isExternalCliProvider(draft.translator) || needsManagedKey(draft.translator)) && (() => {
+                        const provider = draft.translator;
+                        const providerLabel = getTranslatorLabel(provider);
+                        const isCli = isExternalCliProvider(provider);
+                        const cliStatus = isCli ? cliRuntimeStatus[provider] : null;
+                        const draftBinding = !isCli && activeCredential?.provider === provider ? activeCredential : null;
+                        const inlineModels = isCli
+                          ? (cliStatus?.models.length ? cliStatus.models : modelList.provider === provider ? modelList.models : [])
+                          : (modelList.provider === provider ? modelList.models : getAvailableModels(provider).models);
+                        const currentModelValue = draft.llmModel || (isCli ? cliStatus?.defaultModel || "" : "");
+                        const refreshDisabled =
+                          modelList.busy ||
+                          (isCli ? cliProbing || !ready : !draftBinding);
+                        const checkDisabled =
+                          providerChecking ||
+                          !ready ||
+                          (isCli ? (cliStatus ? !cliStatus.loggedIn : false) : !draftBinding || !currentModelValue.trim());
                         return (
                           <div className="mt-1 flex flex-col gap-2.5 rounded-xl border border-line bg-sunk/60 px-4 py-3 text-[13px]">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-ink">本机 Antigravity CLI 模型</span>
+                              <span className="font-bold text-ink">{providerLabel} 模型</span>
                               <div className="min-w-[180px] flex-1">
                                 <Select
                                   size="sm"
-                                  aria-label="Antigravity 模型"
-                                  value={draft.llmModel || cliStatus?.defaultModel || ""}
-                                  placeholder="点击检测获取可用模型"
+                                  aria-label={`${providerLabel} 模型`}
+                                  value={currentModelValue}
+                                  placeholder={isCli ? "点击刷新获取本机可用模型" : "选择或手动输入模型名"}
                                   allowCustom
                                   onChange={(next) => update("llmModel", next)}
                                   options={[
-                                    ...(draft.llmModel && !cliModels.includes(draft.llmModel)
-                                      ? [{ value: draft.llmModel, label: draft.llmModel }]
+                                    ...(currentModelValue && !inlineModels.includes(currentModelValue)
+                                      ? [{ value: currentModelValue, label: currentModelValue }]
                                       : []),
-                                    ...cliModels.map((m) => ({ value: m, label: m })),
+                                    ...inlineModels.map((m) => ({ value: m, label: m })),
                                   ]}
                                 />
                               </div>
                               <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => void refreshModels()}
+                                disabled={refreshDisabled}
+                                title={
+                                  isCli
+                                    ? "重新运行本机 CLI 检测可用模型列表并更新缓存"
+                                    : draftBinding
+                                      ? "从服务商拉取最新模型列表并缓存"
+                                      : "请先连接一个 API Key"
+                                }
+                              >
+                                {modelList.busy || (isCli && cliProbing) ? "刷新中…" : "刷新模型"}
+                              </Button>
+                              <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => void runCliCheck()}
-                                disabled={cliChecking || !ready || (cliStatus ? !cliStatus.loggedIn : false)}
+                                onClick={() => void runProviderCheck()}
+                                disabled={checkDisabled}
+                                title={
+                                  !ready
+                                    ? "等待本地引擎就绪"
+                                    : !isCli && !draftBinding
+                                      ? "请先连接一个 API Key"
+                                      : !isCli && !currentModelValue.trim()
+                                        ? "请先选择一个模型"
+                                        : "发送一条极短试译请求，验证连通性与延迟"
+                                }
                               >
-                                {cliChecking ? "测试中…" : "测试连接"}
+                                {providerChecking ? "测试中…" : "测试连接"}
                               </Button>
                             </div>
-                            {cliStatus?.hint ? (
-                              <p className="text-xs leading-relaxed text-accent-ink">{cliStatus.hint}</p>
+                            {isCli ? (
+                              cliStatus?.hint ? (
+                                <p className="text-xs leading-relaxed text-accent-ink">{cliStatus.hint}</p>
+                              ) : (
+                                <p className="text-xs leading-relaxed text-ink2">
+                                  使用本机已登录的 <code>agy</code> 订阅会话（自动启用极简无工具沙箱，单页低开销，并发上限 2；状态与模型已缓存，点「刷新模型」可重新检测）。
+                                </p>
+                              )
+                            ) : !draftBinding ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink2">
+                                <span>尚未连接「{providerLabel}」的 API Key，请先配置 Key 后获取模型或测试连接。</span>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setKeyProvider(provider as KeyProvider)}
+                                >
+                                  选择 / 添加 Key
+                                </Button>
+                              </div>
                             ) : (
                               <p className="text-xs leading-relaxed text-ink2">
-                                使用本机已登录的 <code>agy</code> 订阅会话（自动启用极简无工具沙箱，单页低开销，并发上限 2）。
+                                已连接「{draftBinding.label}」
+                                {inlineModels.length > 0
+                                  ? ` · 已缓存 ${inlineModels.length} 个模型，选好后可直接点「测试连接」验证。`
+                                  : " · 还没有缓存模型列表，可点「刷新模型」获取，或直接手动输入模型名。"}
                               </p>
                             )}
-                            {cliCheck && (
+                            {modelList.provider === provider && modelList.error && (
+                              <div role="alert" className="select-text rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent-ink">
+                                {modelList.error}
+                              </div>
+                            )}
+                            {providerCheck && (
                               <div
-                                role={cliCheck.ok ? "status" : "alert"}
+                                role={providerCheck.ok ? "status" : "alert"}
                                 className={`select-text rounded-lg px-3 py-2 text-xs ${
-                                  cliCheck.ok ? "bg-ok-soft text-ok" : "bg-accent-soft text-accent-ink"
+                                  providerCheck.ok ? "bg-ok-soft text-ok" : "bg-accent-soft text-accent-ink"
                                 }`}
                               >
-                                {cliCheck.text}
+                                {providerCheck.text}
                               </div>
                             )}
                           </div>

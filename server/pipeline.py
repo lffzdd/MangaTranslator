@@ -603,6 +603,8 @@ class PipelineEngine:
                         except Exception as error:
                             if not is_rate_limited(error) or attempt == TRANSLATION_RATE_LIMIT_RETRIES:
                                 raise
+                            if work.usage is not None:
+                                work.usage.retries += 1
                             limiter.rate_limited()
                             break  # pause outside the slot, then try again
                         limiter.succeeded()
@@ -677,7 +679,24 @@ class PipelineEngine:
         if work.context is None or work.context.result is None:
             raise RuntimeError("translation pipeline returned no image")
         result = await asyncio.to_thread(self._encode_png, work.context.result)
-        return PageOutput(result, work.regions, work.base, work.steps)
+        usage_dict = self._finalize_usage_dict(work)
+        return PageOutput(result, work.regions, work.base, work.steps, usage=usage_dict)
+
+    @staticmethod
+    def _finalize_usage_dict(work: PageWork) -> dict[str, Any] | None:
+        from manga_translator.translators.usage import TranslationUsage
+
+        usage = work.usage
+        if usage is None and work.core_config is not None:
+            t_cfg = getattr(work.core_config, "translator", None)
+            t_raw = getattr(t_cfg, "translator", None)
+            t_name = str(t_raw.value if hasattr(t_raw, "value") else (t_raw or "")).strip() or None
+            t_model = str(getattr(t_cfg, "model", None) or "").strip() or None
+            if t_name:
+                usage = TranslationUsage(translator=t_name, model=t_model)
+        if usage is None or not usage.has_metrics():
+            return None
+        return usage.to_api_dict()
 
     def _partial_output(self, work: PageWork) -> PageOutput:
         """A lab trial stopped after some step: the source page stands in for
@@ -703,7 +722,13 @@ class PipelineEngine:
         document = build_document(regions, work.core_config.render.model_dump(mode="json"), (width, height), tuple(ctx.input.size))
         inpainted = ctx.get("img_inpainted")
         base = encode_base(inpainted, ctx.img_alpha) if inpainted is not None else None
-        return PageOutput(self._encode_png(ctx.input), document, base, {k: v for k, v in steps.items() if v is not None})
+        return PageOutput(
+            self._encode_png(ctx.input),
+            document,
+            base,
+            {k: v for k, v in steps.items() if v is not None},
+            usage=self._finalize_usage_dict(work),
+        )
 
     @staticmethod
     def _capture_regions(work: PageWork, inpainted: Any) -> tuple[dict[str, Any], bytes | None]:
@@ -887,7 +912,32 @@ class PipelineEngine:
                 return await self._translate_unlocked(works)
         return await self._translate_unlocked(works)
 
+    @staticmethod
+    def _prepare_work_usage(work: PageWork) -> Any:
+        from manga_translator.translators.usage import TranslationUsage
+
+        usage = work.usage
+        if usage is None:
+            usage = TranslationUsage()
+            work.usage = usage
+        t_cfg = getattr(work.core_config, "translator", None)
+        if t_cfg is not None:
+            t_raw = getattr(t_cfg, "translator", None)
+            t_name = str(t_raw.value if hasattr(t_raw, "value") else (t_raw or "")).strip()
+            if t_name and not usage.translator:
+                usage.translator = t_name
+            t_model = str(getattr(t_cfg, "model", None) or "").strip()
+            if t_model and not usage.model:
+                usage.model = t_model
+        regions = getattr(work.context, "text_regions", None) or []
+        if usage.text_blocks == 0 and regions:
+            usage.text_blocks = len(regions)
+            usage.source_chars = sum(len(str(getattr(r, "text", None) or "").strip()) for r in regions)
+        return usage
+
     async def _translate_unlocked(self, works: list[PageWork]) -> list[PageWork | BaseException]:
+        from manga_translator.translators.usage import capture_translation_usage
+
         active = [work for work in works if not work.completed_early]
         if not active:
             return works
@@ -901,6 +951,14 @@ class PipelineEngine:
             return await self.core.translate_contexts(contexts, batch_size)
 
         try:
+            if len(active) == 1:
+                usage = self._prepare_work_usage(active[0])
+                with capture_translation_usage(usage):
+                    translated = await run_translate([(active[0].context, active[0].core_config)], 1)
+                active[0].context = translated[0][0]
+                return works
+            for work in active:
+                self._prepare_work_usage(work)
             contexts = [(work.context, work.core_config) for work in active]
             translated = await run_translate(contexts, len(active))
             for work, (context, _) in zip(active, translated):
@@ -917,7 +975,9 @@ class PipelineEngine:
                     output.append(work)
                     continue
                 try:
-                    work.context = (await run_translate([(work.context, work.core_config)], 1))[0][0]
+                    usage = self._prepare_work_usage(work)
+                    with capture_translation_usage(usage):
+                        work.context = (await run_translate([(work.context, work.core_config)], 1))[0][0]
                     output.append(work)
                 except Exception as error:
                     output.append(error)
@@ -1047,8 +1107,19 @@ class PipelineSession:
             await progress("_stage_timing", None, {
                 "executionBreakdown": work.execution_breakdown,
                 "queueBreakdown": work.queue_breakdown,
+                "usage": getattr(result, "usage", None),
             })
             return result
+        except Exception:
+            usage_dict = PipelineEngine._finalize_usage_dict(work)
+            if usage_dict or work.execution_breakdown:
+                with contextlib.suppress(Exception):
+                    await progress("_stage_timing", None, {
+                        "executionBreakdown": work.execution_breakdown,
+                        "queueBreakdown": work.queue_breakdown,
+                        "usage": usage_dict,
+                    })
+            raise
         finally:
             if self.policy.vram_profile == "low":
                 await self.engine._empty_cuda_cache()

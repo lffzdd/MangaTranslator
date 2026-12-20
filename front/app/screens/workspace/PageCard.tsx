@@ -4,6 +4,7 @@ import { fetchStatusText } from "@/utils/fetchStatusText";
 import { usePageThumb } from "@/ui/usePageThumb";
 import { StepProgress } from "@/ui/StepProgress";
 import { stageOfStatus, stepName } from "@/pipeline/runSteps";
+import { formatRunDuration, formatTokens, formatTranslatorAndModel } from "@/utils/runMetrics";
 import { KIND_BG, KIND_LABEL, type PageKind } from "./pageKind";
 
 export interface PageCardProps {
@@ -45,6 +46,23 @@ export const PageCard = React.memo(function PageCard({
   const { ref, url } = usePageThumb(file, status, thumbVersion);
   const text = label(kind, idle, status);
   const stage = kind === "run" ? stageOfStatus(status?.status) : null;
+  const provenanceTooltip =
+    kind === "done"
+      ? [
+          `第 ${index + 1} 页 · 已完成`,
+          status?.durationMs ? formatRunDuration(status.durationMs) : null,
+          status?.lastTranslator || status?.lastModel
+            ? formatTranslatorAndModel(status?.lastTranslator, status?.lastModel)
+            : null,
+          status?.lastUsage && (status.lastUsage.inputTokens > 0 || status.lastUsage.outputTokens > 0)
+            ? `输入 ${formatTokens(status.lastUsage.inputTokens)} / 输出 ${formatTokens(status.lastUsage.outputTokens)}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : kind === "fail"
+        ? status?.error || "翻译失败"
+        : `第 ${index + 1} 页 · ${stage ? stepName(stage) : text}`;
 
   return (
     <div
@@ -60,7 +78,7 @@ export const PageCard = React.memo(function PageCard({
           if (e.shiftKey || e.metaKey || e.ctrlKey) onToggleSelect(file.id, e);
           else onOpen(file);
         }}
-        title={kind === "fail" ? status?.error || "翻译失败" : `第 ${index + 1} 页 · ${stage ? stepName(stage) : text}`}
+        title={provenanceTooltip}
         className="flex flex-col gap-1.5 text-left"
       >
         <div ref={ref} className="relative aspect-[3/4] w-full overflow-hidden rounded bg-paper">
@@ -78,7 +96,12 @@ export const PageCard = React.memo(function PageCard({
           <span className={`h-2 w-2 shrink-0 rounded-full ${KIND_BG[kind]}`} />
           <span className={`truncate ${kind === "fail" ? "font-bold text-accent-ink" : ""}`}>{text}</span>
         </div>
-        <div className="text-xs text-ink2">第 {index + 1} 页</div>
+        <div className="flex items-center justify-between gap-1 text-xs text-ink2 tabular-nums">
+          <span>第 {index + 1} 页</span>
+          {kind === "done" && status?.durationMs != null && status.durationMs > 0 && (
+            <span className="text-[11px] text-ink2/80">{(status.durationMs / 1000).toFixed(1)}s</span>
+          )}
+        </div>
       </button>
       <button
         type="button"

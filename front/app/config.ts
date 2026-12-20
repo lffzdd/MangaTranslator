@@ -183,8 +183,8 @@ export const translatorLabels: Record<TranslatorKey, string> = {
   none: "仅涂白 (不翻译填字)",
 };
 
-export function getTranslatorLabel(key: TranslatorKey): string {
-  return translatorLabels[key] || key;
+export function getTranslatorLabel(key: TranslatorKey | string): string {
+  return (translatorLabels as Record<string, string>)[key] || key;
 }
 
 export const DEFAULT_RECOMMENDED_SETTINGS: Partial<TranslationSettings> = {

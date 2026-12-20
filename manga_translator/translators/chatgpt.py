@@ -10,6 +10,7 @@ from .. import manga_translator
 from .config_gpt import ConfigGPT
 from .common import CommonTranslator, MissingAPIKeyException, InvalidServerResponse, VALID_LANGUAGES
 from .keys import OPENAI_API_KEY, OPENAI_HTTP_PROXY, OPENAI_API_BASE, OPENAI_MODEL, OPENAI_GLOSSARY_PATH
+from .usage import record_openai_usage
 
 try:
     import openai
@@ -746,6 +747,7 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
         if not hasattr(response, 'usage') or not hasattr(response.usage, 'total_tokens'):
             self.logger.warning("Response does not contain usage information") #第三方逆向中转api不返回token数 / The third-party reverse proxy API does not return token counts
             self.token_count_last = 0
+            record_openai_usage(getattr(response, 'usage', None), model=getattr(self, 'model', None) or OPENAI_MODEL, translator="chatgpt")
             
         # 记录 token 消耗   (rich模式) / Record token consumption (rich mode)
         # if not hasattr(response, 'usage') or not hasattr(response.usage, 'total_tokens'):  
@@ -756,6 +758,7 @@ class OpenAITranslator(ConfigGPT, CommonTranslator):
         else:
             self.token_count += response.usage.total_tokens
             self.token_count_last = response.usage.total_tokens
+            record_openai_usage(response.usage, model=getattr(self, 'model', None) or OPENAI_MODEL, translator="chatgpt")
         
         response_text = cleaned_text
         self.print_boxed(response_text, border_color="green", title="GPT Response")          

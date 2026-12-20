@@ -12,7 +12,7 @@ from server.admission import AdmissionGate, UNKNOWN_PAGE_COST, page_cost
 from server.credentials import CredentialVault
 from server.memory_budget import share_for
 from server.pipeline_types import JobConfig, PageOutput, PipelinePolicy
-from server.storage import LAB_PROJECT_ID, Storage
+from server.storage import LAB_PROJECT_ID, Storage, now_ms
 
 if TYPE_CHECKING:
     from server.pipeline import PipelineRunner
@@ -62,18 +62,39 @@ class JobRuntime:
     active_pages: int = 0
     parked_pages: int = 0
     quiesced: asyncio.Event = field(default_factory=asyncio.Event)
+    started_at_monotonic: float | None = None
+    paused_started_at: float | None = None
+    paused_total_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         self.resume_gate.set()
         self.quiesced.set()
 
+    def mark_started(self) -> None:
+        if self.started_at_monotonic is None:
+            self.started_at_monotonic = time.monotonic()
+
     def pause(self) -> None:
+        if self.paused_started_at is None:
+            self.paused_started_at = time.monotonic()
         self.resume_gate.clear()
         self._refresh_quiesced()
 
     def resume(self) -> None:
+        if self.paused_started_at is not None:
+            self.paused_total_seconds += max(0.0, time.monotonic() - self.paused_started_at)
+            self.paused_started_at = None
         self.resume_gate.set()
         self._refresh_quiesced()
+
+    def active_duration_ms(self) -> int:
+        if self.started_at_monotonic is None:
+            return 0
+        now = time.monotonic()
+        paused = self.paused_total_seconds
+        if self.paused_started_at is not None:
+            paused += max(0.0, now - self.paused_started_at)
+        return max(1, int(round(max(0.0, (now - self.started_at_monotonic) - paused) * 1000)))
 
     def enter_page(self) -> None:
         self.active_pages += 1
@@ -122,6 +143,7 @@ class JobManager:
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._page_locks: dict[str, asyncio.Lock] = {}
         self._page_lock_refs: dict[str, int] = {}
+        self._quota_tasks: set[asyncio.Task[Any]] = set()
 
     @contextlib.asynccontextmanager
     async def _page_guard(self, page_id: str) -> AsyncIterator[None]:
@@ -192,6 +214,37 @@ class JobManager:
     def list_project_jobs(self, project_id: str, active_only: bool = False) -> list[dict[str, Any]]:
         return self.storage.list_project_jobs(project_id, active_only=active_only)
 
+    def get_detail(self, job_id: str) -> dict[str, Any]:
+        return self.storage.get_job_detail(job_id)
+
+    def list_runs(
+        self,
+        *,
+        project_id: str | None = None,
+        kind: str | None = None,
+        since_ms: int | None = None,
+        days: int | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return self.storage.list_runs(
+            project_id=project_id,
+            kind=kind,
+            since_ms=since_ms,
+            days=days,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_run_stats(
+        self,
+        *,
+        project_id: str | None = None,
+        since_ms: int | None = None,
+        days: int | None = None,
+    ) -> dict[str, Any]:
+        return self.storage.get_run_stats(project_id=project_id, since_ms=since_ms, days=days)
+
     async def cancel_project_jobs(self, project_id: str) -> None:
         """Cancel all active jobs associated with a project before deleting it."""
         target_ids = [
@@ -203,7 +256,15 @@ class JobManager:
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
 
-    def submit(self, project_id: str | None, page_ids: list[str], config: dict[str, Any], credential_handle: str | None = None) -> dict[str, Any]:
+    def submit(
+        self,
+        project_id: str | None,
+        page_ids: list[str],
+        config: dict[str, Any],
+        credential_handle: str | None = None,
+        *,
+        kind: str | None = None,
+    ) -> dict[str, Any]:
         if not page_ids:
             raise ValueError("a job needs at least one page")
         if len(page_ids) != len(set(page_ids)):
@@ -219,7 +280,7 @@ class JobManager:
             elif owner != project_id:
                 raise ValueError(f"page {page_id} does not belong to project {project_id}")
         job_id = str(uuid.uuid4())
-        job = self.storage.create_job(job_id, project_id, page_ids, config, credential_handle)
+        job = self.storage.create_job(job_id, project_id, page_ids, config, credential_handle, kind=kind)
         runtime = JobRuntime(project_id=project_id)
         self._runtimes[job_id] = runtime
         runtime.task = asyncio.create_task(self._run(job_id, runtime), name=f"translation-job:{job_id}")
@@ -271,10 +332,10 @@ class JobManager:
             # Defensive recovery if a non-terminal job has no active runtime
             # (e.g. orphaned row); never trap the user in an uncancellable 409.
             self.storage.cancel_unfinished_job_pages(job_id)
-            self.storage.update_job_state(job_id, "canceled")
+            summary = self.storage.finalize_job(job_id, "canceled")
             if current["projectId"] and not self._has_other_active_project_job(current["projectId"], job_id):
                 self._try_update_project_status(current["projectId"], "idle")
-            await self._emit(job_id, None, "canceled", None, None)
+            await self._emit(job_id, None, "canceled", None, None, extra={"summary": summary})
             return self.get(job_id)
         self.storage.update_job_state(job_id, "canceling")
         runtime.cancellation.set()
@@ -290,10 +351,10 @@ class JobManager:
             self._runtimes.pop(job_id, None)
         if self.get(job_id)["state"] == "canceling":
             self.storage.cancel_unfinished_job_pages(job_id)
-            self.storage.update_job_state(job_id, "canceled")
+            summary = self.storage.finalize_job(job_id, "canceled", active_duration_ms=runtime.active_duration_ms())
             if current["projectId"] and not self._has_other_active_project_job(current["projectId"], job_id):
                 self._try_update_project_status(current["projectId"], "idle")
-            await self._emit(job_id, None, "canceled", None, None)
+            await self._emit(job_id, None, "canceled", None, None, extra={"summary": summary})
         return self.get(job_id)
 
     async def shutdown(self) -> None:
@@ -302,6 +363,46 @@ class JobManager:
         for job_id in active_ids:
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
+        pending_quota = list(self._quota_tasks)
+        for task in pending_quota:
+            task.cancel()
+        if pending_quota:
+            await asyncio.gather(*pending_quota, return_exceptions=True)
+
+    @staticmethod
+    async def _fetch_antigravity_quota(*, force: bool = True) -> Any:
+        from manga_translator.translators.antigravity_runtime import fetch_antigravity_quota
+        return await fetch_antigravity_quota(force=force)
+
+    def _schedule_quota_delta(
+        self,
+        job_id: str,
+        before_task: asyncio.Task[Any] | None,
+        model: str | None,
+    ) -> None:
+        async def _capture() -> None:
+            from manga_translator.translators.antigravity_runtime import compute_quota_delta
+            before_snap = None
+            if before_task is not None:
+                try:
+                    before_snap = await asyncio.wait_for(asyncio.shield(before_task), timeout=12.0)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    before_snap = None
+            try:
+                after_snap = await self._fetch_antigravity_quota(force=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                after_snap = None
+            delta = compute_quota_delta(before_snap, after_snap, model)
+            with contextlib.suppress(Exception):
+                self.storage.patch_job_summary(job_id, {"quota": delta})
+
+        task = asyncio.create_task(_capture(), name=f"job-quota:{job_id}")
+        self._quota_tasks.add(task)
+        task.add_done_callback(self._quota_tasks.discard)
 
     def retry_failed(self, job_id: str, credential_handle: str | None = None) -> dict[str, Any]:
         previous = self.get(job_id)
@@ -309,7 +410,7 @@ class JobManager:
         if not failed:
             raise ValueError("job has no failed pages")
         effective_handle = credential_handle if credential_handle is not None else previous["credentialHandle"]
-        return self.submit(previous["projectId"], failed, previous["config"], effective_handle)
+        return self.submit(previous["projectId"], failed, previous["config"], effective_handle, kind="retry")
 
     async def events(self, job_id: str, after_seq: int = 0) -> AsyncIterator[dict[str, Any]]:
         self.storage.get_job(job_id)
@@ -351,6 +452,14 @@ class JobManager:
 
     async def _run(self, job_id: str, runtime: JobRuntime) -> None:
         job = self.get(job_id)
+        config = job["config"] or {}
+        job_translator = str((config.get("translator") or {}).get("translator") or "").strip().lower()
+        track_antigravity_quota = (
+            job_translator == "antigravity"
+            and job["projectId"] is not None
+            and job["projectId"] != LAB_PROJECT_ID
+        )
+        before_quota_task: asyncio.Task[Any] | None = None
         try:
             await runtime.resume_gate.wait()
             # Deliberately no job-wide resource lock: the process-level stage
@@ -358,13 +467,20 @@ class JobManager:
             # feed its bounded queues.
             if runtime.cancellation.is_set():
                 raise asyncio.CancelledError
+            runtime.mark_started()
+            if track_antigravity_quota:
+                before_quota_task = asyncio.create_task(
+                    self._fetch_antigravity_quota(force=True),
+                    name=f"job-quota-before:{job_id}",
+                )
+                self._quota_tasks.add(before_quota_task)
+                before_quota_task.add_done_callback(self._quota_tasks.discard)
             if self.get(job_id)["state"] in {"queued", "running"}:
                 self.storage.update_job_state(job_id, "running")
             if job["projectId"]:
                 self._try_update_project_status(job["projectId"], "translating")
             await self._emit(job_id, None, "running", 0.0, None)
             pages = job["pages"]
-            config = job["config"] or {}
             session = await self.pipeline.open_session(config) if hasattr(self.pipeline, "open_session") else None
             # No page keeps a place from first step to last: each stage limits
             # itself, and the entrance lets a page in while there is memory for
@@ -427,6 +543,7 @@ class JobManager:
                         residency_breakdown: dict[str, int] = {}
                         execution_breakdown: dict[str, int] = {}
                         queue_breakdown: dict[str, int] = {}
+                        stage_usage: dict[str, Any] | None = None
 
                         async def progress(
                             phase: str,
@@ -435,12 +552,15 @@ class JobManager:
                             *,
                             _page_id: str = page_id,
                         ) -> None:
-                            nonlocal phase_start, current_phase_name
+                            nonlocal phase_start, current_phase_name, stage_usage
                             if phase == "_stage_timing":
                                 for name, duration in (metadata or {}).get("executionBreakdown", {}).items():
                                     execution_breakdown[name] = execution_breakdown.get(name, 0) + int(duration)
                                 for name, duration in (metadata or {}).get("queueBreakdown", {}).items():
                                     queue_breakdown[name] = queue_breakdown.get(name, 0) + int(duration)
+                                incoming_usage = (metadata or {}).get("usage")
+                                if isinstance(incoming_usage, dict):
+                                    stage_usage = incoming_usage
                                 return
                             now = time.time()
                             residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
@@ -473,30 +593,78 @@ class JobManager:
                             now = time.time()
                             residency_breakdown[current_phase_name] = residency_breakdown.get(current_phase_name, 0) + max(1, int((now - phase_start) * 1000))
                             duration_ms = max(1, int((now - page_start) * 1000))
+                            finished_ts = now_ms()
+                            page_usage = output.usage if isinstance(output.usage, dict) else stage_usage
+                            cfg_t = config.get("translator") if isinstance(config.get("translator"), dict) else {}
+                            last_translator = (
+                                str((page_usage or {}).get("translator") or cfg_t.get("translator") or "").strip() or None
+                            )
+                            last_model = (
+                                str((page_usage or {}).get("model") or cfg_t.get("model") or "").strip() or None
+                            )
                             await asyncio.to_thread(self.storage.save_page_result, page_id, output.result)
                             await asyncio.to_thread(self._store_regions, page_id, output)
-                            self.storage.update_job_page(job_id, page_id, "completed")
                             # Legacy callers receive an execution-only phase
                             # breakdown; elapsed duration remains end-to-end.
                             phase_breakdown = execution_breakdown or residency_breakdown
-                            self.storage.update_page_state(page_id, "finished", "finished", duration_ms=duration_ms, phase_breakdown=phase_breakdown)
+                            self.storage.update_job_page(
+                                job_id,
+                                page_id,
+                                "completed",
+                                duration_ms=duration_ms,
+                                phase_breakdown=phase_breakdown,
+                                usage=page_usage,
+                                finished_at=finished_ts,
+                            )
+                            self.storage.update_page_state(
+                                page_id,
+                                "finished",
+                                "finished",
+                                duration_ms=duration_ms,
+                                phase_breakdown=phase_breakdown,
+                                last_translator=last_translator,
+                                last_model=last_model,
+                                last_job_id=job_id,
+                                last_usage=page_usage,
+                            )
                             async with completion_lock:
                                 completed += 1
                                 ratio = completed / len(pages)
-                            await self._emit(job_id, page_id, "completed", ratio, None, extra={
+                            extra_payload: dict[str, Any] = {
                                 "durationMs": duration_ms,
                                 "phaseBreakdown": phase_breakdown,
                                 "queueBreakdown": queue_breakdown,
                                 "residencyBreakdown": residency_breakdown,
-                            })
+                            }
+                            if page_usage is not None:
+                                extra_payload["usage"] = page_usage
+                            if last_translator:
+                                extra_payload["lastTranslator"] = last_translator
+                            if last_model:
+                                extra_payload["lastModel"] = last_model
+                            await self._emit(job_id, page_id, "completed", ratio, None, extra=extra_payload)
                         except asyncio.CancelledError:
                             raise
                         except Exception as error:
                             duration_ms = max(1, int((time.time() - page_start) * 1000))
+                            finished_ts = now_ms()
                             message = self.vault.diagnostic(error)
+                            fail_phases = execution_breakdown or residency_breakdown or None
                             self.storage.update_page_state(page_id, "error", error=message, duration_ms=duration_ms)
-                            self.storage.update_job_page(job_id, page_id, "failed", message)
-                            await self._emit(job_id, page_id, "failed", None, message, extra={"durationMs": duration_ms})
+                            self.storage.update_job_page(
+                                job_id,
+                                page_id,
+                                "failed",
+                                message,
+                                duration_ms=duration_ms,
+                                phase_breakdown=fail_phases,
+                                usage=stage_usage,
+                                finished_at=finished_ts,
+                            )
+                            fail_extra: dict[str, Any] = {"durationMs": duration_ms}
+                            if stage_usage is not None:
+                                fail_extra["usage"] = stage_usage
+                            await self._emit(job_id, page_id, "failed", None, message, extra=fail_extra)
                         finally:
                             active_steps.pop(page_id, None)
                             runtime.leave_page()
@@ -517,23 +685,45 @@ class JobManager:
                 if session is not None:
                     await session.close()
             final = "failed" if any(page["state"] == "failed" for page in self.get(job_id)["pages"]) else "completed"
-            self.storage.update_job_state(job_id, final)
+            pending_quota = None
+            if track_antigravity_quota:
+                from manga_translator.translators.antigravity_runtime import quota_group_for_model
+                cfg_model = str((config.get("translator") or {}).get("model") or "").strip() or None
+                pending_quota = {
+                    "provider": "antigravity",
+                    "groupId": quota_group_for_model(cfg_model),
+                    "groupName": "Claude and GPT models" if quota_group_for_model(cfg_model) == "claude_gpt" else "Gemini Models",
+                    "pending": True,
+                }
+            summary = self.storage.finalize_job(
+                job_id,
+                final,
+                active_duration_ms=runtime.active_duration_ms(),
+                quota=pending_quota,
+            )
+            if track_antigravity_quota:
+                resolved_model = (summary or {}).get("model")
+                self._schedule_quota_delta(job_id, before_quota_task, resolved_model)
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self._try_update_project_status(job["projectId"], "error" if final == "failed" else "completed")
-            await self._emit(job_id, None, final, 1.0, None)
+            await self._emit(job_id, None, final, 1.0, None, extra={"summary": summary})
         except asyncio.CancelledError:
+            if before_quota_task is not None and not before_quota_task.done():
+                before_quota_task.cancel()
             self.storage.cancel_unfinished_job_pages(job_id)
-            self.storage.update_job_state(job_id, "canceled")
+            summary = self.storage.finalize_job(job_id, "canceled", active_duration_ms=runtime.active_duration_ms())
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self._try_update_project_status(job["projectId"], "idle")
-            await self._emit(job_id, None, "canceled", None, None)
+            await self._emit(job_id, None, "canceled", None, None, extra={"summary": summary})
             raise
         except Exception as error:
+            if before_quota_task is not None and not before_quota_task.done():
+                before_quota_task.cancel()
             message = self.vault.diagnostic(error)
-            self.storage.update_job_state(job_id, "failed", message)
+            summary = self.storage.finalize_job(job_id, "failed", error=message, active_duration_ms=runtime.active_duration_ms())
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
                 self._try_update_project_status(job["projectId"], "error")
-            await self._emit(job_id, None, "failed", None, message)
+            await self._emit(job_id, None, "failed", None, message, extra={"summary": summary})
         finally:
             if self._runtimes.get(job_id) is runtime:
                 self._runtimes.pop(job_id, None)

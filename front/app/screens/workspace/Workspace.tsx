@@ -25,7 +25,9 @@ import { VolumeRail } from "./VolumeRail";
 import { ProofView } from "../proof/ProofView";
 import { recallWorkSpot, rememberWorkSpot } from "@/utils/workMemory";
 import { ExportDialog } from "./ExportDialog";
-import type { ReadyBackend } from "@/api/client";
+import { listRuns, type JobDetailPage, type JobRunItem, type ReadyBackend } from "@/api/client";
+import { LastRunReceipt } from "@/components/RunHistory/LastRunReceipt";
+import { RunHistoryDrawer } from "@/components/RunHistory/RunHistoryDrawer";
 import { pageKind, type PageKind } from "./pageKind";
 import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 
@@ -40,6 +42,7 @@ export interface WorkspaceProps {
   fileStatuses: Map<string, FileStatus>;
   isLoadingPages: boolean;
   batchTiming: BatchTimingInfo | null;
+  runsVersion?: number;
   taskState: TaskState;
   isProcessing: boolean;
   /** Volume of this project that the current job belongs to. */
@@ -49,6 +52,8 @@ export interface WorkspaceProps {
   settingsSummary: string;
   /** Asked from outside, e.g. the 待处理 entry in the side bar. */
   requestedFilter: { filter: Filter; nonce: number } | null;
+  /** Asked from outside, e.g. jumping to a page from Run History. */
+  requestedPage?: { pageId: string; volumeId?: string | null; nonce: number } | null;
   notice: string | null;
   onDismissNotice: () => void;
 
@@ -70,6 +75,7 @@ export interface WorkspaceProps {
   onRecoverInterrupted: () => void;
   onRetranslatePage: (file: QueuedFile) => void;
   onRemovePage: (fileId: string) => void;
+  onReloadActiveVolume?: () => void;
 }
 
 const GRID_GAP = 12;
@@ -109,6 +115,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     fileStatuses,
     isLoadingPages,
     batchTiming,
+    runsVersion = 0,
     taskState,
     isProcessing,
     runningVolumeId,
@@ -116,6 +123,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     startBlockedReason,
     settingsSummary,
     requestedFilter,
+    requestedPage = null,
     notice,
     onDismissNotice,
   } = props;
@@ -132,6 +140,10 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [runHistoryState, setRunHistoryState] = useState<{ open: boolean; jobId: string | null }>({ open: false, jobId: null });
+  const [latestRun, setLatestRun] = useState<JobRunItem | null>(null);
+  const [totalRunCount, setTotalRunCount] = useState(0);
+  const pendingPageIdJump = useRef<string | null>(null);
   // Page shown in the proofreading view; null shows the progress grid.
   const [proofIndex, setProofIndex] = useState<number | null>(null);
   const [thumbVersions, setThumbVersions] = useState<Map<string, number>>(new Map());
@@ -144,6 +156,55 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [dropping, setDropping] = useState(false);
   const windowWidth = useWindowWidth();
+
+  // Load latest run receipt & total count for this work whenever it opens or a job finishes.
+  useEffect(() => {
+    if (!backend) {
+      setLatestRun(null);
+      setTotalRunCount(0);
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const fetchLatest = () => {
+      void listRuns(backend, { projectId: project.id, limit: 1 })
+        .then((res) => {
+          if (cancelled) return;
+          const run = res.runs[0] ?? null;
+          setLatestRun(run);
+          setTotalRunCount(res.total);
+          if (run?.summary?.quota?.pending && retryTimer === null) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled) fetchLatest();
+            }, 4500);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setLatestRun(null);
+            setTotalRunCount(0);
+          }
+        });
+    };
+    fetchLatest();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [backend, project.id, runsVersion, isProcessing]);
+
+  // Jump from external navigation (e.g. global RunsScreen) to a specific page.
+  useEffect(() => {
+    if (!requestedPage) return;
+    setProofIndex(null);
+    setFilter("all");
+    pendingPageIdJump.current = requestedPage.pageId;
+    if (requestedPage.volumeId && requestedPage.volumeId !== activeVolumeId) {
+      props.onSelectVolume(requestedPage.volumeId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedPage?.nonce]);
 
   // 「待处理」 in the nav: leave proofreading and show the failed pages from the top.
   useEffect(() => {
@@ -360,6 +421,28 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     pendingJump.current = null;
     scrollToPage(file.id);
   }, [files, visible, isLoadingPages, scrollToPage]);
+
+  useEffect(() => {
+    const targetId = pendingPageIdJump.current;
+    if (!targetId || isLoadingPages) return;
+    if (!files.some((file) => file.id === targetId)) return;
+    pendingPageIdJump.current = null;
+    scrollToPage(targetId);
+  }, [files, isLoadingPages, scrollToPage]);
+
+  const handleJumpToRunPage = useCallback(
+    (page: JobDetailPage) => {
+      setProofIndex(null);
+      setFilter("all");
+      if (page.volumeId && page.volumeId !== activeVolumeId) {
+        pendingPageIdJump.current = page.pageId;
+        props.onSelectVolume(page.volumeId);
+      } else {
+        window.setTimeout(() => scrollToPage(page.pageId), 30);
+      }
+    },
+    [activeVolumeId, props, scrollToPage],
+  );
 
   // ---- Selection
   const toggleSelect = useCallback(
@@ -625,6 +708,13 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         </button>
         {runButton}
         <Button
+          variant="ghost"
+          title="查看这部作品历次翻译耗时、生效模型与 Token 用量"
+          onClick={() => setRunHistoryState({ open: true, jobId: null })}
+        >
+          记录{totalRunCount > 0 ? ` ${totalRunCount}` : ""}
+        </Button>
+        <Button
           variant={proofIndex !== null ? "primary" : "ghost"}
           aria-pressed={proofIndex !== null}
           disabled={proofIndex === null && counts.done === 0}
@@ -802,6 +892,15 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                 </div>
               )}
             </div>
+          )}
+
+          {!isRunningHere && latestRun && (
+            <LastRunReceipt
+              run={latestRun}
+              totalRuns={totalRunCount}
+              onInspect={(jobId) => setRunHistoryState({ open: true, jobId })}
+              onOpenHistory={() => setRunHistoryState({ open: true, jobId: null })}
+            />
           )}
 
           {files.length > 0 && <ProgressMap rows={mapRows} activeVolumeId={activeVolumeId} onPick={handleMapPick} idle={!isRunningHere} />}
@@ -1030,6 +1129,19 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             for (const id of selectedIds) props.onRemovePage(id);
             clearSelection();
           }}
+        />
+      )}
+      {runHistoryState.open && (
+        <RunHistoryDrawer
+          backend={backend}
+          projectId={project.id}
+          projectTitle={project.title}
+          initialJobId={runHistoryState.jobId}
+          jobActive={jobActive}
+          runsVersion={runsVersion}
+          onJumpToPage={handleJumpToRunPage}
+          onRetriedJob={props.onReloadActiveVolume}
+          onClose={() => setRunHistoryState({ open: false, jobId: null })}
         />
       )}
     </div>

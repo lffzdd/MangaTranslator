@@ -12,6 +12,7 @@ import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { useTheme } from "@/ui/theme";
 import { Library } from "@/screens/Library";
 import { Workspace } from "@/screens/workspace/Workspace";
+import { RunsScreen } from "@/screens/runs/RunsScreen";
 import { summarizeSettings } from "@/utils/projectSettings";
 import { pageBucket } from "@/utils/pageStatus";
 import { PlaygroundView, type LabTab } from "@/components/Playground/PlaygroundView";
@@ -23,7 +24,7 @@ import { useProjectScopedSettings } from "@/hooks/useProjectScopedSettings";
 import { connectBackend, openStandaloneLogsWindow, fetchLogs, type BackendState } from "@/utils/backend";
 import { configureEngineRepository } from "@/utils/indexedDb";
 import type { ComicProject } from "@/types";
-import { forgetWorkSpot, recallWorkSpot } from "@/utils/workMemory";
+import { forgetWorkSpot, recallWorkSpot, rememberWorkSpot } from "@/utils/workMemory";
 import { useBackgroundJobs } from "@/hooks/useBackgroundJobs";
 import { loadRecentWorks, pickNavWorks, placeNavWork, removeRecentWork, touchRecentWork } from "@/utils/recentWorks";
 import type { NavWork } from "@/ui/SideNav";
@@ -49,9 +50,10 @@ const ONBOARDED_KEY = "manga_studio_onboarded";
 
 const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
   // Navigation & View Mode
-  const [activeTab, setActiveTab] = useState<"workspace" | "lab">("workspace");
+  const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "runs">("workspace");
   /** The lab is mounted on first visit and then kept, like the workspace. */
   const [labVisited, setLabVisited] = useState(false);
+  const [requestedPage, setRequestedPage] = useState<{ pageId: string; volumeId?: string | null; nonce: number } | null>(null);
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [pendingDelete, setPendingDelete] = useState<ComicProject | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentWorks);
@@ -127,6 +129,7 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
     fileStatuses,
     isLoadingPages,
     batchTiming,
+    runsVersion,
     isProcessing,
     loadPages,
     start,
@@ -283,7 +286,16 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
   const workMounted = viewMode !== "dashboard" && !!activeProject;
   const workOpen = activeTab === "workspace" && workMounted;
   if (activeTab === "lab" && !labVisited) setLabVisited(true);
-  const navCurrent: NavTarget = activeTab === "lab" ? "lab" : isInspectorOpen ? "settings" : workOpen ? "work" : "library";
+  const navCurrent: NavTarget =
+    activeTab === "lab"
+      ? "lab"
+      : activeTab === "runs"
+        ? "runs"
+        : isInspectorOpen
+          ? "settings"
+          : workOpen
+            ? "work"
+            : "library";
 
   const handleNavigate = (target: NavTarget) => {
     switch (target) {
@@ -314,6 +326,10 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
         setRequestedFilter({ filter: "fail", nonce: Date.now() });
         return;
       }
+      case "runs":
+        setIsInspectorOpen(false);
+        setActiveTab("runs");
+        return;
       case "lab":
         setIsInspectorOpen(false);
         setActiveTab("lab");
@@ -485,7 +501,30 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                   />
                 </div>
               )}
-              <div className={activeTab === "lab" ? "hidden" : "contents"}>
+              {activeTab === "runs" && (
+                <RunsScreen
+                  backend={backend.status === "ready" ? backend : null}
+                  runsVersion={runsVersion}
+                  jobActive={isProcessing || taskState === "paused" || taskState === "canceling"}
+                  onOpenProject={(projectId, volumeId, pageId) => {
+                    setOnboarding(null);
+                    setIsInspectorOpen(false);
+                    setActiveTab("workspace");
+                    if (volumeId) {
+                      rememberWorkSpot(projectId, { volumeId, pageId: null });
+                    }
+                    if (pageId) {
+                      setRequestedPage({ pageId, volumeId, nonce: Date.now() });
+                    }
+                    if (!workMounted || activeProject?.id !== projectId) {
+                      void loadProjectHome(projectId);
+                    } else if (volumeId && volumeId !== activeVolumeId) {
+                      void handleSelectVolume(volumeId);
+                    }
+                  }}
+                />
+              )}
+              <div className={activeTab === "workspace" ? "contents" : "hidden"}>
                 {workMounted ? (
                   <Workspace
                     backend={backend.status === "ready" ? backend : null}
@@ -496,6 +535,7 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                     fileStatuses={fileStatuses}
                     isLoadingPages={isLoadingPages || (viewMode === "project_home" && volumes.length > 0)}
                     batchTiming={batchTiming}
+                    runsVersion={runsVersion}
                     taskState={activeProjectIdInTask === activeProject!.id ? taskState : "idle"}
                     isProcessing={isProcessing}
                     runningVolumeId={runningVolumeIdForProject}
@@ -503,6 +543,7 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                     startBlockedReason={translationReadiness.blockedReason ?? null}
                     settingsSummary={summarizeSettings(currentSettings)}
                     requestedFilter={requestedFilter}
+                    requestedPage={requestedPage}
                     notice={importNotice}
                     onDismissNotice={() => setImportNotice(null)}
                     onOpenSettings={() => setIsInspectorOpen(true)}
@@ -523,6 +564,11 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                     onRecoverInterrupted={recoverInterrupted}
                     onRetranslatePage={(file) => void testSinglePage(file)}
                     onRemovePage={(id) => void removeFile(id)}
+                    onReloadActiveVolume={() => {
+                      if (activeProject && activeVolumeId) {
+                        void loadPages(activeProject.id, activeVolumeId);
+                      }
+                    }}
                   />
                 ) : (
                   <Library

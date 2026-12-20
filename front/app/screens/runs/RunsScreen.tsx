@@ -1,0 +1,628 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  fetchJobDetail,
+  fetchRunStats,
+  fetchTranslatorQuota,
+  listRuns,
+  type JobDetail,
+  type JobDetailPage,
+  type JobKind,
+  type JobRunItem,
+  type QuotaGroup,
+  type ReadyBackend,
+  type RunStats,
+  type TranslatorQuota,
+} from "@/api/client";
+import { getTranslatorLabel } from "@/config";
+import { useSettings } from "@/context/SettingsContext";
+import { Button } from "@/ui/Button";
+import {
+  cacheHitRate,
+  estimateUsageCost,
+  formatDateTime,
+  formatKindLabel,
+  formatMoney,
+  formatQuotaDeltaChip,
+  formatQuotaPct,
+  formatResetCountdown,
+  formatRunDuration,
+  formatRunState,
+  formatTokens,
+  formatTranslatorAndModel,
+  summarizeModelBucketsCost,
+  throughputMsOf,
+} from "@/utils/runMetrics";
+import { RunDetailView } from "@/components/RunHistory/RunDetailView";
+
+export interface RunsScreenProps {
+  backend: ReadyBackend | null;
+  runsVersion?: number;
+  jobActive?: boolean;
+  onOpenProject: (projectId: string, volumeId?: string | null, pageId?: string | null) => void;
+}
+
+type TimeRange = "today" | "7d" | "30d" | "all";
+type KindFilter = "all" | JobKind;
+
+function timeRangeParams(range: TimeRange): { sinceMs?: number; days?: number } {
+  if (range === "today") {
+    const now = new Date();
+    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return { sinceMs: startOfDay };
+  }
+  if (range === "7d") return { days: 7 };
+  if (range === "30d") return { days: 30 };
+  return {};
+}
+
+export const RunsScreen: React.FC<RunsScreenProps> = ({
+  backend,
+  runsVersion = 0,
+  jobActive = false,
+  onOpenProject,
+}) => {
+  const { translator } = useSettings();
+  const [range, setRange] = useState<TimeRange>("7d");
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  const [hideSingles, setHideSingles] = useState(false);
+
+  const [stats, setStats] = useState<RunStats | null>(null);
+  const [runs, setRuns] = useState<JobRunItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [detailExpanded, setDetailExpanded] = useState(false);
+  const [detail, setDetail] = useState<JobDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  const [agyQuota, setAgyQuota] = useState<TranslatorQuota | null>(null);
+  const [loadingQuota, setLoadingQuota] = useState(false);
+
+  const loadQuota = useCallback(
+    async (refresh = false) => {
+      if (!backend) return;
+      setLoadingQuota(true);
+      try {
+        const snap = await fetchTranslatorQuota(backend, "antigravity", refresh);
+        setAgyQuota(snap);
+      } catch (err) {
+        setAgyQuota({
+          provider: "antigravity",
+          available: false,
+          fetchedAt: Date.now(),
+          groups: [],
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setLoadingQuota(false);
+      }
+    },
+    [backend],
+  );
+
+  const reload = useCallback(async () => {
+    if (!backend) return;
+    setLoading(true);
+    setError(null);
+    const rangeParams = timeRangeParams(range);
+    try {
+      const [statsRes, runsRes] = await Promise.all([
+        fetchRunStats(backend, rangeParams),
+        listRuns(backend, { ...rangeParams, limit: 100 }),
+      ]);
+      setStats(statsRes);
+      setRuns(runsRes.runs);
+      setTotal(runsRes.total);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [backend, range]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload, runsVersion]);
+
+  const hasAntigravityUsage = useMemo(
+    () =>
+      translator === "antigravity" ||
+      Boolean(stats?.byProvider.some((b) => b.translator === "antigravity")) ||
+      runs.some((r) => r.summary.translator === "antigravity"),
+    [translator, stats, runs],
+  );
+
+  useEffect(() => {
+    if (!backend || !hasAntigravityUsage || agyQuota !== null) return;
+    void loadQuota(false);
+  }, [backend, hasAntigravityUsage, agyQuota, loadQuota]);
+
+  const reloadDetail = useCallback(
+    async (jobId: string) => {
+      if (!backend) return;
+      setLoadingDetail(true);
+      setDetailError(null);
+      try {
+        const res = await fetchJobDetail(backend, jobId);
+        setDetail(res);
+      } catch (err) {
+        setDetailError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingDetail(false);
+      }
+    },
+    [backend],
+  );
+
+  useEffect(() => {
+    if (!backend || !selectedJobId) {
+      setDetail(null);
+      setDetailError(null);
+      setDetailExpanded(false);
+      return;
+    }
+    void reloadDetail(selectedJobId);
+  }, [backend, selectedJobId, runsVersion, reloadDetail]);
+
+  // If the selected run (or latest run in list) is still syncing post-run quota delta,
+  // re-fetch quietly once after ~4.5s so the 5h/weekly delta pops in automatically.
+  const hasPendingQuota = Boolean(
+    detail?.summary?.quota?.pending || runs.some((r) => r.summary.quota?.pending),
+  );
+  useEffect(() => {
+    if (!backend || !hasPendingQuota) return;
+    const timer = window.setTimeout(() => {
+      void reload();
+      if (selectedJobId) void reloadDetail(selectedJobId);
+      if (hasAntigravityUsage) void loadQuota(true);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [backend, hasPendingQuota, reload, reloadDetail, selectedJobId, hasAntigravityUsage, loadQuota]);
+
+  const singleCount = useMemo(() => runs.filter((r) => (r.summary?.kind ?? r.kind) === "single").length, [runs]);
+
+  const visibleRuns = useMemo(() => {
+    return runs.filter((run) => {
+      const kind = run.summary?.kind ?? run.kind;
+      if (kindFilter !== "all" && kind !== kindFilter) return false;
+      if (kindFilter === "all" && hideSingles && kind === "single") return false;
+      return true;
+    });
+  }, [runs, kindFilter, hideSingles]);
+
+  const costTotals = useMemo(
+    () => summarizeModelBucketsCost(stats?.byModel ?? []),
+    [stats],
+  );
+  const totalHitPct = cacheHitRate(stats?.usage);
+
+  const costHeadline = useMemo(() => {
+    const parts: string[] = [];
+    if (costTotals.cny > 0) parts.push(formatMoney("¥", costTotals.cny));
+    if (costTotals.usd > 0) parts.push(formatMoney("$", costTotals.usd));
+    if (parts.length > 0) return `参考约 ${parts.join(" + ")}`;
+    if (costTotals.subscriptionPages > 0) return "订阅额度为主";
+    if (costTotals.localPages > 0) return "本地运行";
+    return "—";
+  }, [costTotals]);
+
+  const costSubline = useMemo(() => {
+    const parts: string[] = [];
+    if (costTotals.subscriptionPages > 0) parts.push(`订阅 ${costTotals.subscriptionPages} 页`);
+    if (costTotals.localPages > 0) parts.push(`本地 ${costTotals.localPages} 页`);
+    if (costTotals.unknownPages > 0) parts.push(`自定义接口 ${costTotals.unknownPages} 页`);
+    return parts.length > 0 ? parts.join(" · ") : "按量 API 按公开参考价估算";
+  }, [costTotals]);
+
+  const handleJumpToPage = (page: JobDetailPage, projectId: string | null) => {
+    if (!projectId) return;
+    onOpenProject(projectId, page.volumeId, page.pageId);
+  };
+
+  if (!backend) {
+    return (
+      <div className="flex flex-1 items-center justify-center text-sm text-ink2">
+        等待本地引擎就绪后读取运行记录…
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg text-ink">
+      {/* Header */}
+      <header className="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-panel px-6 py-4">
+        <div className="flex flex-col">
+          <h1 className="m-0 font-serif text-[24px] font-bold">运行记录与用量</h1>
+          <span className="text-xs text-ink2">跨作品自动记录每次翻译的耗时、生效模型、Token 与订阅额度消耗</span>
+        </div>
+        <div className="flex-1" />
+        <div className="flex overflow-hidden rounded-[10px] border border-line bg-bg">
+          {(
+            [
+              { key: "today", label: "今天" },
+              { key: "7d", label: "近 7 天" },
+              { key: "30d", label: "近 30 天" },
+              { key: "all", label: "全部" },
+            ] as Array<{ key: TimeRange; label: string }>
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setRange(item.key)}
+              className={`h-9 whitespace-nowrap px-3.5 text-sm font-bold ${
+                range === item.key ? "bg-main text-on-main" : "text-ink2 hover:bg-sunk hover:text-ink"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            void reload();
+            if (hasAntigravityUsage) void loadQuota(true);
+          }}
+          disabled={loading}
+        >
+          {loading ? "刷新中…" : "刷新"}
+        </Button>
+      </header>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left column: stats + live quota + run list (hidden when detail is full-width) */}
+        {!detailExpanded && (
+          <div
+            className={`flex min-h-0 flex-col gap-4 overflow-auto px-6 py-5 ${
+              selectedJobId ? "w-[44%] min-w-[380px] border-r border-line" : "flex-1"
+            }`}
+          >
+            {error && (
+              <div role="alert" className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent-ink">
+                读取运行记录失败：{error}
+              </div>
+            )}
+
+            {/* Overview summary cards */}
+            {stats && (
+              <div className={`grid gap-2.5 ${selectedJobId ? "grid-cols-2" : "grid-cols-2 lg:grid-cols-4"}`}>
+                <OverviewCard
+                  label="已完成页数"
+                  value={`${stats.completedPages} 页`}
+                  sub={`共 ${stats.totalRuns} 次（批量 ${stats.batchRuns} · 重试 ${stats.retryRuns} · 单页 ${stats.singleRuns}）`}
+                />
+                <OverviewCard
+                  label="累计有效耗时"
+                  value={formatRunDuration(stats.activeDurationMs)}
+                  sub={
+                    stats.completedPages > 0 && stats.activeDurationMs > 0
+                      ? `综合吞吐 ${(stats.activeDurationMs / stats.completedPages / 1000).toFixed(1)} 秒/页`
+                      : "—"
+                  }
+                />
+                <OverviewCard
+                  label="累计 Token"
+                  value={
+                    stats.usage.inputTokens + stats.usage.outputTokens > 0
+                      ? `${formatTokens(stats.usage.inputTokens)} 入 / ${formatTokens(stats.usage.outputTokens)} 出`
+                      : "—"
+                  }
+                  sub={
+                    totalHitPct != null
+                      ? `缓存复用 ${formatTokens(stats.usage.cacheReadTokens)} (${totalHitPct}%)${stats.usage.retries > 0 ? ` · 重试 ${stats.usage.retries}` : ""}`
+                      : "暂无云端 Token 记录"
+                  }
+                />
+                <OverviewCard label="耗费概览" value={costHeadline} sub={costSubline} />
+              </div>
+            )}
+
+            {/* Live Antigravity 5h & weekly quota section */}
+            {hasAntigravityUsage && (
+              <section className="flex flex-col gap-2.5 rounded-xl border border-line bg-panel p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="m-0 text-sm font-bold text-ink">Antigravity 本机订阅实时额度</h2>
+                    {agyQuota?.fetchedAt && agyQuota.available && (
+                      <span className="text-xs text-ink2">更新于 {formatDateTime(agyQuota.fetchedAt)}</span>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void loadQuota(true)}
+                    disabled={loadingQuota}
+                  >
+                    {loadingQuota ? "读取中…" : "刷新额度"}
+                  </Button>
+                </div>
+                {loadingQuota && !agyQuota ? (
+                  <div className="text-xs text-ink2">正在读取本机 <code>agy usage</code> 5 小时与周额度…</div>
+                ) : agyQuota && agyQuota.available && agyQuota.groups.length > 0 ? (
+                  <div className={`grid gap-2.5 ${selectedJobId ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"}`}>
+                    {agyQuota.groups.map((group) => (
+                      <LiveQuotaGroupCard key={group.id} group={group} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-ink2">
+                    {agyQuota?.error || "暂时无法读取本机 Antigravity 额度，请确认已在终端登录 agy 后点「刷新额度」。"}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Provider comparison cards */}
+            {stats && stats.byProvider.length > 0 && (
+              <section className="flex flex-col gap-2">
+                <h2 className="m-0 text-sm font-bold text-ink">按翻译服务对比</h2>
+                <div className={`grid gap-2 ${selectedJobId ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
+                  {stats.byProvider.map((bucket) => {
+                    const pHit = cacheHitRate(bucket.usage);
+                    const modelBuckets = stats.byModel.filter((m) => m.translator === bucket.translator);
+                    const bucketCosts = summarizeModelBucketsCost(modelBuckets);
+                    const sampleEst = estimateUsageCost(bucket.translator, bucket.models[0], bucket.usage);
+                    const costTag =
+                      bucketCosts.cny > 0
+                        ? `参考约 ${formatMoney("¥", bucketCosts.cny)}`
+                        : bucketCosts.usd > 0
+                          ? `参考约 ${formatMoney("$", bucketCosts.usd)}`
+                          : sampleEst.kind === "estimated"
+                            ? "—"
+                            : sampleEst.label;
+                    return (
+                      <div
+                        key={bucket.translator}
+                        className="flex flex-col gap-1.5 rounded-xl border border-line bg-panel px-4 py-3 text-[13px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-ink">{getTranslatorLabel(bucket.translator)}</span>
+                          <span className="shrink-0 whitespace-nowrap rounded-full bg-sunk px-2.5 py-0.5 text-xs font-medium text-ink">
+                            {costTag}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink2 tabular-nums">
+                          <span>{bucket.completedPages} 页完成</span>
+                          <span>{bucket.runs} 次</span>
+                          {bucket.avgPageDurationMs != null && (
+                            <span>均 {(bucket.avgPageDurationMs / 1000).toFixed(1)} 秒/页</span>
+                          )}
+                        </div>
+                        {(bucket.usage.inputTokens > 0 || bucket.usage.outputTokens > 0) && (
+                          <div className="text-xs text-ink2 tabular-nums">
+                            输入 {formatTokens(bucket.usage.inputTokens)}
+                            {pHit != null && pHit > 0 && <span className="text-ok">（缓存 {pHit}%）</span>}
+                            {" · "}输出 {formatTokens(bucket.usage.outputTokens)}
+                          </div>
+                        )}
+                        {bucket.models.length > 0 && (
+                          <div className="break-words text-[11px] leading-relaxed text-ink2/80">
+                            模型：{bucket.models.join("、")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Run stream */}
+            <section className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="m-0 text-sm font-bold text-ink">运行流水（{total}）</h2>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { key: "all", label: "全部" },
+                      { key: "batch", label: "批量翻译" },
+                      { key: "retry", label: "重试失败页" },
+                      { key: "single", label: "单页重翻" },
+                    ] as Array<{ key: KindFilter; label: string }>
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setKindFilter(item.key)}
+                      className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                        kindFilter === item.key
+                          ? "bg-main text-on-main"
+                          : "border border-line text-ink2 hover:border-main hover:text-ink"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {kindFilter === "all" && singleCount > 0 && (
+                  <>
+                    <div className="flex-1" />
+                    <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-ink2">
+                      <input
+                        type="checkbox"
+                        checked={hideSingles}
+                        onChange={(e) => setHideSingles(e.target.checked)}
+                        className="accent-main"
+                      />
+                      隐藏单页重翻 ({singleCount})
+                    </label>
+                  </>
+                )}
+              </div>
+
+              {loading && runs.length === 0 ? (
+                <div className="py-12 text-center text-sm text-ink2">正在读取运行记录…</div>
+              ) : visibleRuns.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-line py-12 text-center text-sm text-ink2">
+                  该时间范围内还没有运行记录。
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {visibleRuns.map((run) => {
+                    const s = run.summary;
+                    const state = formatRunState(run.state, s.failedPages);
+                    const active = selectedJobId === run.id;
+                    const hasTokens = s.usage.inputTokens > 0 || s.usage.outputTokens > 0;
+                    const hitPct = cacheHitRate(s.usage);
+                    const cost = estimateUsageCost(s.translator, s.model, s.usage);
+                    const throughputMs = throughputMsOf(s);
+                    const q = s.quota;
+                    const qChips =
+                      q && !q.pending
+                        ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, "周")].filter(Boolean)
+                        : [];
+                    return (
+                      <button
+                        key={run.id}
+                        type="button"
+                        onClick={() => setSelectedJobId(run.id)}
+                        className={`flex flex-col gap-1.5 rounded-xl border px-4 py-3 text-left transition ${
+                          active
+                            ? "border-main bg-main-soft/60"
+                            : "border-line bg-panel hover:border-main/60 hover:bg-sunk/40"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-ink">{run.projectTitle || "未命名作品"}</span>
+                          <span className="whitespace-nowrap rounded-full bg-main-soft px-2 py-0.5 text-[11px] font-bold text-main">
+                            {formatKindLabel(s.kind)}
+                          </span>
+                          <span
+                            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                              state.tone === "ok"
+                                ? "bg-ok-soft text-ok"
+                                : state.tone === "accent"
+                                  ? "bg-accent-soft text-accent-ink"
+                                  : state.tone === "warn"
+                                    ? "bg-warn-soft text-ink"
+                                    : "bg-sunk text-ink2"
+                            }`}
+                          >
+                            {state.label}
+                          </span>
+                          <span className="flex-1" />
+                          <span className="whitespace-nowrap text-xs text-ink2 tabular-nums">{formatDateTime(run.createdAt)}</span>
+                        </div>
+
+                        {s.volumeName && (
+                          <div className="truncate text-xs text-ink2" title={s.volumeName}>
+                            {s.volumeName}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink2 tabular-nums">
+                          <span className="whitespace-nowrap">
+                            <strong className="text-ink">{s.completedPages}</strong>/{s.totalPages} 页
+                            {s.failedPages > 0 && <span className="ml-1 font-bold text-accent-ink">({s.failedPages} 失败)</span>}
+                          </span>
+                          <span className="whitespace-nowrap">
+                            {formatRunDuration(s.activeDurationMs)}
+                            {throughputMs ? ` · 均 ${(throughputMs / 1000).toFixed(1)} 秒/页` : ""}
+                          </span>
+                          <span>{formatTranslatorAndModel(s.translator, s.model)}</span>
+                        </div>
+
+                        {(hasTokens || q?.pending || qChips.length > 0) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink2 tabular-nums">
+                            {hasTokens && (
+                              <span>
+                                {formatTokens(s.usage.inputTokens)}
+                                {hitPct != null && hitPct > 0 ? ` (${hitPct}%缓存)` : ""} / {formatTokens(s.usage.outputTokens)}
+                              </span>
+                            )}
+                            {q?.pending ? (
+                              <span className="whitespace-nowrap text-main">同步额度中…</span>
+                            ) : qChips.length > 0 ? (
+                              <span className="whitespace-nowrap font-medium text-main">{qChips.join(" · ")}</span>
+                            ) : cost.kind === "estimated" && hasTokens ? (
+                              <span className="whitespace-nowrap font-medium text-ink">{cost.formatted}</span>
+                            ) : cost.kind === "subscription" && hasTokens ? (
+                              <span className="whitespace-nowrap text-main">{cost.label}</span>
+                            ) : null}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* Right detail pane */}
+        {selectedJobId && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-panel px-6 py-5">
+            {loadingDetail ? (
+              <div className="py-12 text-center text-sm text-ink2">正在读取本次运行详情…</div>
+            ) : detailError ? (
+              <div role="alert" className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent-ink">
+                读取运行详情失败：{detailError}
+              </div>
+            ) : detail ? (
+              <RunDetailView
+                detail={detail}
+                onBack={() => {
+                  setDetailExpanded(false);
+                  setSelectedJobId(null);
+                }}
+                expanded={detailExpanded}
+                onToggleExpand={() => setDetailExpanded((v) => !v)}
+                onOpenProject={(pid) => onOpenProject(pid)}
+                onJumpToPage={handleJumpToPage}
+                jobActive={jobActive}
+              />
+            ) : null}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const LiveQuotaGroupCard: React.FC<{ group: QuotaGroup }> = ({ group }) => {
+  const fiveHour = group.buckets.find((b) => b.window === "5h") ?? null;
+  const weekly = group.buckets.find((b) => b.window === "weekly") ?? null;
+  const title = group.id === "gemini" ? "Gemini 模型组" : group.id === "claude_gpt" ? "Claude / GPT 模型组" : group.name;
+
+  const renderBar = (label: string, bucket: typeof fiveHour) => {
+    if (!bucket) return null;
+    const pct = Math.max(0, Math.min(100, bucket.remainingPct));
+    const barColor = pct <= 15 ? "bg-accent" : pct <= 35 ? "bg-warn" : "bg-ok";
+    const reset = formatResetCountdown(bucket.resetTime);
+    return (
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-xs tabular-nums">
+          <span className="text-ink2">{label}</span>
+          <span className="font-bold text-ink">
+            剩余 {formatQuotaPct(pct)}
+            {reset && <span className="ml-1.5 font-normal text-ink2">· {reset}</span>}
+          </span>
+        </div>
+        <div className="h-2 w-full overflow-hidden rounded-full bg-sunk">
+          <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-bg px-3.5 py-3">
+      <div className="text-[13px] font-bold text-ink">{title}</div>
+      {renderBar("5 小时额度", fiveHour)}
+      {renderBar("周额度", weekly)}
+    </div>
+  );
+};
+
+const OverviewCard: React.FC<{ label: string; value: string; sub: string }> = ({ label, value, sub }) => (
+  <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-line bg-panel px-4 py-3">
+    <span className="text-xs text-ink2">{label}</span>
+    <span className="break-words text-lg font-bold text-ink tabular-nums">{value}</span>
+    <span className="break-words text-xs leading-relaxed text-ink2">{sub}</span>
+  </div>
+);
