@@ -22,6 +22,7 @@ from .qwen2 import Qwen2Translator, Qwen2BigTranslator
 from .groq import GroqTranslator
 from .gemini import GeminiTranslator
 from .gemini_2stage import Gemini2StageTranslator
+from .antigravity import AntigravityTranslator
 from .custom_openai import CustomOpenAiTranslator
 from ..config import Translator, TranslatorConfig, TranslatorChain
 from ..utils import Context
@@ -50,6 +51,7 @@ GPT_TRANSLATORS = {
     Translator.custom_openai: CustomOpenAiTranslator,
     Translator.gemini: GeminiTranslator,
     Translator.gemini_2stage: Gemini2StageTranslator,
+    Translator.antigravity: AntigravityTranslator,
 }
 
 
@@ -176,5 +178,7 @@ async def dispatch_batch(chain: TranslatorChain, batch_queries: List[List[str]],
 async def unload(key: Translator):
     for cache_key in [item for item in translator_cache if item[0] == key]:
         translator = translator_cache.pop(cache_key, None)
-        if isinstance(translator, OfflineTranslator):
+        if translator is not None and (
+            isinstance(translator, OfflineTranslator) or key == Translator.antigravity
+        ):
             await translator.unload()

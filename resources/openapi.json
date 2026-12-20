@@ -910,6 +910,80 @@
         "title": "TranslatorCheckSample",
         "type": "object"
       },
+      "TranslatorRuntimeStatusResponse": {
+        "properties": {
+          "authMode": {
+            "enum": [
+              "keychain",
+              "external_cli",
+              "none"
+            ],
+            "title": "Authmode",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "binaryPath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binarypath"
+          },
+          "defaultModel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Defaultmodel"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "loggedIn": {
+            "title": "Loggedin",
+            "type": "boolean"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "authMode",
+          "available",
+          "loggedIn",
+          "models"
+        ],
+        "title": "TranslatorRuntimeStatusResponse",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -2806,6 +2880,55 @@
           }
         },
         "summary": "Check Translator Connection"
+      }
+    },
+    "/v1/translators/{provider}/runtime-status": {
+      "get": {
+        "operationId": "translator_runtime_status_v1_translators__provider__runtime_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslatorRuntimeStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Translator Runtime Status"
       }
     },
     "/v1/volumes/{volume_id}": {

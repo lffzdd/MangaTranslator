@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FALLBACK_FONTS, type FontItem } from "@/config";
+import { FALLBACK_FONTS, isExternalCliProvider, type FontItem } from "@/config";
 import type { TranslationSettings } from "@/types";
 import type { StageId } from "@/pipeline/stages";
 import { ALL_ROWS, SETTING_GROUPS, changedKeys, type SettingRow } from "@/screens/settings/schema";
 import { SettingRowControl } from "@/screens/settings/SettingRowControl";
 import { backendHeaders, type BackendState } from "@/utils/backend";
-import { getAvailableModels } from "@/utils/modelService";
+import { getAvailableModels, refreshExternalCliModels } from "@/utils/modelService";
 
 export interface SettingChange {
   label: string;
@@ -55,8 +55,43 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
   /** The group of the step on view in the middle, marked while it stays there. */
   const [focused, setFocused] = useState<string | null>(null);
   const [fonts, setFonts] = useState<FontItem[]>(FALLBACK_FONTS);
+  const [cliModels, setCliModels] = useState<{ provider: string; models: string[]; busy: boolean; error: string | null }>(() => ({
+    provider: value.translator,
+    models: getAvailableModels(value.translator).models,
+    busy: false,
+    error: null,
+  }));
   const rootRef = useRef<HTMLDivElement>(null);
   const changed = changedKeys(value, baseline);
+
+  useEffect(() => {
+    setCliModels({
+      provider: value.translator,
+      models: getAvailableModels(value.translator).models,
+      busy: false,
+      error: null,
+    });
+  }, [value.translator]);
+
+  const refreshCliModels = async () => {
+    if (!isExternalCliProvider(value.translator) || backend.status !== "ready") return;
+    setCliModels((prev) => ({ ...prev, busy: true, error: null }));
+    try {
+      const { status, models } = await refreshExternalCliModels(backend, value.translator, true);
+      setCliModels({
+        provider: value.translator,
+        models,
+        busy: false,
+        error: status.loggedIn ? null : status.hint ?? "本机 CLI 未就绪",
+      });
+      if (models.length > 0 && !models.includes(value.llmModel ?? "")) {
+        const preferred = status.defaultModel && models.includes(status.defaultModel) ? status.defaultModel : models[0];
+        onChange("llmModel", preferred);
+      }
+    } catch (error) {
+      setCliModels((prev) => ({ ...prev, busy: false, error: error instanceof Error ? error.message : String(error) }));
+    }
+  };
 
   useEffect(() => {
     if (backend.status !== "ready") return;
@@ -137,7 +172,14 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
                       fonts={fonts}
                       models={
                         row.key === "llmModel"
-                          ? { models: getAvailableModels(value.translator).models, busy: false, error: null }
+                          ? isExternalCliProvider(value.translator)
+                            ? cliModels
+                            : { models: getAvailableModels(value.translator).models, busy: false, error: null }
+                          : undefined
+                      }
+                      onRefreshModels={
+                        row.key === "llmModel" && isExternalCliProvider(value.translator) && backend.status === "ready"
+                          ? () => void refreshCliModels()
                           : undefined
                       }
                       onChange={(next) => onChange(row.key, next)}

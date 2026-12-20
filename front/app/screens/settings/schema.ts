@@ -59,9 +59,12 @@ const opts = (
   values.map((v) => ({ value: String(v), label: label(String(v)) }));
 
 const usesLlm = (s: TranslationSettings) =>
-  ["deepseek", "gemini", "openai", "custom_openai", "groq"].includes(
+  ["deepseek", "gemini", "antigravity", "openai", "custom_openai", "groq"].includes(
     s.translator,
   );
+
+const supportsTemperature = (s: TranslationSettings) =>
+  usesLlm(s) && s.translator !== "antigravity";
 
 export const TRANSLATOR_OPTIONS: Option[] = (
   Object.keys(translatorLabels) as TranslatorKey[]
@@ -245,18 +248,18 @@ export const SETTING_GROUPS: SettingGroup[] = [
       {
         key: "llmModel",
         label: "模型名",
-        hint: "连上 Key 后会自动取到可用模型",
+        hint: "连上 Key 或检测本机 CLI 后会自动取到可用模型",
         control: { type: "model" },
         visible: usesLlm,
         keywords: "model",
-        help: "同一服务的不同模型：大模型更准更贵，lite / flash 类更快更便宜。",
+        help: "同一服务的不同模型：大模型更准更贵，lite / flash / helium-low 类更快更省配额。",
       },
       {
         key: "temperature",
         label: "温度",
         hint: "越高越有变化，越低越稳定",
         control: { type: "number", min: 0, max: 1, step: 0.05 },
-        visible: usesLlm,
+        visible: supportsTemperature,
         keywords: "temperature 随机",
         help: "控制译文的随机性。0.1–0.3 稳定、前后一致；调高会更有变化，也更容易乱译。",
       },

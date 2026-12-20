@@ -49,6 +49,13 @@ TRANSLATION_RATE_LIMIT_RETRIES = 3
 TRANSLATION_RATE_LIMIT_PAUSE = 5.0
 
 
+#: External CLI translators spawn local agent runtimes backed by consumer plan
+#: quotas; cap concurrent workers even when the user's global ceiling is higher.
+_EXTERNAL_CLI_CONCURRENCY_CAPS = {
+    "antigravity": 2,
+}
+
+
 class PipelineRunner:
     """One explicit stage-aware adapter around the existing translation core."""
 
@@ -353,11 +360,14 @@ class PipelineEngine:
 
     def translation_limiter(self, service: str, ceiling: int) -> Any:
         from server.admission import AdaptiveLimiter
+        normalized = service.strip().lower()
+        cap = _EXTERNAL_CLI_CONCURRENCY_CAPS.get(normalized)
+        effective_ceiling = min(ceiling, cap) if cap is not None else ceiling
         limiter = self._translation_limiters.get(service)
         if limiter is None:
-            limiter = self._translation_limiters[service] = AdaptiveLimiter(ceiling)
+            limiter = self._translation_limiters[service] = AdaptiveLimiter(effective_ceiling)
         else:
-            limiter.set_ceiling(ceiling)
+            limiter.set_ceiling(effective_ceiling)
         return limiter
 
     async def release_memory(self, *, models_idle_for: float | None = None, reason: str = "") -> dict[str, Any]:
@@ -429,6 +439,9 @@ class PipelineEngine:
         if self.stages:
             await asyncio.gather(*(stage.close() for stage in self.stages.values()), return_exceptions=True)
             self.stages.clear()
+        with contextlib.suppress(Exception):
+            from manga_translator.translators.antigravity_runtime import close_antigravity_runtime
+            await close_antigravity_runtime()
         self.started = False
 
     async def _reap_once(self) -> None:

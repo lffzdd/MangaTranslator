@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CredentialBinding, CredentialHandle, KeyProfileId } from "@/types";
 import { getTranslationReadiness } from "./SettingsContext";
+import { getTranslatorAuthMode, isExternalCliProvider, needsManagedKey } from "@/config";
 import { credentialFor } from "@/utils/credentials";
 
 const profileId = (value: string) => value as KeyProfileId;
@@ -51,6 +52,38 @@ describe("translation readiness", () => {
   it("lets the tuning lab rely on the engine default model", () => {
     expect(
       getTranslationReadiness("translate", "deepseek", handle("opaque-handle"), "", { requireModel: false }).canStart
+    ).toBe(true);
+  });
+
+  it("treats antigravity as external_cli without requiring a managed API key", () => {
+    expect(needsManagedKey("antigravity")).toBe(false);
+    expect(isExternalCliProvider("antigravity")).toBe(true);
+    expect(getTranslatorAuthMode("antigravity")).toBe("external_cli");
+    expect(getTranslatorAuthMode("gemini")).toBe("keychain");
+    expect(getTranslatorAuthMode("offline")).toBe("none");
+
+    expect(
+      getTranslationReadiness("translate", "antigravity", null, "gemini-helium-low", {
+        cliStatus: { available: false, loggedIn: false, hint: "未检测到 agy" },
+      })
+    ).toEqual({ canStart: false, blockedReason: "未检测到 agy" });
+
+    expect(
+      getTranslationReadiness("translate", "antigravity", null, "gemini-helium-low", {
+        cliStatus: { available: true, loggedIn: false, hint: "请运行 agy login" },
+      })
+    ).toEqual({ canStart: false, blockedReason: "请运行 agy login" });
+
+    expect(
+      getTranslationReadiness("translate", "antigravity", null, "", {
+        cliStatus: { available: true, loggedIn: true, hint: null },
+      }).canStart
+    ).toBe(false);
+
+    expect(
+      getTranslationReadiness("translate", "antigravity", null, "gemini-helium-low", {
+        cliStatus: { available: true, loggedIn: true, hint: null },
+      }).canStart
     ).toBe(true);
   });
 });

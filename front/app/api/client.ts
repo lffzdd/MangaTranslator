@@ -340,6 +340,22 @@ export type PageRegions = components["schemas"]["PageRegionsResponse"];
 export type TextRegion = components["schemas"]["TextRegionResponse"];
 export type RegionPatch = components["schemas"]["RegionPatchPayload"];
 export type PageRenderResult = components["schemas"]["PageRenderResponse"];
+export type TranslatorRuntimeStatus = components["schemas"]["TranslatorRuntimeStatusResponse"];
+
+export async function fetchTranslatorRuntimeStatus(
+  backend: ReadyBackend,
+  provider: string,
+  refresh = false,
+): Promise<TranslatorRuntimeStatus> {
+  const query = refresh ? "?refresh=true" : "";
+  const response = await checked(
+    await fetch(`${backend.baseUrl}/v1/translators/${encodeURIComponent(provider)}/runtime-status${query}`, {
+      headers: headers(backend),
+      cache: "no-store",
+    }),
+  );
+  return response.json();
+}
 
 /** Intermediate files of a translated page (see the engine's steps route); null when not kept. */
 export type PageStep = "prepared" | "mask" | "base" | "db" | "candidates" | "fragments" | "crf" | "textmap";

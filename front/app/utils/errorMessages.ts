@@ -56,6 +56,31 @@ export function classifyTranslationError(rawMessage: string | null | undefined):
     };
   }
 
+  // 1b. Local external CLI (Antigravity `agy`) missing or not signed in
+  if (
+    normalized.includes("antigravity cli") ||
+    normalized.includes("agy login") ||
+    normalized.includes("未在本机检测到 antigravity") ||
+    normalized.includes("未在本机找到 `agy`")
+  ) {
+    const isRateLimit =
+      normalized.includes("429") || normalized.includes("rate limit") || normalized.includes("quota") || normalized.includes("限流");
+    if (!isRateLimit) {
+      const isMissing = normalized.includes("未在本机检测到") || normalized.includes("未在本机找到");
+      return {
+        category: "auth",
+        title: isMissing ? "未检测到本机 Antigravity CLI" : "本机 Antigravity CLI 未登录",
+        message: isMissing
+          ? "未在本机找到 `agy` 命令，无法使用 Antigravity CLI 翻译。"
+          : "本机 Antigravity CLI 尚未登录或会话已失效，请先在终端完成登录。",
+        hint: isMissing
+          ? "请先安装 Antigravity CLI 并在终端执行 `agy login`，再到「翻译参数」点击刷新检测。"
+          : "请在终端运行 `agy login` 登录账号后，再重试失败页或点击测试连接。",
+        action: null,
+      };
+    }
+  }
+
   // 2. Authentication / API key / credential handle mismatch or expiry
   if (
     normalized.includes("401") ||

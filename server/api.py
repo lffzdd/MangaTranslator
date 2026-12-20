@@ -132,6 +132,17 @@ class TranslatorCheckResponse(BaseModel):
     sample: TranslatorCheckSample | None
 
 
+class TranslatorRuntimeStatusResponse(BaseModel):
+    provider: str
+    authMode: Literal["keychain", "external_cli", "none"]
+    available: bool
+    loggedIn: bool
+    binaryPath: str | None = None
+    models: list[str]
+    defaultModel: str | None = None
+    hint: str | None = None
+
+
 class RetryJobPayload(BaseModel):
     credentialHandle: str | None = None
 
@@ -261,6 +272,11 @@ def create_app(
 ) -> FastAPI:
     data_root = (data_dir or Path(os.getenv("MANGA_TRANSLATOR_DATA_DIR", "./.local-data"))).resolve()
     models = (model_dir or data_root / "models").resolve()
+    from manga_translator.translators.antigravity_runtime import (
+        close_antigravity_runtime,
+        configure_antigravity_sandbox,
+    )
+    configure_antigravity_sandbox(data_root / "agy-sandbox")
     storage = Storage(data_root)
     vault = CredentialVault(nonce)
     with _LOG_LOCK:
@@ -277,6 +293,7 @@ def create_app(
         async with AsyncExitStack() as cleanup:
             cleanup.callback(storage.close)
             cleanup.callback(vault.clear)
+            cleanup.push_async_callback(close_antigravity_runtime)
             if hasattr(runner, "close"):
                 cleanup.push_async_callback(runner.close)
             cleanup.push_async_callback(jobs.shutdown)
@@ -373,6 +390,15 @@ def create_app(
             return await check_translator(payload.config, payload.credentialHandle, vault, payload.text or SAMPLE_TEXT)
         except TranslatorCheckError as error:
             raise HTTPException(422, detail=vault.diagnostic(error)) from error
+
+    @app.get("/v1/translators/{provider}/runtime-status", response_model=TranslatorRuntimeStatusResponse)
+    async def translator_runtime_status(provider: str, refresh: bool = False):
+        normalized = provider.strip().lower()
+        if normalized == "antigravity":
+            from manga_translator.translators.antigravity_runtime import probe_antigravity_runtime
+            status = await probe_antigravity_runtime(force=refresh)
+            return status.to_api_dict()
+        raise _not_found("translator runtime", provider)
 
     @app.post("/v1/benchmark/diagnose")
     async def benchmark_diagnose(payload: dict[str, Any]):

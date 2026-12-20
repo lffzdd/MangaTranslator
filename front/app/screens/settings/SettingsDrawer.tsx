@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSettings } from "@/context/SettingsContext";
-import { DEFAULT_RECOMMENDED_SETTINGS, FALLBACK_FONTS, languageOptions, needsManagedKey, type FontItem } from "@/config";
+import {
+  DEFAULT_RECOMMENDED_SETTINGS,
+  FALLBACK_FONTS,
+  isExternalCliProvider,
+  languageOptions,
+  needsManagedKey,
+  type FontItem,
+} from "@/config";
 import { KeyManagerModal } from "@/components/KeyManagerModal";
 import { RulesManagerModal } from "@/components/RulesManagerModal";
 import type { KeyProvider } from "@/components/KeyManagerModal/types";
@@ -8,7 +15,9 @@ import type { PipelineMode, PresetProfile, TranslationSettings, TranslatorKey } 
 import { backendHeaders, listKeyProfiles, type BackendState } from "@/utils/backend";
 import { MachineAdvice } from "./MachineAdvice";
 import { addUserPreset, deleteUserPreset, loadUserPresets, updateUserPreset, USER_PRESETS_CHANGED_EVENT } from "@/utils/userPresets";
-import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
+import { getAvailableModels, refreshProviderModels, resolveModelForProvider } from "@/utils/modelService";
+import { friendlyTranslationError } from "@/utils/errorMessages";
+import { buildConfigPayload } from "@/utils/translationConfig";
 import { Button } from "@/ui/Button";
 import { Select } from "@/ui/Select";
 import type { StageId } from "@/pipeline/stages";
@@ -58,6 +67,7 @@ interface ProviderChoice {
 const PROVIDERS: ProviderChoice[] = [
   { key: "deepseek", name: "DeepSeek", note: "中文质量好，价格低" },
   { key: "gemini", name: "Gemini", note: "Google 的模型，免费额度够试用" },
+  { key: "antigravity", name: "Antigravity CLI", note: "复用本机 agy 订阅，不用填 Key" },
   { key: "custom_openai", name: "OpenAI 兼容", note: "自己填地址，例如本地模型或中转" },
   { key: "offline", name: "离线引擎", note: "不需要 Key，在本机翻译，质量较低" },
 ];
@@ -72,7 +82,15 @@ function loadView(): DrawerView {
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTitle, intent, onExplainStage, onClose }) => {
   const panel = useResizablePanel({ storageKey: "manga_studio_settings_width", defaultWidth: 560, min: 460, max: 900, edge: "left" });
-  const { currentSettings, applyPreset, activeBinding, activeKeyProfileId, onUseKey } = useSettings();
+  const {
+    currentSettings,
+    applyPreset,
+    activeBinding,
+    activeKeyProfileId,
+    onUseKey,
+    cliRuntimeStatus,
+    refreshCliRuntimeStatus,
+  } = useSettings();
   const ready = backend.status === "ready" ? backend : null;
 
   const [draft, setDraft] = useState<TranslationSettings>(currentSettings);
@@ -93,6 +111,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const [cliProbing, setCliProbing] = useState(false);
+  const [cliCheck, setCliCheck] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cliChecking, setCliChecking] = useState(false);
   const [modelList, setModelList] = useState<{ provider: string; models: string[]; busy: boolean; error: string | null }>(() => ({
     provider: currentSettings.translator,
     models: getAvailableModels(currentSettings.translator).models,
@@ -101,6 +122,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   }));
   const bodyRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const draftTranslatorRef = useRef<TranslatorKey>(draft.translator);
+  draftTranslatorRef.current = draft.translator;
 
   const setView = (next: DrawerView) => {
     setViewState(next);
@@ -142,6 +165,42 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     void refreshKeyCounts();
   }, [refreshKeyCounts]);
 
+  const probeCliProvider = useCallback(
+    async (provider: string, force = false) => {
+      if (!ready || !isExternalCliProvider(provider)) return null;
+      setCliProbing(true);
+      try {
+        const status = await refreshCliRuntimeStatus(provider, force);
+        if (status && status.models.length > 0 && draftTranslatorRef.current === provider) {
+          setModelList({ provider, models: status.models, busy: false, error: null });
+          const preferred =
+            status.defaultModel && status.models.includes(status.defaultModel) ? status.defaultModel : status.models[0];
+          setDraft((prev) =>
+            prev.translator !== provider || (prev.llmModel && status.models.includes(prev.llmModel))
+              ? prev
+              : { ...prev, llmModel: preferred ?? "" },
+          );
+        }
+        return status;
+      } catch (error) {
+        if (draftTranslatorRef.current === provider) {
+          setModelList((prev) => ({ ...prev, busy: false, error: error instanceof Error ? error.message : String(error) }));
+        }
+        return null;
+      } finally {
+        setCliProbing(false);
+      }
+    },
+    [ready, refreshCliRuntimeStatus],
+  );
+
+  useEffect(() => {
+    if (!ready) return;
+    void probeCliProvider("antigravity", false);
+    // Probe once when the drawer opens with a ready backend.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
   // Remediation links open the drawer at the right place.
   useEffect(() => {
     if (!intent) return;
@@ -164,6 +223,31 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
 
   const refreshModels = async () => {
     const provider = draft.translator;
+    if (isExternalCliProvider(provider)) {
+      if (!ready) {
+        setModelList((prev) => ({ ...prev, error: "本地引擎尚未就绪，暂时无法检测本机 CLI" }));
+        return;
+      }
+      setModelList((prev) => ({ ...prev, busy: true, error: null }));
+      try {
+        const status = await refreshCliRuntimeStatus(provider, true);
+        if (!status) {
+          setModelList((prev) => ({ ...prev, busy: false, error: "无法获取本机 CLI 状态" }));
+          return;
+        }
+        if (!status.available || !status.loggedIn || status.models.length === 0) {
+          setModelList({ provider, models: status.models, busy: false, error: status.hint ?? "本机 CLI 未就绪" });
+          return;
+        }
+        setModelList({ provider, models: status.models, busy: false, error: null });
+        const preferred =
+          status.defaultModel && status.models.includes(status.defaultModel) ? status.defaultModel : status.models[0];
+        setDraft((prev) => (prev.llmModel && status.models.includes(prev.llmModel) ? prev : { ...prev, llmModel: preferred ?? "" }));
+      } catch (error) {
+        setModelList((prev) => ({ ...prev, busy: false, error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
     const profileId = activeBinding?.provider === provider ? activeBinding.profileId : null;
     if (!profileId) {
       setModelList((prev) => ({ ...prev, error: "先为这个服务连上一个 Key" }));
@@ -179,6 +263,38 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     }
   };
 
+  const runCliCheck = async () => {
+    if (!ready) {
+      setCliCheck({ ok: false, text: "本地引擎还没连上。" });
+      return;
+    }
+    setCliChecking(true);
+    setCliCheck(null);
+    try {
+      const config = buildConfigPayload(draft);
+      const res = await fetch(`${ready.baseUrl}/v1/translators/check`, {
+        method: "POST",
+        headers: { ...backendHeaders(ready), "Content-Type": "application/json" },
+        body: JSON.stringify({ config, credentialHandle: null }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCliCheck({ ok: false, text: String(data.detail ?? `HTTP ${res.status}`) });
+      } else if (data.ok) {
+        setCliCheck({
+          ok: true,
+          text: `连接成功 · ${data.latencyMs} ms · 试译「${data.sample.source}」→「${data.sample.translation}」`,
+        });
+      } else {
+        setCliCheck({ ok: false, text: friendlyTranslationError(String(data.error ?? "测试失败")) });
+      }
+    } catch (error) {
+      setCliCheck({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setCliChecking(false);
+    }
+  };
+
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...userPresets], [userPresets]);
   const basePreset = allPresets.find((p) => p.id === basePresetId) ?? BUILTIN_PRESETS[0];
   const baseline = useMemo<Partial<TranslationSettings>>(() => ({ ...DEFAULT_RECOMMENDED_SETTINGS, ...basePreset.settings }), [basePreset]);
@@ -189,14 +305,53 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   );
   const matchingPreset = allPresets.find((p) => presetMatchesSettings(p, draft));
 
-  const update = <K extends SettingKey>(key: K, value: TranslationSettings[K]) => setDraft((prev) => ({ ...prev, [key]: value }));
+  const selectTranslator = (nextProvider: TranslatorKey) => {
+    setCliCheck(null);
+    const cliStatus = isExternalCliProvider(nextProvider) ? cliRuntimeStatus[nextProvider] : null;
+    const nextModel = resolveModelForProvider(nextProvider, undefined, cliStatus?.models, cliStatus?.defaultModel);
+    setDraft((prev) => ({
+      ...prev,
+      translator: nextProvider,
+      llmModel: nextModel,
+    }));
+    if (isExternalCliProvider(nextProvider) && !cliStatus?.models.length) {
+      void probeCliProvider(nextProvider, false);
+    }
+  };
+
+  const update = <K extends SettingKey>(key: K, value: TranslationSettings[K]) => {
+    if (key === "translator") {
+      selectTranslator(value as TranslatorKey);
+      return;
+    }
+    setDraft((prev) => ({ ...prev, [key]: value }));
+  };
 
   const pickPreset = (preset: PresetProfile) => {
-    setDraft((prev) => ({ ...prev, ...preset.settings }));
+    setDraft((prev) => {
+      const next = { ...prev, ...preset.settings };
+      if (preset.settings.translator && preset.settings.translator !== prev.translator) {
+        const cliStatus = isExternalCliProvider(preset.settings.translator)
+          ? cliRuntimeStatus[preset.settings.translator]
+          : null;
+        next.llmModel = resolveModelForProvider(
+          preset.settings.translator,
+          preset.settings.llmModel,
+          cliStatus?.models,
+          cliStatus?.defaultModel,
+        );
+      }
+      return next;
+    });
     setBasePresetId(preset.id);
   };
 
-  const resetAll = () => setDraft((prev) => ({ ...prev, ...baseline }));
+  const resetAll = () =>
+    setDraft((prev) => {
+      const next = { ...prev, ...baseline };
+      next.llmModel = resolveModelForProvider(next.translator, next.llmModel);
+      return next;
+    });
 
   const save = () => {
     applyPreset(draft);
@@ -237,6 +392,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
   };
 
   const keyStatus = (provider: TranslatorKey): { text: string; tone: "ok" | "warn" | "plain" } => {
+    if (isExternalCliProvider(provider)) {
+      if (cliProbing && !cliRuntimeStatus[provider]) return { text: "检测中…", tone: "plain" };
+      const status = cliRuntimeStatus[provider];
+      if (!status) return { text: ready ? "点此检测" : "等待引擎", tone: "plain" };
+      if (!status.available) return { text: "未安装 agy", tone: "plain" };
+      if (!status.loggedIn) return { text: "未登录 agy", tone: "warn" };
+      return {
+        text: status.models.length > 0 ? `本机就绪 · ${status.models.length} 模型` : "本机就绪",
+        tone: "ok",
+      };
+    }
     if (!needsManagedKey(provider)) return { text: "不需要 Key", tone: "plain" };
     if (activeBinding && activeBinding.provider === provider) return { text: `已连接 · ${activeBinding.label}`, tone: "ok" };
     const count = keyCounts[provider] ?? 0;
@@ -400,7 +566,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                             }`}
                           >
                             <button
-                              onClick={() => update("translator", p.key)}
+                              onClick={() => selectTranslator(p.key)}
                               aria-pressed={active}
                               className="flex min-w-0 flex-1 items-center gap-3 text-left"
                             >
@@ -408,7 +574,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                 aria-hidden
                                 className={`h-4 w-4 shrink-0 rounded-full border-2 ${active ? "border-main bg-main shadow-[inset_0_0_0_3px_var(--c-panel)]" : "border-line"}`}
                               />
-                              <span className="w-[104px] shrink-0 text-[15px] font-bold">{p.name}</span>
+                              <span className="w-[116px] shrink-0 text-[15px] font-bold">{p.name}</span>
                               <span className="min-w-0 flex-1 truncate text-[13px] text-ink2">{p.note}</span>
                             </button>
                             {needsManagedKey(p.key) ? (
@@ -424,6 +590,26 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                               >
                                 {status.text}
                               </button>
+                            ) : isExternalCliProvider(p.key) ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void probeCliProvider(p.key, true).then((next) => {
+                                    if (next?.loggedIn) setFlash(`已检测到本机 Antigravity CLI（${next.models.length} 个模型）`);
+                                    else if (next?.hint) setFlash(next.hint);
+                                  });
+                                }}
+                                disabled={cliProbing || !ready}
+                                className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${
+                                  status.tone === "ok"
+                                    ? "bg-ok-soft text-ok"
+                                    : status.tone === "warn"
+                                      ? "bg-accent-soft text-accent-ink"
+                                      : "bg-sunk text-ink2"
+                                } hover:underline disabled:opacity-60`}
+                              >
+                                {cliProbing ? "检测中…" : status.text}
+                              </button>
                             ) : (
                               <span className="shrink-0 rounded-full bg-sunk px-2.5 py-1 text-xs text-ink2">{status.text}</span>
                             )}
@@ -433,6 +619,58 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                       {!PROVIDERS.some((p) => p.key === draft.translator) && (
                         <p className="text-[13px] text-ink2">现在用的是其它服务（{draft.translator}），在「高级」里可以改。</p>
                       )}
+                      {isExternalCliProvider(draft.translator) && (() => {
+                        const cliStatus = cliRuntimeStatus[draft.translator];
+                        const cliModels = cliStatus?.models.length ? cliStatus.models : modelList.models;
+                        return (
+                          <div className="mt-1 flex flex-col gap-2.5 rounded-xl border border-line bg-sunk/60 px-4 py-3 text-[13px]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-ink">本机 Antigravity CLI 模型</span>
+                              <div className="min-w-[180px] flex-1">
+                                <Select
+                                  size="sm"
+                                  aria-label="Antigravity 模型"
+                                  value={draft.llmModel || cliStatus?.defaultModel || ""}
+                                  placeholder="点击检测获取可用模型"
+                                  allowCustom
+                                  onChange={(next) => update("llmModel", next)}
+                                  options={[
+                                    ...(draft.llmModel && !cliModels.includes(draft.llmModel)
+                                      ? [{ value: draft.llmModel, label: draft.llmModel }]
+                                      : []),
+                                    ...cliModels.map((m) => ({ value: m, label: m })),
+                                  ]}
+                                />
+                              </div>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => void runCliCheck()}
+                                disabled={cliChecking || !ready || (cliStatus ? !cliStatus.loggedIn : false)}
+                              >
+                                {cliChecking ? "测试中…" : "测试连接"}
+                              </Button>
+                            </div>
+                            {cliStatus?.hint ? (
+                              <p className="text-xs leading-relaxed text-accent-ink">{cliStatus.hint}</p>
+                            ) : (
+                              <p className="text-xs leading-relaxed text-ink2">
+                                使用本机已登录的 <code>agy</code> 订阅会话（自动启用极简无工具沙箱，单页低开销，并发上限 2）。
+                              </p>
+                            )}
+                            {cliCheck && (
+                              <div
+                                role={cliCheck.ok ? "status" : "alert"}
+                                className={`select-text rounded-lg px-3 py-2 text-xs ${
+                                  cliCheck.ok ? "bg-ok-soft text-ok" : "bg-accent-soft text-accent-ink"
+                                }`}
+                              >
+                                {cliCheck.text}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </Section>
                 </>

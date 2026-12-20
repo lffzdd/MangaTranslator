@@ -699,6 +699,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/translators/{provider}/runtime-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Translator Runtime Status */
+        get: operations["translator_runtime_status_v1_translators__provider__runtime_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/volumes/{volume_id}": {
         parameters: {
             query?: never;
@@ -1026,6 +1043,28 @@ export interface components {
             source: string;
             /** Translation */
             translation: string;
+        };
+        /** TranslatorRuntimeStatusResponse */
+        TranslatorRuntimeStatusResponse: {
+            /**
+             * Authmode
+             * @enum {string}
+             */
+            authMode: "keychain" | "external_cli" | "none";
+            /** Available */
+            available: boolean;
+            /** Binarypath */
+            binaryPath?: string | null;
+            /** Defaultmodel */
+            defaultModel?: string | null;
+            /** Hint */
+            hint?: string | null;
+            /** Loggedin */
+            loggedIn: boolean;
+            /** Models */
+            models: string[];
+            /** Provider */
+            provider: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -2455,6 +2494,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranslatorCheckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translator_runtime_status_v1_translators__provider__runtime_status_get: {
+        parameters: {
+            query?: {
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslatorRuntimeStatusResponse"];
                 };
             };
             /** @description Validation Error */

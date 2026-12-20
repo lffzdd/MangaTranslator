@@ -629,7 +629,7 @@ export const App: React.FC = () => {
   }, [backend]);
 
   return (
-    <SettingsProvider backendSessionKey={backendSessionKey}>
+    <SettingsProvider backendSessionKey={backendSessionKey} backend={backend.status === "ready" ? backend : null}>
       <AppContent backend={backend} setBackend={setBackend} />
     </SettingsProvider>
   );

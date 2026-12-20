@@ -194,22 +194,29 @@ async def generate_ai_diagnosis(
     if system_info is None:
         system_info = get_system_info()
 
-    # If no LLM credentials available or offline, return heuristic diagnosis directly
-    if not credential_vault or not credential_handle or not translator_key:
+    provider = str(translator_key or "").strip().lower()
+    is_external_cli = provider == "antigravity"
+
+    # External CLI providers use their own local session; cloud API providers require a mounted key.
+    if not provider:
+        return _heuristic_fallback(metrics, system_info, "未提供可用的云端凭据，跳过了大模型诊断")
+    if not is_external_cli and (not credential_vault or not credential_handle):
         return _heuristic_fallback(metrics, system_info, "未提供可用的云端凭据，跳过了大模型诊断")
 
-    provider = str(translator_key).strip().lower()
-    llm_providers = {"openai", "chatgpt", "gemini", "deepseek", "groq", "custom_openai"}
+    llm_providers = {"openai", "chatgpt", "gemini", "deepseek", "groq", "custom_openai", "antigravity"}
     if provider not in llm_providers:
         return _heuristic_fallback(metrics, system_info, f"引擎 '{provider}' 不提供大模型诊断能力")
 
-    try:
-        credential = credential_vault.resolve(credential_handle, provider)
-    except Exception as error:
-        return _heuristic_fallback(metrics, system_info, f"凭据不可用（{credential_vault.diagnostic(error)}）")
+    credential = None
+    if not is_external_cli:
+        assert credential_vault is not None
+        try:
+            credential = credential_vault.resolve(credential_handle, provider)
+        except Exception as error:
+            return _heuristic_fallback(metrics, system_info, f"凭据不可用（{credential_vault.diagnostic(error)}）")
 
-    if not credential or not credential.secret:
-        return _heuristic_fallback(metrics, system_info, "凭据为空，无法调用云端模型")
+        if not credential or not credential.secret:
+            return _heuristic_fallback(metrics, system_info, "凭据为空，无法调用云端模型")
 
     # Formulate structured prompt
     heuristic = generate_heuristic_diagnosis(metrics, system_info)
@@ -277,6 +284,7 @@ async def generate_ai_diagnosis(
         elif provider == "gemini":
             from google import genai
 
+            assert credential is not None
             model_name = metrics.get("model") or "gemini-flash-lite-latest"
             with genai.Client(api_key=credential.secret) as client:
                 async with client.aio as aio:
@@ -285,6 +293,19 @@ async def generate_ai_diagnosis(
                         contents=prompt,
                     )
                     ai_response_text = response.text or ""
+
+        elif provider == "antigravity":
+            from manga_translator.translators.antigravity_runtime import get_antigravity_pool
+            from manga_translator.translators.keys import ANTIGRAVITY_MODEL
+
+            model_name = str(metrics.get("model") or ANTIGRAVITY_MODEL or "gemini-helium-low").strip()
+            result, _ = await get_antigravity_pool().run_turn(
+                model=model_name,
+                system_prompt="You are a professional system performance advisor for a manga translation engine. Respond in concise Markdown.",
+                prompt=prompt,
+                timeout=35.0,
+            )
+            ai_response_text = result.text or ""
 
         if ai_response_text.strip():
             return {
@@ -295,7 +316,8 @@ async def generate_ai_diagnosis(
             }
     except Exception as exc:
         # If AI call errors (network, auth, timeout), seamlessly fallback to heuristics with notice
-        message = credential_vault.diagnostic(exc)
+        from server.redaction import redact
+        message = credential_vault.diagnostic(exc) if credential_vault is not None else redact(str(exc) or type(exc).__name__)
         heuristic["aiError"] = message
         heuristic["fallbackReason"] = f"云端模型调用失败（{message}）"
         heuristic["report"] += "\n\n> ℹ️ *注：云端大模型诊断由于网络或接口原因未响应，已自动切换为内置专家启发式诊断。*"

@@ -33,8 +33,8 @@ import type { LabRequest } from "./PlaygroundView";
 import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
 import { ENGINE_STAGE, STAGE_ORDER, STOP_STAGES, firstAffectedStage, stageOfPhase, RUN_STEPS } from "./trialStages";
 import { credentialFor } from "@/utils/credentials";
-import { getAvailableModels } from "@/utils/modelService";
-import { needsManagedKey } from "@/config";
+import { resolveModelForProvider } from "@/utils/modelService";
+import { isExternalCliProvider, needsManagedKey } from "@/config";
 import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { volumeLabel } from "@/utils/volumeLabel";
@@ -171,7 +171,7 @@ interface SinglePageLabProps {
 export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request, backend, projects, activeProjectId }) => {
   // Shared by both lab tabs, so switching tabs keeps the same layout.
   const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
-  const { currentSettings, activeKeyProfileId } = useSettings();
+  const { currentSettings, activeKeyProfileId, cliRuntimeStatus, refreshCliRuntimeStatus } = useSettings();
 
   // Every setting of a trial lives here, starting from 翻译参数 or a preset.
   // Experimenting must never change a project's settings; keep a result with 存为预设.
@@ -201,6 +201,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     const settings: TranslationSettings = preset
       ? { ...currentSettings, ...preset.settings, activeKeyProfileId: currentSettings.activeKeyProfileId }
       : { ...currentSettings };
+    if (preset?.settings.translator && preset.settings.translator !== currentSettings.translator) {
+      const status = isExternalCliProvider(preset.settings.translator) ? cliRuntimeStatus[preset.settings.translator] : null;
+      settings.llmModel = resolveModelForProvider(
+        preset.settings.translator,
+        preset.settings.llmModel,
+        status?.models,
+        status?.defaultModel,
+      );
+    }
     setBaseline({ id: preset?.id ?? "current", name: preset?.name ?? "当前翻译参数", settings });
     setTrial(settings);
     if (settings.translator !== trial.translator) setTrialCredential(null);
@@ -211,18 +220,35 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       const next = { ...current, [key]: value } as TranslationSettings;
       if (key === "translator") {
         // A key and a model name both belong to one provider.
-        const models = getAvailableModels(value as TranslatorKey).models;
-        if (!models.includes(next.llmModel ?? "")) next.llmModel = models[0] ?? "";
+        const target = value as TranslatorKey;
+        const status = isExternalCliProvider(target) ? cliRuntimeStatus[target] : null;
+        next.llmModel = resolveModelForProvider(target, undefined, status?.models, status?.defaultModel);
       }
       return next;
     });
     if (key === "translator") setTrialCredential(null);
   };
 
+  useEffect(() => {
+    if (!isExternalCliProvider(trialTranslator)) return;
+    const status = cliRuntimeStatus[trialTranslator];
+    if (status?.models.length) {
+      const nextModel = resolveModelForProvider(trialTranslator, trialModel, status.models, status.defaultModel);
+      if (nextModel && nextModel !== trialModel) {
+        setTrial((current) => (current.translator === trialTranslator ? { ...current, llmModel: nextModel } : current));
+      }
+      return;
+    }
+    if (backend.status === "ready" && !status) {
+      void refreshCliRuntimeStatus(trialTranslator, false).catch(() => undefined);
+    }
+  }, [backend.status, trialTranslator, trialModel, cliRuntimeStatus, refreshCliRuntimeStatus]);
+
   const trialCredentialHandle = credentialFor(trialCredential, trialTranslator);
   const trialReadiness = getTranslationReadiness(pipelineMode, trialTranslator, trialCredentialHandle, trialModel, {
     requireModel: false,
     locationLabel: "左侧参数",
+    cliStatus: isExternalCliProvider(trialTranslator) ? cliRuntimeStatus[trialTranslator] ?? null : null,
   });
 
   // Source image selection

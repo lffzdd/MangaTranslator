@@ -35,6 +35,10 @@ CAIYUN_TOKEN = ''
 GEMINI_API_KEY = ''
 GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-flash-latest')
 
+# Antigravity local CLI (`agy`)
+ANTIGRAVITY_CLI_BIN = os.getenv('ANTIGRAVITY_CLI_BIN', 'agy')
+ANTIGRAVITY_MODEL = os.getenv('ANTIGRAVITY_MODEL', 'gemini-helium-low')
+
 # deepseek
 DEEPSEEK_API_KEY = ''
 DEEPSEEK_API_BASE  = os.getenv('DEEPSEEK_API_BASE', 'https://api.deepseek.com')

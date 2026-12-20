@@ -79,6 +79,7 @@ export type TranslatorKey =
   | "deepseek"  
   | "groq"  
   | "gemini"  
+  | "antigravity"
   | "custom_openai"  
   | "nllb"  
   | "nllb_big"  
@@ -104,6 +105,7 @@ export const validTranslators: TranslatorKey[] = [
   "deepseek",  
   "groq",  
   "gemini",  
+  "antigravity",
   "custom_openai",  
   "nllb",  
   "nllb_big",  

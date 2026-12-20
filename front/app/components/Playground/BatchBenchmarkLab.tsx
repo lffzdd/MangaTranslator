@@ -11,8 +11,8 @@ import type { BackendState } from "@/utils/backend";
 import type { ComicProject, CredentialBinding, PresetProfile, ProjectVolume, QueuedFile, TranslationSettings } from "@/types";
 import { cloneLabPages, commandJob, createTranslationJob, fetchPageBlob, removePage, streamJobEvents, type ReadyBackend } from "@/api/client";
 import { credentialFor } from "@/utils/credentials";
-import { getAvailableModels } from "@/utils/modelService";
-import { needsManagedKey } from "@/config";
+import { getAvailableModels, resolveModelForProvider } from "@/utils/modelService";
+import { isExternalCliProvider, needsManagedKey } from "@/config";
 import { loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 import { volumeLabel } from "@/utils/volumeLabel";
 import { buildConfigPayload } from "@/utils/translationConfig";
@@ -72,7 +72,7 @@ interface Source {
 export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, projects, activeProjectId, onOpenInSingle }) => {
   // Shared by both lab tabs, so switching tabs keeps the same layout.
   const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
-  const { currentSettings, activeKeyProfileId, setMaxConcurrency, setVramProfile } = useSettings();
+  const { currentSettings, activeKeyProfileId, setMaxConcurrency, setVramProfile, cliRuntimeStatus, refreshCliRuntimeStatus } = useSettings();
 
   // ---- Which pages -------------------------------------------------------
   const defaultProjectId = activeProjectId || projects.find((p) => (p.pageCount || 0) > 0)?.id || projects[0]?.id || "";
@@ -179,12 +179,22 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
   const sources = useMemo<Source[]>(
     () => [
       { id: "work", label: `作品「${project?.title ?? "未选"}」现在的参数`, settings: workSettings },
-      ...[...BUILTIN_PRESETS, ...userPresets].map((preset) => ({
-        id: `preset:${preset.id}`,
-        label: preset.name,
-        hint: "预设",
-        settings: { ...workSettings, ...preset.settings, activeKeyProfileId: workSettings.activeKeyProfileId },
-      })),
+      ...[...BUILTIN_PRESETS, ...userPresets].map((preset) => {
+        const merged: TranslationSettings = {
+          ...workSettings,
+          ...preset.settings,
+          activeKeyProfileId: workSettings.activeKeyProfileId,
+        };
+        if (preset.settings.translator && preset.settings.translator !== workSettings.translator) {
+          merged.llmModel = resolveModelForProvider(preset.settings.translator, preset.settings.llmModel);
+        }
+        return {
+          id: `preset:${preset.id}`,
+          label: preset.name,
+          hint: "预设",
+          settings: merged,
+        };
+      }),
       ...labVersions.map((v) => ({
         ...v,
         settings: { ...workSettings, ...v.settings, activeKeyProfileId: workSettings.activeKeyProfileId },
@@ -204,11 +214,27 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
   const changes = useMemo(() => describeChanges(trial, source.settings), [trial, source]);
   const changed = useMemo(() => changedKeys(trial, source.settings), [trial, source]);
 
+  useEffect(() => {
+    if (!isExternalCliProvider(trial.translator)) return;
+    const status = cliRuntimeStatus[trial.translator];
+    if (status?.models.length) {
+      const nextModel = resolveModelForProvider(trial.translator, trial.llmModel, status.models, status.defaultModel);
+      if (nextModel && nextModel !== (trial.llmModel ?? "")) {
+        setTrial((current) => (current.translator === trial.translator ? { ...current, llmModel: nextModel } : current));
+      }
+      return;
+    }
+    if (backend.status === "ready" && !status) {
+      void refreshCliRuntimeStatus(trial.translator, false).catch(() => undefined);
+    }
+  }, [backend.status, trial.translator, trial.llmModel, cliRuntimeStatus, refreshCliRuntimeStatus]);
+
   const [trialCredential, setTrialCredential] = useState<CredentialBinding | null>(null);
   const credentialHandle = credentialFor(trialCredential, trial.translator);
   const readiness = getTranslationReadiness(trial.pipelineMode ?? "translate", trial.translator, credentialHandle, trial.llmModel ?? "", {
     requireModel: false,
     locationLabel: "左侧参数",
+    cliStatus: isExternalCliProvider(trial.translator) ? cliRuntimeStatus[trial.translator] ?? null : null,
   });
 
   // ---- Runs ----------------------------------------------------------------
@@ -688,11 +714,33 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
                   changed={changed.has(row.key)}
                   fonts={FALLBACK_FONTS}
                   models={
-                    row.key === "llmModel" ? { models: getAvailableModels(trial.translator).models, busy: false, error: null } : undefined
+                    row.key === "llmModel"
+                      ? {
+                          models:
+                            isExternalCliProvider(trial.translator) && cliRuntimeStatus[trial.translator]?.models.length
+                              ? cliRuntimeStatus[trial.translator]!.models
+                              : getAvailableModels(trial.translator).models,
+                          busy: false,
+                          error: null,
+                        }
+                      : undefined
+                  }
+                  onRefreshModels={
+                    row.key === "llmModel" && isExternalCliProvider(trial.translator) && backend.status === "ready"
+                      ? () => void refreshCliRuntimeStatus(trial.translator, true).catch(() => undefined)
+                      : undefined
                   }
                   onChange={(next) => {
                     if (isRunning) return;
-                    setTrial((current) => ({ ...current, [row.key]: next }) as TranslationSettings);
+                    setTrial((current) => {
+                      const updated = { ...current, [row.key]: next } as TranslationSettings;
+                      if (row.key === "translator") {
+                        const target = next as TranslationSettings["translator"];
+                        const status = isExternalCliProvider(target) ? cliRuntimeStatus[target] : null;
+                        updated.llmModel = resolveModelForProvider(target, undefined, status?.models, status?.defaultModel);
+                      }
+                      return updated;
+                    });
                     if (row.key === "translator") setTrialCredential(null);
                   }}
                   onReset={() => setTrial((current) => ({ ...current, [row.key]: source.settings[row.key] }) as TranslationSettings)}

@@ -16,8 +16,14 @@ import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY } from "@/utils/pipelineLimits"
 import { buildConfigPayload } from "@/utils/translationConfig";
 import { activateKeyProfile, listKeyProfiles, type KeyProfile } from "@/utils/backend";
 import { activeBindingFor, credentialFor, providerSearchOrder } from "@/utils/credentials";
-import { getAvailableModels, refreshProviderModels } from "@/utils/modelService";
-import { getTranslatorLabel, needsManagedKey, unsupportedCredentialReason } from "@/config";
+import {
+  getAvailableModels,
+  refreshExternalCliModels,
+  refreshProviderModels,
+  resolveModelForProvider,
+} from "@/utils/modelService";
+import { getTranslatorLabel, isExternalCliProvider, needsManagedKey, unsupportedCredentialReason } from "@/config";
+import type { ReadyBackend, TranslatorRuntimeStatus } from "@/api/client";
 import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
 
 export interface TranslationReadiness {
@@ -30,6 +36,8 @@ export interface ReadinessOptions {
   requireModel?: boolean;
   /** Where the key selector sits in the current view (default: "「翻译参数」"). */
   locationLabel?: string;
+  /** Latest runtime probe for external CLI providers (e.g. Antigravity `agy`). */
+  cliStatus?: Pick<TranslatorRuntimeStatus, "available" | "loggedIn" | "hint"> | null;
 }
 
 /**
@@ -51,6 +59,28 @@ export function getTranslationReadiness(
   const unsupported = unsupportedCredentialReason(translator);
   if (unsupported) {
     return { canStart: false, blockedReason: unsupported };
+  }
+  if (isExternalCliProvider(translator)) {
+    const cliStatus = options.cliStatus;
+    if (cliStatus && !cliStatus.available) {
+      return {
+        canStart: false,
+        blockedReason: cliStatus.hint || "未在本机检测到 Antigravity CLI（agy），请先安装并运行 `agy login`",
+      };
+    }
+    if (cliStatus && !cliStatus.loggedIn) {
+      return {
+        canStart: false,
+        blockedReason: cliStatus.hint || "本机 Antigravity CLI 尚未登录，请先在终端运行 `agy login`",
+      };
+    }
+    if ((options.requireModel ?? true) && !model.trim()) {
+      return {
+        canStart: false,
+        blockedReason: "请先在「翻译参数」检测本机 Antigravity CLI 并选择一个可用模型",
+      };
+    }
+    return { canStart: true, blockedReason: null };
   }
   if (!needsManagedKey(translator)) {
     return { canStart: true, blockedReason: null };
@@ -190,6 +220,8 @@ export interface SettingsContextType {
   inpaintingPrecision: InpaintPrecision;
   setInpaintingPrecision: (val: InpaintPrecision) => void;
   onUseKey: (binding: CredentialBinding | null) => void;
+  cliRuntimeStatus: Record<string, TranslatorRuntimeStatus | null>;
+  refreshCliRuntimeStatus: (provider: string, force?: boolean) => Promise<TranslatorRuntimeStatus | null>;
   buildTranslationConfig: (overrides?: TranslationConfigOverrides) => string;
   translationReadiness: TranslationReadiness;
 }
@@ -213,7 +245,8 @@ function stripOverrides(overrides: TranslationConfigOverrides): Partial<Translat
 export const SettingsProvider: React.FC<{
   children: React.ReactNode;
   backendSessionKey?: string | null;
-}> = ({ children, backendSessionKey = null }) => {
+  backend?: ReadyBackend | null;
+}> = ({ children, backendSessionKey = null, backend = null }) => {
   const [initialSettings] = useState<Partial<TranslationSettings>>(() => loadSettings());
 
   // Pipeline Mode
@@ -239,10 +272,15 @@ export const SettingsProvider: React.FC<{
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
   const [targetLanguage, setTargetLanguage] = useState(initialSettings.targetLanguage || "CHS");
   const [activeCredential, setActiveCredential] = useState<CredentialBinding | null>(null);
-  const [llmModel, setLlmModel] = useState(() => {
-    if (initialSettings.llmModel?.trim()) return initialSettings.llmModel;
-    return getAvailableModels(initialSettings.translator || "deepseek").models[0] || "";
-  });
+  const [cliRuntimeStatus, setCliRuntimeStatus] = useState<Record<string, TranslatorRuntimeStatus | null>>({});
+  const [llmModel, setLlmModel] = useState(() =>
+    resolveModelForProvider(initialSettings.translator || "deepseek", initialSettings.llmModel)
+  );
+  const translatorRef = useRef<TranslatorKey>(translator);
+  translatorRef.current = translator;
+  // When applyPreset sets both translator and an explicit valid model together,
+  // skip the translator-switch reset effect so the chosen model is preserved.
+  const presetModelAppliedRef = useRef(false);
 
   // Typography
   const [renderTextDirection, setRenderTextDirection] = useState(initialSettings.renderTextDirection || "auto");
@@ -484,9 +522,15 @@ export const SettingsProvider: React.FC<{
   useEffect(() => {
     if (lastTranslatorRef.current === translator) return;
     lastTranslatorRef.current = translator;
-    const { models } = getAvailableModels(translator);
-    setLlmModel(models[0] || "");
-  }, [translator]);
+    if (presetModelAppliedRef.current) {
+      presetModelAppliedRef.current = false;
+      return;
+    }
+    const status = cliRuntimeStatus[translator];
+    setLlmModel((current) =>
+      resolveModelForProvider(translator, current, status?.models, status?.defaultModel)
+    );
+  }, [translator, cliRuntimeStatus]);
 
   // A cloud model name is required to start. When a key is connected and no
   // model list is cached for the provider yet, fetch it once so the user
@@ -509,6 +553,31 @@ export const SettingsProvider: React.FC<{
     };
   }, [translator, activeKeyProfileId]);
 
+  const refreshCliRuntimeStatus = useCallback(
+    async (provider: string, force = false): Promise<TranslatorRuntimeStatus | null> => {
+      if (!backend || !isExternalCliProvider(provider)) return null;
+      const { status, models } = await refreshExternalCliModels(backend, provider, force);
+      setCliRuntimeStatus((prev) => ({ ...prev, [provider]: status }));
+      // Always check the live ref after awaiting so switching to another provider
+      // while the probe was in flight can never leak an Antigravity model name.
+      if (provider === translatorRef.current && models.length > 0) {
+        const preferred = status.defaultModel && models.includes(status.defaultModel) ? status.defaultModel : models[0];
+        setLlmModel((current) => (current && models.includes(current) ? current : preferred || current));
+      }
+      return status;
+    },
+    [backend]
+  );
+
+  const cliProbedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!backend || !isExternalCliProvider(translator)) return;
+    const probeKey = `${translator}|${backendSessionKey ?? backend.baseUrl}`;
+    if (cliProbedRef.current === probeKey) return;
+    cliProbedRef.current = probeKey;
+    void refreshCliRuntimeStatus(translator, false).catch(() => undefined);
+  }, [backend, backendSessionKey, translator, refreshCliRuntimeStatus]);
+
   const onUseKey = useCallback((binding: CredentialBinding | null) => {
     mountedProfileRef.current = binding?.profileId ?? null;
     setSelectedProfileId(binding?.profileId ?? null);
@@ -522,9 +591,15 @@ export const SettingsProvider: React.FC<{
     if (settings.textDetector !== undefined) setTextDetector(settings.textDetector);
     if (settings.ocrModel !== undefined) setOcrModel(settings.ocrModel);
     if (settings.renderTextDirection !== undefined) setRenderTextDirection(settings.renderTextDirection);
+    const targetTranslator = settings.translator ?? translatorRef.current;
+    const translatorChanged = settings.translator !== undefined && settings.translator !== translatorRef.current;
     if (settings.translator !== undefined) setTranslator(settings.translator);
     if (settings.targetLanguage !== undefined) setTargetLanguage(settings.targetLanguage);
-    if (settings.llmModel !== undefined) setLlmModel(settings.llmModel);
+    if (settings.llmModel !== undefined || settings.translator !== undefined) {
+      const nextModel = resolveModelForProvider(targetTranslator, settings.llmModel);
+      if (translatorChanged) presetModelAppliedRef.current = true;
+      setLlmModel(nextModel);
+    }
     if (settings.inpaintingSize !== undefined) setInpaintingSize(settings.inpaintingSize);
     if (settings.customUnclipRatio !== undefined) setCustomUnclipRatio(settings.customUnclipRatio);
     if (settings.customBoxThreshold !== undefined) setCustomBoxThreshold(settings.customBoxThreshold);
@@ -665,8 +740,11 @@ export const SettingsProvider: React.FC<{
   );
 
   const translationReadiness = useMemo(
-    () => getTranslationReadiness(pipelineMode, translator, activeBinding?.handle ?? null, llmModel),
-    [pipelineMode, translator, activeBinding, llmModel]
+    () =>
+      getTranslationReadiness(pipelineMode, translator, activeBinding?.handle ?? null, llmModel, {
+        cliStatus: isExternalCliProvider(translator) ? cliRuntimeStatus[translator] ?? null : null,
+      }),
+    [pipelineMode, translator, activeBinding, llmModel, cliRuntimeStatus]
   );
 
   const value = useMemo<SettingsContextType>(
@@ -764,6 +842,8 @@ export const SettingsProvider: React.FC<{
       inpaintingPrecision,
       setInpaintingPrecision,
       onUseKey,
+      cliRuntimeStatus,
+      refreshCliRuntimeStatus,
       buildTranslationConfig,
       translationReadiness,
     }),
@@ -818,6 +898,8 @@ export const SettingsProvider: React.FC<{
       batchSize,
       inpaintingPrecision,
       onUseKey,
+      cliRuntimeStatus,
+      refreshCliRuntimeStatus,
       buildTranslationConfig,
       translationReadiness,
     ]

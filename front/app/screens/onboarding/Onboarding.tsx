@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSettings } from "@/context/SettingsContext";
-import { needsManagedKey } from "@/config";
+import { isExternalCliProvider, needsManagedKey } from "@/config";
 import type { TranslatorKey } from "@/types";
 import {
   activateKeyProfile,
@@ -38,6 +38,7 @@ const PROVIDERS: Array<{ key: TranslatorKey; name: string; note: string }> = [
   { key: "deepseek", name: "DeepSeek", note: "中文质量好，价格低" },
   { key: "custom_openai", name: "OpenAI 兼容", note: "自己的地址或中转服务" },
   { key: "gemini", name: "Gemini", note: "Google 的模型，有免费额度" },
+  { key: "antigravity", name: "Antigravity CLI", note: "复用本机 agy 订阅，不用填 Key" },
   { key: "offline", name: "离线引擎", note: "不需要 Key，质量较低" },
 ];
 
@@ -278,20 +279,25 @@ interface CheckResult {
 }
 
 const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }> = ({ ready, onNext }) => {
-  const { translator, setTranslator, activeBinding, onUseKey, buildTranslationConfig } = useSettings();
+  const { translator, setTranslator, activeBinding, onUseKey, buildTranslationConfig, cliRuntimeStatus, refreshCliRuntimeStatus } = useSettings();
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [check, setCheck] = useState<CheckResult | null>(null);
   const provider = PROVIDERS.find((p) => p.key === translator) ?? null;
   const managed = needsManagedKey(translator);
+  const externalCli = isExternalCliProvider(translator);
+  const cliStatus = externalCli ? cliRuntimeStatus[translator] ?? null : null;
   const connected = managed && activeBinding?.provider === translator ? activeBinding : null;
 
   useEffect(() => {
     setCheck(null);
     setSecret("");
-  }, [translator]);
+    if (externalCli && ready) {
+      void refreshCliRuntimeStatus(translator, false).catch(() => undefined);
+    }
+  }, [translator, externalCli, ready, refreshCliRuntimeStatus]);
 
-  const runCheck = async (handle: string) => {
+  const runCheck = async (handle: string | null) => {
     if (!ready) {
       setCheck({ ok: false, text: "本地引擎还没连上。" });
       return;
@@ -348,8 +354,8 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
 
   return (
     <>
-      <Heading title="选一个翻译服务">在线服务翻得更好，需要 API Key；离线引擎不用 Key，适合先跑通看看。</Heading>
-      <div className="grid max-w-[760px] grid-cols-4 gap-3">
+      <Heading title="选一个翻译服务">在线服务翻得更好，需要 API Key；本机已登录 Antigravity CLI 或离线引擎可免填 Key。</Heading>
+      <div className="grid max-w-[760px] grid-cols-2 gap-3 sm:grid-cols-3">
         {PROVIDERS.map((p) => {
           const active = translator === p.key;
           return (
@@ -412,6 +418,45 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
             </div>
           )}
           <p className="text-sm leading-relaxed text-ink2">Key 保存在系统钥匙串里，只在本机使用。</p>
+        </Card>
+      ) : externalCli ? (
+        <Card className="max-w-[760px]">
+          <div className="flex flex-wrap items-center gap-3 text-[15px]">
+            <span className="min-w-0 flex-1">
+              {cliStatus === null
+                ? "正在检测本机 Antigravity CLI（agy）…"
+                : cliStatus.loggedIn
+                  ? `已检测到本机 agy CLI（${cliStatus.models.length} 个模型，默认 ${cliStatus.defaultModel ?? cliStatus.models[0] ?? "gemini-helium-low"}）`
+                  : cliStatus.hint ?? "本机 Antigravity CLI 尚未就绪"}
+            </span>
+            <Button
+              variant="outline"
+              onClick={() => void refreshCliRuntimeStatus(translator, true).catch(() => undefined)}
+              disabled={!ready || !!busy}
+            >
+              刷新检测
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => void runCheck(null)}
+              disabled={!ready || !!busy || (cliStatus ? !cliStatus.loggedIn : false)}
+            >
+              {busy ?? "测试连接"}
+            </Button>
+          </div>
+          {check && (
+            <div
+              role={check.ok ? "status" : "alert"}
+              className={`select-text rounded-[10px] px-3.5 py-3 text-[15px] ${
+                check.ok ? "bg-ok-soft font-medium text-ok" : "bg-accent-soft text-accent-ink"
+              }`}
+            >
+              {check.text}
+            </div>
+          )}
+          <p className="text-sm leading-relaxed text-ink2">
+            复用你本机已登录的 <code>agy</code> 订阅会话，不会读取明文密钥或修改 CLI 配置。
+          </p>
         </Card>
       ) : translator === "offline" ? (
         <Card className="max-w-[760px]">

@@ -77,6 +77,22 @@ describe("classifyTranslationError", () => {
     expect(classifyTranslationError(rateFriendly).category).toBe("rate_limit");
   });
 
+  it("classifies Antigravity CLI missing/auth errors without suggesting the API key vault", () => {
+    const missing = classifyTranslationError("未在本机检测到 Antigravity CLI（agy），请先安装并运行 `agy login`。");
+    expect(missing.category).toBe("auth");
+    expect(missing.action).toBeNull();
+    expect(missing.title).toContain("Antigravity CLI");
+
+    const unauth = classifyTranslationError("本机 Antigravity CLI 尚未登录，请先运行 agy login");
+    expect(unauth.category).toBe("auth");
+    expect(unauth.action).toBeNull();
+    expect(unauth.hint).toContain("agy login");
+
+    const rateLimited = classifyTranslationError("Antigravity CLI 限流或配额不足 (429 rate limit / quota): weekly limit");
+    expect(rateLimited.category).toBe("rate_limit");
+    expect(rateLimited.action).toBe("switch-model");
+  });
+
   it("preserves unknown messages without swallowing details", () => {
     const res = classifyTranslationError("Custom weird backend error #99");
     expect(res.category).toBe("unknown");

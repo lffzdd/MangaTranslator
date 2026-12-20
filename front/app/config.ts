@@ -85,8 +85,27 @@ export const targetLanguages = languageOptions.map((l) => ({ id: l.value, name: 
 export const managedKeyProviders = ["gemini", "deepseek", "custom_openai"] as const;
 export type ManagedKeyProvider = (typeof managedKeyProviders)[number];
 
+/**
+ * Providers authenticated through a user-installed external CLI runtime rather
+ * than an API key stored in the desktop keychain.
+ */
+export const externalCliProviders = ["antigravity"] as const;
+export type ExternalCliProvider = (typeof externalCliProviders)[number];
+
+export type TranslatorAuthMode = "keychain" | "external_cli" | "none";
+
 export function needsManagedKey(translator: string): translator is ManagedKeyProvider {
   return (managedKeyProviders as readonly string[]).includes(translator);
+}
+
+export function isExternalCliProvider(translator: string): translator is ExternalCliProvider {
+  return (externalCliProviders as readonly string[]).includes(translator);
+}
+
+export function getTranslatorAuthMode(translator: string): TranslatorAuthMode {
+  if (needsManagedKey(translator)) return "keychain";
+  if (isExternalCliProvider(translator)) return "external_cli";
+  return "none";
 }
 
 /**
@@ -107,6 +126,7 @@ export function unsupportedCredentialReason(translator: string): string | null {
 export const cloudTranslators: TranslatorKey[] = [
   "deepseek",
   "gemini",
+  "antigravity",
   "openai",
   "custom_openai",
   "groq",
@@ -139,6 +159,7 @@ export const freeCloudTranslators: TranslatorKey[] = [
 export const translatorLabels: Record<TranslatorKey, string> = {
   deepseek: "DeepSeek (深度求索，推荐)",
   gemini: "Google Gemini",
+  antigravity: "Antigravity CLI (本机订阅)",
   openai: "OpenAI (GPT-4o / GPT-4o-mini)",
   custom_openai: "自定义 OpenAI 兼容接口",
   groq: "Groq (超高速推理)",
