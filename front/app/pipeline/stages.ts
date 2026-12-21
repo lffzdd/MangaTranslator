@@ -177,8 +177,8 @@ const STAGE_DEFS: StageDef[] = [
     does: t("逐行把框里的图变成文字（OCR）。", "Converts each detected text line image into characters (OCR)."),
     output: t("每一行的原文", "Source text for each line"),
     detail: t(
-      "认错的字会直接变成错的译文，所以译文怪的时候先看这一步认出了什么。这里还可以过滤掉气泡外的字，比如拟声词和背景字，它们就既不翻译也不擦掉。",
-      "Misread characters directly lead to wrong translations, so check OCR output first when translations look off. You can also filter out text outside speech bubbles (like SFX or background text) so it is neither translated nor erased.",
+      "认错的字会直接变成错的译文，所以译文怪的时候先看这一步认出了什么。",
+      "Misread characters directly lead to wrong translations, so check OCR output first when translations look off.",
     ),
     models: {
       key: "ocrModel",
@@ -201,11 +201,7 @@ const STAGE_DEFS: StageDef[] = [
       },
       {
         see: t("拟声词、背景字也被翻译了", "SFX or background text gets translated"),
-        fix: t("把「忽略气泡外的字」调到 5–10", "Set \"Ignore Non-Bubble Text\" to 5–10"),
-      },
-      {
-        see: t("气泡里的正常对话被漏掉", "Normal bubble dialogue gets skipped"),
-        fix: t("把「忽略气泡外的字」调低或设为 0", "Lower \"Ignore Non-Bubble Text\" or set it to 0"),
+        fix: t("在设置的「术语表与过滤…」里把它们加进过滤词", "Add them to the filter list in Settings → Glossary & filters…"),
       },
     ],
     always: true,

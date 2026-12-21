@@ -339,7 +339,10 @@ class OcrConfig(BaseModel):
     min_text_length: int = 0
     """Minimum text length of a text region"""
     ignore_bubble: int = 0
-    """The threshold for ignoring text in non bubble areas, with valid values ranging from 1 to 50, does not ignore others. Recommendation 5 to 10. If it is too low, normal bubble areas may be ignored, and if it is too large, non bubble areas may be considered normal bubbles"""
+    """Retired: no longer has any effect. Still accepted so saved jobs and
+    presets that set it keep validating. The old heuristic dropped text from
+    the inpainting mask that OCR still translated, leaving translations drawn
+    over un-erased source text."""
     prob: float | None = None
     """Minimum probability of a text region to be considered valid. If None, uses the model default."""
 

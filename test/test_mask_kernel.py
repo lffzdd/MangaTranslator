@@ -25,6 +25,24 @@ class MaskKernelTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(dispatch_mock.await_args.args[-1], 3)
 
+    async def test_retired_ignore_bubble_does_not_change_the_mask_request(self) -> None:
+        # ignore_bubble used to delete text from the inpainting mask that OCR
+        # still translated, so translations were drawn over un-erased text.
+        translator = MangaTranslator.__new__(MangaTranslator)
+        translator.kernel_size = None
+        translator.verbose = False
+        context = SimpleNamespace(text_regions=[], img_rgb=np.zeros((8, 8, 3), dtype=np.uint8),
+                                  mask_raw=np.zeros((8, 8), dtype=np.uint8))
+
+        calls = []
+        for value in (0, 10):
+            config = Config.model_validate({"ocr": {"ignore_bubble": value}})
+            with patch("manga_translator.manga_translator.dispatch_mask_refinement", new_callable=AsyncMock) as dispatch_mock:
+                await translator._run_mask_refinement(config, context)
+            calls.append(dispatch_mock.await_args)
+
+        self.assertEqual(calls[0], calls[1])
+
     async def test_mask_dispatch_rejects_invalid_kernel_before_opencv(self) -> None:
         image = np.zeros((8, 8, 3), dtype=np.uint8)
         mask = np.zeros((8, 8), dtype=np.uint8)

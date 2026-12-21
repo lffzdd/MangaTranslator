@@ -41,7 +41,6 @@ export const PROJECT_SETTING_KEYS = [
   "colorizationSize",
   "denoiseSigma",
   "detInvert",
-  "ignoreBubble",
   "preDict",
   "postDict",
   "filterText",

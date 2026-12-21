@@ -315,7 +315,6 @@ export interface TranslationSettings {
 
   // Vision Advanced
   detInvert?: boolean;
-  ignoreBubble?: number;
 
   // Rules & Dictionaries
   preDict?: DictionaryEntry[];

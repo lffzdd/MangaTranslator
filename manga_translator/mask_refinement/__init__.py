@@ -5,7 +5,6 @@ import numpy as np
 
 from .text_mask_utils import complete_mask_fill, complete_mask
 from ..utils import TextBlock, Quadrilateral
-from ..utils.bubble import is_ignore
 
 
 def _dispatch_sync(
@@ -14,7 +13,6 @@ def _dispatch_sync(
     raw_mask: np.ndarray,
     method: str = 'fit_text',
     dilation_offset: int = 0,
-    ignore_bubble: int = 0,
     verbose: bool = False,
     kernel_size: int = 3,
     trace: dict | None = None,
@@ -54,24 +52,6 @@ def _dispatch_sync(
     else:
         final_mask = cv2.resize(final_mask, (raw_image.shape[1], raw_image.shape[0]), interpolation=cv2.INTER_LINEAR)
         final_mask[final_mask > 0] = 255
-
-    if ignore_bubble < 1 or ignore_bubble > 50:
-        return final_mask
-
-    # bubble
-    bubble_kernel_size = max(int(max(final_mask.shape) * 0.025), 1)
-    kernel = np.ones((bubble_kernel_size, bubble_kernel_size), np.uint8)
-    final_mask = cv2.dilate(final_mask, kernel, iterations=1)
-    # border
-    contours, _ = cv2.findContours(final_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for cnt in contours:
-        temp_mask = np.zeros_like(final_mask)
-        x, y, w, h = cv2.boundingRect(cnt)
-        cv2.rectangle(temp_mask, (x, y), (x + w, y + h), 255, -1)
-        textblock = cv2.bitwise_and(raw_image, raw_image, mask=temp_mask)
-        if is_ignore(textblock, ignore_bubble):
-            cv2.drawContours(final_mask, [cnt], -1, 0, -1)
-
     return final_mask
 
 
@@ -81,7 +61,6 @@ async def dispatch(
     raw_mask: np.ndarray,
     method: str = 'fit_text',
     dilation_offset: int = 0,
-    ignore_bubble: int = 0,
     verbose: bool = False,
     kernel_size: int = 3,
     trace: dict | None = None,
@@ -93,7 +72,6 @@ async def dispatch(
         raw_mask,
         method,
         dilation_offset,
-        ignore_bubble,
         verbose,
         kernel_size,
         trace,

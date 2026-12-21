@@ -154,8 +154,6 @@ export interface SettingsContextType {
   setCustomBoxThreshold: (val: number) => void;
   detInvert: boolean;
   setDetInvert: (val: boolean) => void;
-  ignoreBubble: number;
-  setIgnoreBubble: (val: number) => void;
 
   // Vision: Inpainting
   inpainter: string;
@@ -294,7 +292,6 @@ export const SettingsProvider: React.FC<{
   const [customBoxThreshold, setCustomBoxThreshold] = useState<number>(initialSettings.customBoxThreshold ?? 0.7);
   const [customTextThreshold, setCustomTextThreshold] = useState<number>(initialSettings.customTextThreshold ?? 0.5);
   const [detInvert, setDetInvert] = useState<boolean>(initialSettings.detInvert ?? false);
-  const [ignoreBubble, setIgnoreBubble] = useState<number>(initialSettings.ignoreBubble ?? 0);
 
   // Inpainting
   const [inpainter, setInpainter] = useState(initialSettings.inpainter === "default" ? "lama_large" : initialSettings.inpainter || "lama_large");
@@ -422,7 +419,6 @@ export const SettingsProvider: React.FC<{
       colorizationSize,
       denoiseSigma,
       detInvert,
-      ignoreBubble,
       alignment,
       lineSpacing,
       uppercase,
@@ -469,7 +465,6 @@ export const SettingsProvider: React.FC<{
     colorizationSize,
     denoiseSigma,
     detInvert,
-    ignoreBubble,
     alignment,
     lineSpacing,
     uppercase,
@@ -667,7 +662,6 @@ export const SettingsProvider: React.FC<{
     if (settings.colorizationSize !== undefined) setColorizationSize(settings.colorizationSize);
     if (settings.denoiseSigma !== undefined) setDenoiseSigma(settings.denoiseSigma);
     if (settings.detInvert !== undefined) setDetInvert(settings.detInvert);
-    if (settings.ignoreBubble !== undefined) setIgnoreBubble(settings.ignoreBubble);
     if (settings.alignment !== undefined) setAlignment(settings.alignment);
     if (settings.lineSpacing !== undefined) setLineSpacing(settings.lineSpacing);
     if (settings.uppercase !== undefined) setUppercase(settings.uppercase);
@@ -715,7 +709,6 @@ export const SettingsProvider: React.FC<{
       colorizationSize,
       denoiseSigma,
       detInvert,
-      ignoreBubble,
       alignment,
       lineSpacing,
       uppercase,
@@ -761,7 +754,6 @@ export const SettingsProvider: React.FC<{
       colorizationSize,
       denoiseSigma,
       detInvert,
-      ignoreBubble,
       alignment,
       lineSpacing,
       uppercase,
@@ -811,8 +803,6 @@ export const SettingsProvider: React.FC<{
       setCustomTextThreshold,
       detInvert,
       setDetInvert,
-      ignoreBubble,
-      setIgnoreBubble,
       inpainter,
       setInpainter,
       inpaintingSize,
@@ -902,7 +892,6 @@ export const SettingsProvider: React.FC<{
       customBoxThreshold,
       customTextThreshold,
       detInvert,
-      ignoreBubble,
       inpainter,
       inpaintingSize,
       maskDilationOffset,

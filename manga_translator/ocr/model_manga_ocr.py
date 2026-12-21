@@ -129,7 +129,7 @@ class ModelMangaOCR(OfflineOCR):
         del self.model
         del self.mocr
     
-    async def _infer(self, image: np.ndarray, textlines: List[Quadrilateral], config: OcrConfig, verbose: bool = False, ignore_bubble: int = 0) -> List[TextBlock]:
+    async def _infer(self, image: np.ndarray, textlines: List[Quadrilateral], config: OcrConfig, verbose: bool = False) -> List[TextBlock]:
         text_height = 48
         max_chunk_size = 16
 

@@ -323,8 +323,8 @@ export const SETTING_GROUPS: SettingGroup[] = [
     id: "ocr",
     name: "2　文字识别",
     nameEn: "2  Text Recognition (OCR)",
-    note: "把字认出来、过滤背景字",
-    noteEn: "Read text and filter background noise",
+    note: "把字认出来",
+    noteEn: "Read the text",
     stage: "ocr",
     rows: [
       {
@@ -335,17 +335,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
         keywords: "OCR",
         help: "决定字认得准不准。原文认错、译文怪的时候换一个试试。",
         helpEn: "Controls character recognition accuracy. Switch models if source text is misread or translations look off.",
-      },
-      {
-        key: "ignoreBubble",
-        label: "忽略气泡外的字",
-        labelEn: "Ignore text outside bubbles",
-        hint: "0 为不忽略；越高越只保留气泡里的字",
-        hintEn: "0 = keep all; higher keeps only speech bubbles",
-        control: { type: "number", min: 0, max: 50, step: 5 },
-        keywords: "拟声词 背景字 sfx background",
-        help: "过滤气泡外的字（拟声词、背景字），它们就不翻译也不擦。0 为不过滤，推荐 5–10；太高会把正常对话也过滤掉。",
-        helpEn: "Filters out text outside speech bubbles (SFX, background signs) so it is neither translated nor erased. 0 disables filtering; 5–10 is recommended.",
       },
     ],
   },

@@ -45,7 +45,7 @@ WIDTH = 900  # images are scaled to this width; coordinates are scaled with them
 
 BASE: dict[str, Any] = {
     "detector": {"detector": "default", "detection_size": 1536, "box_threshold": 0.7, "unclip_ratio": 2.3},
-    "ocr": {"ocr": "48px", "ignore_bubble": 0},
+    "ocr": {"ocr": "48px"},
     "translator": {"translator": "none", "target_lang": "CHS"},
     "inpainter": {"inpainter": "lama_large", "inpainting_size": 2048, "inpainting_precision": "fp32"},
     "render": {"direction": "auto", "font_path": "fonts/hanhua/ChillRoundF-v3.0.ttf"},

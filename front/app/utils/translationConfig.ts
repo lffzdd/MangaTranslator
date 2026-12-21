@@ -15,7 +15,6 @@ export const SETTING_DEFAULTS = {
   customBoxThreshold: 0.7,
   customTextThreshold: 0.5,
   detInvert: false,
-  ignoreBubble: 0,
   inpainter: "lama_large",
   inpaintingSize: "2048",
   maskDilationOffset: 30,
@@ -68,7 +67,6 @@ export function buildConfigPayload(
     customUnclipRatio,
     detInvert,
     ocrModel,
-    ignoreBubble,
     renderTextDirection,
     fontPath,
     fontSizeOffset,
@@ -120,7 +118,6 @@ export function buildConfigPayload(
       },
       ocr: {
         ocr: ocrModel,
-        ignore_bubble: ignoreBubble,
       },
       translator: {
         translator: "none",
@@ -196,7 +193,6 @@ export function buildConfigPayload(
     },
     ocr: {
       ocr: ocrModel,
-      ignore_bubble: ignoreBubble,
     },
     render: {
       direction: renderTextDirection,

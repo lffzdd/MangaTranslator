@@ -10,14 +10,13 @@ describe("buildConfigPayload", () => {
       ...base,
       customBoxThreshold: 0.5,
       customTextThreshold: 0.4,
-      ignoreBubble: 8,
       maskDilationOffset: 45,
       maskMethod: "fill",
       inpainter: "lama_mpe",
     });
     expect(config.detector).toMatchObject({ detector: "default", detection_size: 1536, box_threshold: 0.5, text_threshold: 0.4 });
     expect(config.mask_method).toBe("fill");
-    expect(config.ocr).toMatchObject({ ocr: "48px", ignore_bubble: 8 });
+    expect(config.ocr).toEqual({ ocr: "48px" });
     expect(config.mask_dilation_offset).toBe(45);
     expect(config.inpainter).toMatchObject({ inpainter: "lama_mpe", inpainting_size: 2048 });
     expect(config.colorizer).toBeUndefined();

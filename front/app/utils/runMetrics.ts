@@ -409,7 +409,6 @@ export function parseJobConfigToSettings(
 
   const ocrName = asString(ocr.ocr);
   if (ocrName) patch.ocrModel = ocrName;
-  if (asNumber(ocr.ignore_bubble) !== undefined) patch.ignoreBubble = asNumber(ocr.ignore_bubble);
 
   if (pipelineMode === "translate") {
     if (rawTranslator && isTranslatorKey(rawTranslator)) {
@@ -512,7 +511,6 @@ const SETTING_LABEL_EN: Partial<Record<SettingKey, string>> = {
   customUnclipRatio: "Box Unclip Ratio",
   detInvert: "Invert Detection",
   ocrModel: "OCR Model",
-  ignoreBubble: "Ignore Non-Bubble Text",
   translator: "Translator",
   llmModel: "Model",
   temperature: "Temperature",

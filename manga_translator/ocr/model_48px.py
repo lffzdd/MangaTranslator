@@ -20,7 +20,6 @@ from .xpos_relative_position import XPOS
 from .common import OfflineOCR
 from ..utils import TextBlock, Quadrilateral, chunks
 from ..utils.generic import AvgMeter
-from ..utils.bubble import is_ignore
 from ..utils.inference import run_in_gpu_thread
 
 # Roformer with Xpos
@@ -116,7 +115,7 @@ class Model48pxOCR(OfflineOCR):
                 + self._infer_regions_with_oom_backoff(region_list[mid:], text_height)
             )
     
-    async def _infer(self, image: np.ndarray, textlines: List[Quadrilateral], config: OcrConfig, verbose: bool = False, ignore_bubble: int = 0) -> List[TextBlock]:
+    async def _infer(self, image: np.ndarray, textlines: List[Quadrilateral], config: OcrConfig, verbose: bool = False) -> List[TextBlock]:
         text_height = 48
         max_chunk_size = 16
         threshold = 0.2 if config.prob is None else config.prob
