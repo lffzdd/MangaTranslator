@@ -502,6 +502,279 @@ class RunHistoryApiIntegrationTests(unittest.TestCase):
                 self.assertEqual(providers["deepseek"]["models"], ["deepseek-chat"])
                 self.assertEqual(len(stats["byModel"]), 2)
 
+    def test_active_job_reports_live_progress_duration_tokens_and_quota(self) -> None:
+        import threading
+        import time
+        from manga_translator.translators import antigravity_runtime
+
+        page1_done = threading.Event()
+        release_page2 = threading.Event()
+
+        class _GatedPipeline(_FakeTelemetryPipeline):
+            async def translate(self, source, config, credential, progress, cancellation, resume_gate) -> PageOutput:
+                call_index = self.calls + 1
+                if call_index >= 2:
+                    # Wait on a thread-safe event while holding page 2 in-flight
+                    while not release_page2.is_set() and not cancellation.is_set():
+                        await asyncio.sleep(0.02)
+                result = await super().translate(source, config, credential, progress, cancellation, resume_gate)
+                if call_index == 1:
+                    page1_done.set()
+                return result
+
+        before_snap = AntigravityQuotaSnapshot(
+            available=True,
+            fetched_at=10_000,
+            groups=[
+                AntigravityQuotaGroup(
+                    id="gemini",
+                    name="Gemini Models",
+                    buckets=[
+                        AntigravityQuotaBucket("gemini-5h", "Five Hour Limit Remaining", "5h", 0.722, "2026-12-21T05:00:00Z"),
+                        AntigravityQuotaBucket("gemini-weekly", "Weekly Limit Remaining", "weekly", 0.942, "2026-12-28T00:00:00Z"),
+                    ],
+                )
+            ],
+        )
+        mid_snap = AntigravityQuotaSnapshot(
+            available=True,
+            fetched_at=20_000,
+            groups=[
+                AntigravityQuotaGroup(
+                    id="gemini",
+                    name="Gemini Models",
+                    buckets=[
+                        AntigravityQuotaBucket("gemini-5h", "Five Hour Limit Remaining", "5h", 0.70, "2026-12-21T05:00:00Z"),
+                        AntigravityQuotaBucket("gemini-weekly", "Weekly Limit Remaining", "weekly", 0.935, "2026-12-28T00:00:00Z"),
+                    ],
+                )
+            ],
+        )
+        after_snap = AntigravityQuotaSnapshot(
+            available=True,
+            fetched_at=30_000,
+            groups=[
+                AntigravityQuotaGroup(
+                    id="gemini",
+                    name="Gemini Models",
+                    buckets=[
+                        AntigravityQuotaBucket("gemini-5h", "Five Hour Limit Remaining", "5h", 0.68, "2026-12-21T05:00:00Z"),
+                        AntigravityQuotaBucket("gemini-weekly", "Weekly Limit Remaining", "weekly", 0.93, "2026-12-28T00:00:00Z"),
+                    ],
+                )
+            ],
+        )
+        quota_seq = [before_snap, mid_snap, after_snap]
+
+        async def _fake_quota(*, force: bool = False) -> AntigravityQuotaSnapshot:
+            snap = quota_seq.pop(0) if quota_seq else after_snap
+            antigravity_runtime._QUOTA_CACHE = snap
+            return snap
+
+        old_cache = antigravity_runtime._QUOTA_CACHE
+        antigravity_runtime._QUOTA_CACHE = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp, patch(
+                "manga_translator.translators.antigravity_runtime.fetch_antigravity_quota",
+                side_effect=_fake_quota,
+            ):
+                app = create_app(data_dir=Path(tmp), pipeline=_GatedPipeline())
+                with TestClient(app) as client:
+                    storage: Storage = app.state.storage
+                    project_id, _, page_ids = self._seed_project(storage)
+                    res = client.post(
+                        "/v1/jobs",
+                        json={
+                            "projectId": project_id,
+                            "pageIds": page_ids[:2],
+                            "config": {
+                                "concurrency": 1,
+                                "translator": {"translator": "antigravity", "model": "gemini-helium-low", "target_lang": "CHS"},
+                            },
+                        },
+                    )
+                    self.assertEqual(res.status_code, 202)
+                    job_id = res.json()["id"]
+
+                    self.assertTrue(page1_done.wait(timeout=5.0), "page 1 did not finish in time")
+                    # Wait briefly until DB reflects page 1 completed while job is still running
+                    live_detail = None
+                    for _ in range(40):
+                        candidate = client.get(f"/v1/jobs/{job_id}/detail").json()
+                        if candidate["state"] == "running" and candidate["summary"]["completedPages"] == 1:
+                            live_detail = candidate
+                            break
+                        time.sleep(0.02)
+                    self.assertIsNotNone(live_detail)
+                    assert live_detail is not None
+
+                    s = live_detail["summary"]
+                    self.assertEqual(s["completedPages"], 1)
+                    self.assertEqual(s["totalPages"], 2)
+                    self.assertGreater(live_detail["activeDurationMs"], 0)
+                    self.assertGreater(s["activeDurationMs"], 0)
+                    self.assertGreater(s["throughputMsPerPage"], 0)
+                    self.assertEqual(s["avgExecDurationMs"], 1360)
+                    self.assertEqual(s["phaseBreakdownAvg"]["translation"], 900)
+                    self.assertEqual(s["usage"]["inputTokens"], 1200)
+                    self.assertEqual(s["usage"]["outputTokens"], 300)
+                    self.assertIsNotNone(s["quota"])
+                    self.assertTrue(s["quota"]["pending"])
+                    self.assertAlmostEqual(s["quota"]["fiveHour"]["beforeRemainingPct"], 72.2, places=2)
+                    self.assertIsNone(s["quota"]["fiveHour"]["afterRemainingPct"])
+
+                    # /v1/runs and /v1/runs/stats must also show live progress & elapsed time
+                    live_runs = client.get("/v1/runs").json()["runs"]
+                    self.assertEqual(live_runs[0]["summary"]["completedPages"], 1)
+                    self.assertGreater(live_runs[0]["summary"]["activeDurationMs"], 0)
+                    live_stats = client.get("/v1/runs/stats").json()
+                    self.assertEqual(live_stats["completedPages"], 1)
+                    self.assertEqual(live_stats["usage"]["inputTokens"], 1200)
+                    self.assertGreater(live_stats["activeDurationMs"], 0)
+
+                    # Refreshing live quota mid-run populates a live mid-run delta while keeping pending=True
+                    q_resp = client.get("/v1/translators/antigravity/quota", params={"refresh": "true"})
+                    self.assertEqual(q_resp.status_code, 200)
+                    mid_detail = client.get(f"/v1/jobs/{job_id}/detail").json()
+                    mid_q = mid_detail["summary"]["quota"]
+                    self.assertTrue(mid_q["pending"])
+                    self.assertAlmostEqual(mid_q["fiveHour"]["beforeRemainingPct"], 72.2, places=2)
+                    self.assertAlmostEqual(mid_q["fiveHour"]["afterRemainingPct"], 70.0, places=2)
+                    self.assertAlmostEqual(mid_q["fiveHour"]["usedPct"], 2.2, places=2)
+                    self.assertAlmostEqual(mid_q["weekly"]["usedPct"], 0.7, places=2)
+
+                    # Release page 2 and verify finalized job & settled quota
+                    release_page2.set()
+                    done = self._wait_terminal(client, job_id)
+                    self.assertEqual(done["state"], "completed")
+                    for _ in range(40):
+                        done = client.get(f"/v1/jobs/{job_id}").json()
+                        if not done["summary"]["quota"]["pending"]:
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(done["summary"]["completedPages"], 2)
+                    self.assertEqual(done["summary"]["usage"]["inputTokens"], 2400)
+                    self.assertFalse(done["summary"]["quota"]["pending"])
+                    self.assertAlmostEqual(done["summary"]["quota"]["fiveHour"]["usedPct"], 4.2, places=2)
+                    self.assertAlmostEqual(done["summary"]["quota"]["weekly"]["usedPct"], 1.2, places=2)
+        finally:
+            release_page2.set()
+            antigravity_runtime._QUOTA_CACHE = old_cache
+
+    def test_recover_interrupted_jobs_and_one_time_duration_repair(self) -> None:
+        import json
+        from server.storage import now_ms
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            storage = Storage(data_dir)
+            try:
+                project_id, _, page_ids = self._seed_project(storage)
+                six_hours_ago = now_ms() - 6 * 3600 * 1000
+                last_activity = six_hours_ago + 120_000  # 2 minutes after creation
+
+                # Part A: recover_interrupted_jobs stamps last activity instead of restart time
+                storage.create_job(
+                    "job-recover",
+                    project_id,
+                    page_ids[:2],
+                    {"translator": {"translator": "antigravity", "model": "gemini-helium-low"}},
+                    None,
+                )
+                with storage.transaction() as conn:
+                    conn.execute(
+                        "UPDATE jobs SET state='running', created_at=?, updated_at=? WHERE id='job-recover'",
+                        (six_hours_ago, last_activity),
+                    )
+                    conn.execute(
+                        "UPDATE job_pages SET state='completed', duration_ms=15000, finished_at=? WHERE job_id='job-recover' AND page_id=?",
+                        (last_activity, page_ids[0]),
+                    )
+                    conn.execute(
+                        "INSERT INTO job_events(job_id, seq, page_id, phase, progress, error, extra_json, created_at) VALUES (?, 1, ?, 'completed', 1.0, NULL, NULL, ?)",
+                        ("job-recover", page_ids[0], last_activity),
+                    )
+
+                recovered = storage.recover_interrupted_jobs()
+                self.assertEqual(recovered, 1)
+                job_after = storage.get_job("job-recover")
+                self.assertEqual(job_after["state"], "interrupted")
+                self.assertEqual(job_after["finishedAt"], last_activity)
+                self.assertEqual(job_after["activeDurationMs"], 120_000)
+                self.assertEqual(job_after["summary"]["activeDurationMs"], 120_000)
+                self.assertEqual(job_after["summary"]["throughputMsPerPage"], 120_000)
+
+                # Part B: simulate historical corrupted interrupted job (finished_at = +8h, active_duration_ms = NULL)
+                eight_hours_ago = now_ms() - 8 * 3600 * 1000
+                hist_last_ts = eight_hours_ago + 90_000
+                bogus_finished = eight_hours_ago + 8 * 3600 * 1000
+                storage.create_job(
+                    "job-historical",
+                    project_id,
+                    page_ids[:2],
+                    {"translator": {"translator": "antigravity", "model": "gemini-helium-low"}},
+                    None,
+                )
+                with storage.transaction() as conn:
+                    stale_summary = json.dumps(
+                        {
+                            "kind": "batch",
+                            "pipelineMode": "translate",
+                            "translator": "antigravity",
+                            "model": "gemini-helium-low",
+                            "totalPages": 2,
+                            "completedPages": 1,
+                            "failedPages": 0,
+                            "canceledPages": 0,
+                            "interruptedPages": 1,
+                            "activeDurationMs": 8 * 3600 * 1000,
+                            "throughputMsPerPage": 8 * 3600 * 1000,
+                            "phaseBreakdownAvg": {},
+                            "usage": {
+                                "inputTokens": 0,
+                                "outputTokens": 0,
+                                "cacheReadTokens": 0,
+                                "thinkingTokens": 0,
+                                "requests": 0,
+                                "retries": 0,
+                                "splits": 0,
+                                "textBlocks": 0,
+                                "sourceChars": 0,
+                            },
+                            "quota": None,
+                        }
+                    )
+                    conn.execute(
+                        "UPDATE jobs SET state='interrupted', created_at=?, finished_at=?, active_duration_ms=NULL, summary_json=? WHERE id='job-historical'",
+                        (eight_hours_ago, bogus_finished, stale_summary),
+                    )
+                    conn.execute(
+                        "UPDATE job_pages SET state='completed', duration_ms=12000, finished_at=? WHERE job_id='job-historical' AND page_id=?",
+                        (hist_last_ts, page_ids[0]),
+                    )
+                    conn.execute(
+                        "UPDATE job_pages SET state='interrupted' WHERE job_id='job-historical' AND page_id=?",
+                        (page_ids[1],),
+                    )
+                    # Clear one-time migration marker so reopening Storage executes the backfill
+                    conn.execute("DELETE FROM migration_markers WHERE name='repair_interrupted_job_durations_v1'")
+            finally:
+                storage.close()
+
+            reopened = Storage(data_dir)
+            try:
+                repaired = reopened.get_job("job-historical")
+                self.assertEqual(repaired["finishedAt"], hist_last_ts)
+                self.assertEqual(repaired["activeDurationMs"], 90_000)
+                self.assertEqual(repaired["summary"]["activeDurationMs"], 90_000)
+                self.assertEqual(repaired["summary"]["throughputMsPerPage"], 90_000)
+                marker = reopened.get_migration("repair_interrupted_job_durations_v1")
+                self.assertIsNotNone(marker)
+                assert marker is not None
+                self.assertGreaterEqual(marker["payload"]["repaired"], 1)
+            finally:
+                reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchJobDetail,
   fetchRunStats,
@@ -30,6 +30,7 @@ import {
   formatRunState,
   formatTokens,
   formatTranslatorAndModel,
+  isActiveJobState,
   summarizeModelBucketsCost,
   throughputMsOf,
 } from "@/utils/runMetrics";
@@ -82,52 +83,88 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
 
   const [agyQuota, setAgyQuota] = useState<TranslatorQuota | null>(null);
   const [loadingQuota, setLoadingQuota] = useState(false);
+  const selectedJobIdRef = useRef<string | null>(selectedJobId);
+  selectedJobIdRef.current = selectedJobId;
 
   const loadQuota = useCallback(
-    async (refresh = false) => {
-      if (!backend) return;
-      setLoadingQuota(true);
+    async (refresh = false, silent = false): Promise<TranslatorQuota | null> => {
+      if (!backend) return null;
+      if (!silent) setLoadingQuota(true);
       try {
         const snap = await fetchTranslatorQuota(backend, "antigravity", refresh);
         setAgyQuota(snap);
+        return snap;
       } catch (err) {
-        setAgyQuota({
-          provider: "antigravity",
-          available: false,
-          fetchedAt: Date.now(),
-          groups: [],
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (!silent) {
+          setAgyQuota({
+            provider: "antigravity",
+            available: false,
+            fetchedAt: Date.now(),
+            groups: [],
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return null;
       } finally {
-        setLoadingQuota(false);
+        if (!silent) setLoadingQuota(false);
       }
     },
     [backend],
   );
 
-  const reload = useCallback(async () => {
-    if (!backend) return;
-    setLoading(true);
-    setError(null);
-    const rangeParams = timeRangeParams(range);
-    try {
-      const [statsRes, runsRes] = await Promise.all([
-        fetchRunStats(backend, rangeParams),
-        listRuns(backend, { ...rangeParams, limit: 100 }),
-      ]);
-      setStats(statsRes);
-      setRuns(runsRes.runs);
-      setTotal(runsRes.total);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [backend, range]);
+  const reload = useCallback(
+    async (silent = false) => {
+      if (!backend) return;
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      const rangeParams = timeRangeParams(range);
+      try {
+        const [statsRes, runsRes] = await Promise.all([
+          fetchRunStats(backend, rangeParams),
+          listRuns(backend, { ...rangeParams, limit: 100 }),
+        ]);
+        setStats(statsRes);
+        setRuns(runsRes.runs);
+        setTotal(runsRes.total);
+      } catch (err) {
+        if (!silent) setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [backend, range],
+  );
 
   useEffect(() => {
-    void reload();
+    void reload(false);
   }, [reload, runsVersion]);
+
+  const reloadDetail = useCallback(
+    async (jobId: string, silent = false) => {
+      if (!backend) return;
+      if (!silent) {
+        setLoadingDetail(true);
+        setDetailError(null);
+      }
+      try {
+        const res = await fetchJobDetail(backend, jobId);
+        if (selectedJobIdRef.current === jobId) {
+          setDetail(res);
+        }
+      } catch (err) {
+        if (!silent && selectedJobIdRef.current === jobId) {
+          setDetailError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!silent && selectedJobIdRef.current === jobId) {
+          setLoadingDetail(false);
+        }
+      }
+    },
+    [backend],
+  );
 
   const hasAntigravityUsage = useMemo(
     () =>
@@ -137,27 +174,38 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
     [translator, stats, runs],
   );
 
+  const hasActiveRuns = useMemo(
+    () =>
+      jobActive ||
+      runs.some((r) => isActiveJobState(r.state)) ||
+      Boolean(detail && isActiveJobState(detail.state)),
+    [jobActive, runs, detail],
+  );
+
+  const hasActiveAntigravityRun = useMemo(
+    () =>
+      runs.some((r) => isActiveJobState(r.state) && r.summary.translator === "antigravity") ||
+      Boolean(detail && isActiveJobState(detail.state) && detail.summary?.translator === "antigravity"),
+    [runs, detail],
+  );
+
+  const refreshQuotaAndSyncActive = useCallback(
+    async (refresh = true, silent = false) => {
+      await loadQuota(refresh, silent);
+      void reload(true);
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) void reloadDetail(currentSelected, true);
+    },
+    [loadQuota, reload, reloadDetail],
+  );
+
   useEffect(() => {
     if (!backend || !hasAntigravityUsage || agyQuota !== null) return;
-    void loadQuota(false);
-  }, [backend, hasAntigravityUsage, agyQuota, loadQuota]);
-
-  const reloadDetail = useCallback(
-    async (jobId: string) => {
-      if (!backend) return;
-      setLoadingDetail(true);
-      setDetailError(null);
-      try {
-        const res = await fetchJobDetail(backend, jobId);
-        setDetail(res);
-      } catch (err) {
-        setDetailError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLoadingDetail(false);
-      }
-    },
-    [backend],
-  );
+    void loadQuota(false, false).then(() => {
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) void reloadDetail(currentSelected, true);
+    });
+  }, [backend, hasAntigravityUsage, agyQuota, loadQuota, reloadDetail]);
 
   useEffect(() => {
     if (!backend || !selectedJobId) {
@@ -166,23 +214,53 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
       setDetailExpanded(false);
       return;
     }
-    void reloadDetail(selectedJobId);
+    void reloadDetail(selectedJobId, false);
   }, [backend, selectedJobId, runsVersion, reloadDetail]);
 
-  // If the selected run (or latest run in list) is still syncing post-run quota delta,
-  // re-fetch quietly once after ~4.5s so the 5h/weekly delta pops in automatically.
-  const hasPendingQuota = Boolean(
-    detail?.summary?.quota?.pending || runs.some((r) => r.summary.quota?.pending),
+  // Live silent polling while any run is active so completed pages, elapsed time,
+  // tokens, stage timings, and live quota stay fresh without spinner flicker.
+  useEffect(() => {
+    if (!backend || !hasActiveRuns) return;
+    let inFlight = false;
+    const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
+      const tasks: Promise<unknown>[] = [reload(true)];
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) tasks.push(reloadDetail(currentSelected, true));
+      void Promise.all(tasks).finally(() => {
+        inFlight = false;
+      });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [backend, hasActiveRuns, reload, reloadDetail]);
+
+  // Periodically refresh Antigravity subscription quota (~35s, matching the 30s backend cache)
+  // while an Antigravity run is active so the mid-run quota delta updates automatically.
+  useEffect(() => {
+    if (!backend || !hasActiveAntigravityRun) return;
+    const timer = window.setInterval(() => {
+      void refreshQuotaAndSyncActive(false, true);
+    }, 35_000);
+    return () => window.clearInterval(timer);
+  }, [backend, hasActiveAntigravityRun, refreshQuotaAndSyncActive]);
+
+  // If a finished run is still syncing its post-run quota delta, re-fetch quietly
+  // after ~4.5s so the finalized 5h/weekly delta pops in automatically.
+  const hasTerminalPendingQuota = Boolean(
+    (detail && !isActiveJobState(detail.state) && detail.summary?.quota?.pending) ||
+      runs.some((r) => !isActiveJobState(r.state) && r.summary.quota?.pending),
   );
   useEffect(() => {
-    if (!backend || !hasPendingQuota) return;
+    if (!backend || !hasTerminalPendingQuota) return;
     const timer = window.setTimeout(() => {
-      void reload();
-      if (selectedJobId) void reloadDetail(selectedJobId);
-      if (hasAntigravityUsage) void loadQuota(true);
+      void reload(true);
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) void reloadDetail(currentSelected, true);
+      if (hasAntigravityUsage) void loadQuota(true, true);
     }, 4500);
     return () => window.clearTimeout(timer);
-  }, [backend, hasPendingQuota, reload, reloadDetail, selectedJobId, hasAntigravityUsage, loadQuota]);
+  }, [backend, hasTerminalPendingQuota, reload, reloadDetail, hasAntigravityUsage, loadQuota]);
 
   const singleCount = useMemo(() => runs.filter((r) => (r.summary?.kind ?? r.kind) === "single").length, [runs]);
 
@@ -277,8 +355,9 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
           size="sm"
           variant="ghost"
           onClick={() => {
-            void reload();
-            if (hasAntigravityUsage) void loadQuota(true);
+            void reload(false);
+            if (selectedJobId) void reloadDetail(selectedJobId, false);
+            if (hasAntigravityUsage) void refreshQuotaAndSyncActive(true, false);
           }}
           disabled={loading}
         >
@@ -370,7 +449,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void loadQuota(true)}
+                    onClick={() => void refreshQuotaAndSyncActive(true, false)}
                     disabled={loadingQuota}
                   >
                     {loadingQuota ? l("读取中…", "Loading…") : l("刷新额度", "Refresh Quota")}
@@ -512,6 +591,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                 <div className="flex flex-col gap-2">
                   {visibleRuns.map((run) => {
                     const s = run.summary;
+                    const isRunActive = isActiveJobState(run.state);
                     const state = formatRunState(run.state, s.failedPages);
                     const active = selectedJobId === run.id;
                     const hasTokens = s.usage.inputTokens > 0 || s.usage.outputTokens > 0;
@@ -520,7 +600,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                     const throughputMs = throughputMsOf(s);
                     const q = s.quota;
                     const qChips =
-                      q && !q.pending
+                      q && (q.fiveHour?.afterRemainingPct != null || q.weekly?.afterRemainingPct != null)
                         ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, l("周", "Weekly"))].filter(Boolean)
                         : [];
                     return (
@@ -585,10 +665,15 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                                 {formatTokens(s.usage.outputTokens)}
                               </span>
                             )}
-                            {q?.pending ? (
-                              <span className="whitespace-nowrap text-main">{l("同步额度中…", "Syncing quota…")}</span>
-                            ) : qChips.length > 0 ? (
-                              <span className="whitespace-nowrap font-medium text-main">{qChips.join(" · ")}</span>
+                            {qChips.length > 0 ? (
+                              <span className="whitespace-nowrap font-medium text-main">
+                                {qChips.join(" · ")}
+                                {isRunActive ? l("（实时）", " (live)") : ""}
+                              </span>
+                            ) : q?.pending ? (
+                              <span className="whitespace-nowrap text-main">
+                                {isRunActive ? l("额度追踪中", "Tracking quota") : l("同步额度中…", "Syncing quota…")}
+                              </span>
                             ) : cost.kind === "estimated" && hasTokens ? (
                               <span className="whitespace-nowrap font-medium text-ink">{cost.formatted}</span>
                             ) : cost.kind === "subscription" && hasTokens ? (
@@ -626,6 +711,8 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                 onOpenProject={(pid) => onOpenProject(pid)}
                 onJumpToPage={handleJumpToPage}
                 jobActive={jobActive}
+                onRefreshQuota={() => void refreshQuotaAndSyncActive(true, false)}
+                refreshingQuota={loadingQuota}
               />
             ) : null}
           </div>

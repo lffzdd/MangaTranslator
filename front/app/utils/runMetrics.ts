@@ -172,6 +172,18 @@ export function formatPipelineModeLabel(mode: string | null | undefined): string
   return L("完整翻译", "Full Translate");
 }
 
+export const ACTIVE_JOB_STATES: ReadonlySet<string> = new Set([
+  "queued",
+  "running",
+  "pausing",
+  "paused",
+  "canceling",
+]);
+
+export function isActiveJobState(state: string | null | undefined): boolean {
+  return Boolean(state && ACTIVE_JOB_STATES.has(state));
+}
+
 export function formatRunState(state: JobState | string, failedPages = 0): { label: string; tone: "ok" | "warn" | "accent" | "plain" } {
   switch (state) {
     case "completed":

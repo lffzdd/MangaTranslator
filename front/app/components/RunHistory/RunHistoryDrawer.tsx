@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   commandJob,
   fetchJobDetail,
+  fetchTranslatorQuota,
   listRuns,
   type JobDetail,
   type JobDetailPage,
@@ -23,6 +24,7 @@ import {
   formatRunState,
   formatTokens,
   formatTranslatorAndModel,
+  isActiveJobState,
   throughputMsOf,
 } from "@/utils/runMetrics";
 import { RunDetailView } from "./RunDetailView";
@@ -75,28 +77,61 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [refreshingQuota, setRefreshingQuota] = useState(false);
+  const selectedJobIdRef = useRef<string | null>(selectedJobId);
+  selectedJobIdRef.current = selectedJobId;
 
   useEffect(() => {
     setSelectedJobId(initialJobId);
   }, [initialJobId]);
 
-  const loadList = useCallback(async () => {
-    if (!backend) return;
-    setLoadingList(true);
-    setListError(null);
-    try {
-      const res = await listRuns(backend, { projectId, limit: 100 });
-      setRuns(res.runs);
-      setTotal(res.total);
-    } catch (error) {
-      setListError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setLoadingList(false);
-    }
-  }, [backend, projectId]);
+  const loadList = useCallback(
+    async (silent = false) => {
+      if (!backend) return;
+      if (!silent) {
+        setLoadingList(true);
+        setListError(null);
+      }
+      try {
+        const res = await listRuns(backend, { projectId, limit: 100 });
+        setRuns(res.runs);
+        setTotal(res.total);
+      } catch (error) {
+        if (!silent) setListError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (!silent) setLoadingList(false);
+      }
+    },
+    [backend, projectId],
+  );
+
+  const loadDetail = useCallback(
+    async (jobId: string, silent = false) => {
+      if (!backend) return;
+      if (!silent) {
+        setLoadingDetail(true);
+        setDetailError(null);
+      }
+      try {
+        const data = await fetchJobDetail(backend, jobId);
+        if (selectedJobIdRef.current === jobId) {
+          setDetail(data);
+        }
+      } catch (error) {
+        if (!silent && selectedJobIdRef.current === jobId) {
+          setDetailError(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        if (!silent && selectedJobIdRef.current === jobId) {
+          setLoadingDetail(false);
+        }
+      }
+    },
+    [backend],
+  );
 
   useEffect(() => {
-    void loadList();
+    void loadList(false);
   }, [loadList, runsVersion]);
 
   useEffect(() => {
@@ -105,39 +140,46 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
       setDetailError(null);
       return;
     }
-    let cancelled = false;
-    setLoadingDetail(true);
-    setDetailError(null);
-    void fetchJobDetail(backend, selectedJobId)
-      .then((data) => {
-        if (!cancelled) setDetail(data);
-      })
-      .catch((error) => {
-        if (!cancelled) setDetailError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDetail(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [backend, selectedJobId, runsVersion]);
+    void loadDetail(selectedJobId, false);
+  }, [backend, selectedJobId, runsVersion, loadDetail]);
 
-  const hasPendingQuota = Boolean(
-    detail?.summary?.quota?.pending || runs.some((r) => r.summary.quota?.pending),
+  const hasActiveRuns = useMemo(
+    () =>
+      jobActive ||
+      runs.some((r) => isActiveJobState(r.state)) ||
+      Boolean(detail && isActiveJobState(detail.state)),
+    [jobActive, runs, detail],
+  );
+
+  useEffect(() => {
+    if (!backend || !hasActiveRuns) return;
+    let inFlight = false;
+    const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
+      const tasks: Promise<unknown>[] = [loadList(true)];
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) tasks.push(loadDetail(currentSelected, true));
+      void Promise.all(tasks).finally(() => {
+        inFlight = false;
+      });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [backend, hasActiveRuns, loadList, loadDetail]);
+
+  const hasTerminalPendingQuota = Boolean(
+    (detail && !isActiveJobState(detail.state) && detail.summary?.quota?.pending) ||
+      runs.some((r) => !isActiveJobState(r.state) && r.summary.quota?.pending),
   );
   useEffect(() => {
-    if (!backend || !hasPendingQuota) return;
+    if (!backend || !hasTerminalPendingQuota) return;
     const timer = window.setTimeout(() => {
-      void loadList();
-      if (selectedJobId) {
-        void fetchJobDetail(backend, selectedJobId)
-          .then((data) => setDetail(data))
-          .catch(() => {});
-      }
+      void loadList(true);
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) void loadDetail(currentSelected, true);
     }, 4500);
     return () => window.clearTimeout(timer);
-  }, [backend, hasPendingQuota, loadList, selectedJobId]);
+  }, [backend, hasTerminalPendingQuota, loadList, loadDetail]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -164,6 +206,21 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
       return true;
     });
   }, [runs, kindFilter, hideSingles]);
+
+  const handleRefreshQuota = useCallback(async () => {
+    if (!backend) return;
+    setRefreshingQuota(true);
+    try {
+      await fetchTranslatorQuota(backend, "antigravity", true);
+      void loadList(true);
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected) void loadDetail(currentSelected, true);
+    } catch {
+      // Ignore transient quota fetch failure in drawer
+    } finally {
+      setRefreshingQuota(false);
+    }
+  }, [backend, loadList, loadDetail]);
 
   const handleRetryFailed = async (jobDetail: JobDetail) => {
     if (!backend) return;
@@ -207,7 +264,15 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
             </span>
           </div>
           <div className="flex-1" />
-          <Button size="sm" variant="ghost" onClick={() => void loadList()} disabled={loadingList}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              void loadList(false);
+              if (selectedJobId) void loadDetail(selectedJobId, false);
+            }}
+            disabled={loadingList}
+          >
             {loadingList ? l("刷新中…", "Refreshing…") : l("刷新", "Refresh")}
           </Button>
           <button
@@ -248,6 +313,8 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                 onRetryFailed={handleRetryFailed}
                 retrying={retrying}
                 jobActive={jobActive}
+                onRefreshQuota={() => void handleRefreshQuota()}
+                refreshingQuota={refreshingQuota}
               />
             ) : null
           ) : (
@@ -309,6 +376,7 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                 <div className="flex flex-col gap-2">
                   {filteredRuns.map((run) => {
                     const s = run.summary;
+                    const isRunActive = isActiveJobState(run.state);
                     const state = formatRunState(run.state, s.failedPages);
                     const hitPct = cacheHitRate(s.usage);
                     const hasTokens = s.usage.inputTokens > 0 || s.usage.outputTokens > 0;
@@ -316,7 +384,7 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                     const throughputMs = throughputMsOf(s);
                     const q = s.quota;
                     const qChips =
-                      q && !q.pending
+                      q && (q.fiveHour?.afterRemainingPct != null || q.weekly?.afterRemainingPct != null)
                         ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, l("周", "Weekly"))].filter(Boolean)
                         : [];
                     return (
@@ -375,10 +443,15 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                                 {" · "}{l("输出", "Out")} {formatTokens(s.usage.outputTokens)}
                               </span>
                             )}
-                            {q?.pending ? (
-                              <span className="whitespace-nowrap text-main">{l("同步额度中…", "Syncing quota…")}</span>
-                            ) : qChips.length > 0 ? (
-                              <span className="whitespace-nowrap font-medium text-main">{qChips.join(" · ")}</span>
+                            {qChips.length > 0 ? (
+                              <span className="whitespace-nowrap font-medium text-main">
+                                {qChips.join(" · ")}
+                                {isRunActive ? l("（实时）", " (live)") : ""}
+                              </span>
+                            ) : q?.pending ? (
+                              <span className="whitespace-nowrap text-main">
+                                {isRunActive ? l("额度追踪中", "Tracking quota") : l("同步额度中…", "Syncing quota…")}
+                              </span>
                             ) : cost.kind === "estimated" && hasTokens ? (
                               <span className="whitespace-nowrap font-medium text-ink">{cost.formatted}</span>
                             ) : cost.kind === "subscription" && hasTokens ? (

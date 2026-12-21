@@ -20,6 +20,7 @@ from PIL import Image, ImageOps
 SCHEMA_VERSION = 1
 LAB_PROJECT_ID = "__lab__"
 LAB_VOLUME_ID = "__lab_volume__"
+ACTIVE_JOB_STATES = frozenset({"queued", "running", "pausing", "paused", "canceling"})
 
 
 def now_ms() -> int:
@@ -234,20 +235,78 @@ class Storage:
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, now_ms()),
             )
+        self._repair_interrupted_job_durations_once()
+
+    @staticmethod
+    def _last_job_activity_ms(connection: sqlite3.Connection, job_id: str, created_at: int) -> int:
+        row = connection.execute(
+            """
+            SELECT MAX(ts) AS last_ts FROM (
+                SELECT created_at AS ts FROM job_events WHERE job_id = ? AND phase != 'interrupted'
+                UNION ALL
+                SELECT finished_at AS ts FROM job_pages WHERE job_id = ? AND finished_at IS NOT NULL
+                UNION ALL
+                SELECT ? AS ts
+            )
+            """,
+            (job_id, job_id, created_at),
+        ).fetchone()
+        last_ts = int(row["last_ts"]) if row is not None and row["last_ts"] is not None else int(created_at)
+        return max(int(created_at), last_ts)
+
+    def _repair_interrupted_job_durations_once(self) -> None:
+        """One-time repair for interrupted runs whose finished_at was stamped at a much later restart."""
+        marker = "repair_interrupted_job_durations_v1"
+        if self.get_migration(marker) is not None:
+            return
+        repaired = 0
+        with self.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, created_at, finished_at, active_duration_ms FROM jobs WHERE state = 'interrupted'"
+            ).fetchall()
+            for row in rows:
+                job_id = row["id"]
+                created_at = int(row["created_at"] or 0)
+                last_ts = self._last_job_activity_ms(connection, job_id, created_at)
+                stored_finished = row["finished_at"]
+                stored_active = row["active_duration_ms"]
+                # Repair when active_duration_ms was never recorded or finished_at overshot last event by >60s.
+                if stored_active is None or (stored_finished is not None and int(stored_finished) - last_ts > 60_000):
+                    active_ms = max(0, last_ts - created_at)
+                    connection.execute(
+                        "UPDATE jobs SET finished_at = ?, active_duration_ms = ? WHERE id = ?",
+                        (last_ts, active_ms, job_id),
+                    )
+                    self._refresh_job_summary_in_tx(connection, job_id)
+                    repaired += 1
+            connection.execute(
+                "INSERT OR REPLACE INTO migration_markers(name, payload_json, completed_at) VALUES (?, ?, ?)",
+                (marker, json.dumps({"repaired": repaired}, sort_keys=True), now_ms()),
+            )
 
     def recover_interrupted_jobs(self) -> int:
         with self.transaction() as connection:
             timestamp = now_ms()
-            job_ids = [row[0] for row in connection.execute(
-                "SELECT id FROM jobs WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')"
-            ).fetchall()]
-            cursor = connection.execute(
-                """
-                UPDATE jobs SET state = 'interrupted', finished_at = COALESCE(finished_at, ?), updated_at = ?
-                WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')
-                """,
-                (timestamp, timestamp),
-            )
+            active_rows = connection.execute(
+                "SELECT id, created_at FROM jobs WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')"
+            ).fetchall()
+            job_ids = [row["id"] for row in active_rows]
+            for row in active_rows:
+                job_id = row["id"]
+                created_at = int(row["created_at"] or timestamp)
+                last_ts = self._last_job_activity_ms(connection, job_id, created_at)
+                active_ms = max(0, last_ts - created_at)
+                connection.execute(
+                    """
+                    UPDATE jobs
+                    SET state = 'interrupted',
+                        finished_at = COALESCE(finished_at, ?),
+                        active_duration_ms = COALESCE(active_duration_ms, ?),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (last_ts, active_ms, timestamp, job_id),
+                )
             if job_ids:
                 placeholders = ",".join("?" for _ in job_ids)
                 connection.execute(
@@ -283,7 +342,7 @@ class Storage:
                 )
                 for interrupted_id in job_ids:
                     self._refresh_job_summary_in_tx(connection, interrupted_id)
-            return cursor.rowcount
+            return len(job_ids)
 
     def cancel_unfinished_job_pages(self, job_id: str) -> None:
         """Mark unfinished job_pages canceled and unwind in-flight page statuses."""
@@ -1178,26 +1237,37 @@ class Storage:
             self._refresh_job_summary_in_tx(connection, job_id)
         return self.get_job(job_id)
 
-    def _job_summary_from_row(self, row: sqlite3.Row, page_rows: Sequence[sqlite3.Row] | None = None) -> dict[str, Any]:
+    def _job_summary_from_row(
+        self,
+        row: sqlite3.Row,
+        page_rows: Sequence[sqlite3.Row] | None = None,
+        *,
+        live_active_duration_ms: int | None = None,
+    ) -> dict[str, Any]:
         keys = row.keys()
+        is_active = row["state"] in ACTIVE_JOB_STATES
         raw = row["summary_json"] if "summary_json" in keys else None
+        cached_quota: dict[str, Any] | None = None
         if raw:
             try:
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict):
-                    # Backfill derived execution & throughput metrics for rows saved earlier.
-                    if parsed.get("avgExecDurationMs") is None:
-                        pb = parsed.get("phaseBreakdownAvg")
-                        if isinstance(pb, dict) and pb:
-                            exec_sum = sum(int(v) for v in pb.values() if isinstance(v, (int, float)) and v > 0)
-                            parsed["avgExecDurationMs"] = exec_sum if exec_sum > 0 else None
-                    if parsed.get("throughputMsPerPage") is None:
-                        dur = parsed.get("activeDurationMs")
-                        done = parsed.get("completedPages")
-                        if isinstance(dur, (int, float)) and dur > 0 and isinstance(done, int) and done > 0:
-                            parsed["throughputMsPerPage"] = round(dur / done)
-                    parsed.setdefault("quota", None)
-                    return parsed
+                    if isinstance(parsed.get("quota"), dict):
+                        cached_quota = parsed["quota"]
+                    if not is_active:
+                        # Backfill derived execution & throughput metrics for rows saved earlier.
+                        if parsed.get("avgExecDurationMs") is None:
+                            pb = parsed.get("phaseBreakdownAvg")
+                            if isinstance(pb, dict) and pb:
+                                exec_sum = sum(int(v) for v in pb.values() if isinstance(v, (int, float)) and v > 0)
+                                parsed["avgExecDurationMs"] = exec_sum if exec_sum > 0 else None
+                        if parsed.get("throughputMsPerPage") is None:
+                            dur = parsed.get("activeDurationMs")
+                            done = parsed.get("completedPages")
+                            if isinstance(dur, (int, float)) and dur > 0 and isinstance(done, int) and done > 0:
+                                parsed["throughputMsPerPage"] = round(dur / done)
+                        parsed.setdefault("quota", None)
+                        return parsed
             except Exception:
                 pass
         if page_rows is None:
@@ -1206,16 +1276,24 @@ class Storage:
                 (row["id"],),
             )
         vol_name = row["volume_name"] if "volume_name" in keys else None
-        return self._build_job_summary(
+        active_dur = live_active_duration_ms
+        if active_dur is None:
+            active_dur = row["active_duration_ms"] if "active_duration_ms" in keys else None
+        if active_dur is None and is_active and row["created_at"]:
+            active_dur = max(0, now_ms() - int(row["created_at"]))
+        summary = self._build_job_summary(
             config=json.loads(row["config_json"]),
             kind=row["kind"] if "kind" in keys and row["kind"] else ("single" if len(page_rows) == 1 else "batch"),
             volume_id=row["volume_id"] if "volume_id" in keys else None,
             volume_name=vol_name,
             created_at=row["created_at"],
             finished_at=row["finished_at"] if "finished_at" in keys else None,
-            active_duration_ms=row["active_duration_ms"] if "active_duration_ms" in keys else None,
+            active_duration_ms=active_dur,
             page_rows=page_rows,
         )
+        if cached_quota is not None:
+            summary["quota"] = cached_quota
+        return summary
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         rows = self._query(
@@ -1393,6 +1471,7 @@ class Storage:
         project_id: str | None = None,
         since_ms: int | None = None,
         days: int | None = None,
+        live_durations: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         clauses = ["j.project_id IS NOT NULL", "j.project_id != ?"]
         params: list[Any] = [LAB_PROJECT_ID]
@@ -1430,7 +1509,8 @@ class Storage:
         model_buckets: dict[tuple[str, str], dict[str, Any]] = {}
 
         for row in rows:
-            summary = self._job_summary_from_row(row)
+            live_dur = live_durations.get(row["id"]) if live_durations else None
+            summary = self._job_summary_from_row(row, live_active_duration_ms=live_dur)
             total_runs += 1
             kind = str(summary.get("kind") or row["kind"] or "batch")
             if kind == "retry":

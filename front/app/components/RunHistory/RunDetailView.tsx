@@ -18,6 +18,7 @@ import {
   formatRunDuration,
   formatRunState,
   formatTokens,
+  isActiveJobState,
   parseJobConfigToSettings,
   throughputMsOf,
 } from "@/utils/runMetrics";
@@ -38,6 +39,9 @@ export interface RunDetailViewProps {
   /** Optional expand/collapse toggle in split-pane RunsScreen. */
   expanded?: boolean;
   onToggleExpand?: () => void;
+  /** Optional live quota refresh action (for active Antigravity runs). */
+  onRefreshQuota?: () => void;
+  refreshingQuota?: boolean;
 }
 
 type PageTab = "all" | "failed" | "slowest";
@@ -53,6 +57,8 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
   onBack,
   expanded,
   onToggleExpand,
+  onRefreshQuota,
+  refreshingQuota = false,
 }) => {
   const { locale, l } = useI18n();
   const numLocale = intlLocale(locale);
@@ -64,11 +70,14 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
 
   const summary = detail.summary;
   const usage = summary?.usage;
+  const isActive = isActiveJobState(detail.state);
+  const isPaused = detail.state === "paused" || detail.state === "pausing";
   const stateInfo = formatRunState(detail.state, summary?.failedPages ?? 0);
   const hitPct = cacheHitRate(usage);
   const cost = estimateUsageCost(summary?.translator, summary?.model, usage);
   const hasTokens = Boolean(usage && (usage.inputTokens > 0 || usage.outputTokens > 0));
   const completedCount = summary?.completedPages ?? detail.pages.filter((p) => p.state === "completed").length;
+  const totalPagesCount = summary?.totalPages ?? detail.pages.length;
   const avgTokensPerPage =
     hasTokens && completedCount > 0 && usage
       ? {
@@ -183,6 +192,32 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
 
   const isAntigravityRun = isExternalCliProvider(summary?.translator ?? "");
   const quota = summary?.quota ?? null;
+  const hasLiveQuotaDelta = Boolean(
+    quota && (quota.fiveHour?.afterRemainingPct != null || quota.weekly?.afterRemainingPct != null),
+  );
+  const hasQuotaBaseline = Boolean(
+    quota && (quota.fiveHour?.beforeRemainingPct != null || quota.weekly?.beforeRemainingPct != null),
+  );
+  const remainingPages = Math.max(0, totalPagesCount - completedCount - failedPages.length);
+  const pagesSubLabel = isActive
+    ? isPaused
+      ? failedPages.length > 0
+        ? l("已暂停 · 剩余 {rem} 页 · {f} 页失败", "Paused · {rem} left · {f} failed", {
+            rem: remainingPages,
+            f: failedPages.length,
+          })
+        : l("已暂停 · 剩余 {rem} 页", "Paused · {rem} left", { rem: remainingPages })
+      : failedPages.length > 0
+        ? l("进行中 · 剩余 {rem} 页 · {f} 页失败", "In progress · {rem} left · {f} failed", {
+            rem: remainingPages,
+            f: failedPages.length,
+          })
+        : l("进行中 · 剩余 {rem} 页", "In progress · {rem} left", { rem: remainingPages })
+    : failedPages.length > 0
+      ? l("{n} 页失败", "{n} failed", { n: failedPages.length })
+      : (summary?.canceledPages ?? 0) > 0
+        ? l("{n} 页已取消", "{n} canceled", { n: summary?.canceledPages ?? 0 })
+        : l("全部成功", "All succeeded");
 
   return (
     <div className="flex flex-col gap-5">
@@ -211,7 +246,12 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
             <span className="whitespace-nowrap rounded-full bg-main-soft px-2.5 py-0.5 text-xs font-bold text-main">
               {formatKindLabel(summary?.kind ?? detail.kind)}
             </span>
-            <span className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ${stateBadgeClass}`}>
+            <span
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ${stateBadgeClass}`}
+            >
+              {detail.state === "running" && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-main" aria-hidden="true" />
+              )}
               {stateInfo.label}
             </span>
           </div>
@@ -221,6 +261,11 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink2">
             <span>{l("开始于 {time}", "Started {time}", { time: formatDateTime(detail.createdAt) })}</span>
             {detail.finishedAt && <span>{l("结束于 {time}", "Finished {time}", { time: formatDateTime(detail.finishedAt) })}</span>}
+            {isActive && (
+              <span className="text-main">
+                {isPaused ? l("已暂停，计时已冻结", "Paused · timer frozen") : l("实时更新中", "Updating live")}
+              </span>
+            )}
             {pausedExcludedMs && (
               <span>{l("（已自动剔除暂停 {dur}）", "(excluded {dur} paused)", { dur: formatRunDuration(pausedExcludedMs) })}</span>
             )}
@@ -237,18 +282,12 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
       <div className={`grid gap-2.5 ${expanded ? "grid-cols-2 lg:grid-cols-4" : "grid-cols-2"}`}>
         <MetricCard
           label={l("完成页数", "Pages Completed")}
-          value={`${summary?.completedPages ?? completedCount} / ${summary?.totalPages ?? detail.pages.length}`}
-          sub={
-            failedPages.length > 0
-              ? l("{n} 页失败", "{n} failed", { n: failedPages.length })
-              : (summary?.canceledPages ?? 0) > 0
-                ? l("{n} 页已取消", "{n} canceled", { n: summary?.canceledPages ?? 0 })
-                : l("全部成功", "All succeeded")
-          }
+          value={`${completedCount} / ${totalPagesCount}`}
+          sub={pagesSubLabel}
           subTone={failedPages.length > 0 ? "accent" : "plain"}
         />
         <MetricCard
-          label={l("有效耗时", "Active Duration")}
+          label={isActive ? l("已用耗时", "Elapsed Time") : l("有效耗时", "Active Duration")}
           value={formatRunDuration(activeDurationMs)}
           sub={
             throughputMs
@@ -258,7 +297,9 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
                     ? l(" · 纯执行 {e} 秒/页", " · Exec {e}s/page", { e: (execAvgMs / 1000).toFixed(1) })
                     : "",
                 })
-              : "—"
+              : isActive
+                ? l("等待首页完成…", "Waiting for first page…")
+                : "—"
           }
         />
         <MetricCard
@@ -305,13 +346,58 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
             <h4 className="m-0 font-bold text-ink">
               {l("Antigravity 订阅额度消耗（5 小时 & 周）", "Antigravity Subscription Quota Usage (5h & Weekly)")}
             </h4>
-            {quota?.groupName && (
-              <span className="whitespace-nowrap rounded-full bg-panel px-2.5 py-0.5 text-xs text-ink2">
-                {l("模型组：{name}", "Model Group: {name}", { name: quota.groupName })}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isActive && hasLiveQuotaDelta && (
+                <span className="whitespace-nowrap rounded-full bg-main-soft px-2.5 py-0.5 text-xs font-bold text-main">
+                  {l("运行中实时估算", "Live Estimate")}
+                </span>
+              )}
+              {quota?.groupName && (
+                <span className="whitespace-nowrap rounded-full bg-panel px-2.5 py-0.5 text-xs text-ink2">
+                  {l("模型组：{name}", "Model Group: {name}", { name: quota.groupName })}
+                </span>
+              )}
+              {isActive && onRefreshQuota && (
+                <Button size="sm" variant="outline" onClick={onRefreshQuota} disabled={refreshingQuota}>
+                  {refreshingQuota ? l("读取中…", "Loading…") : l("刷新额度", "Refresh Quota")}
+                </Button>
+              )}
+            </div>
           </div>
-          {quota?.pending ? (
+          {isActive ? (
+            quota && (hasLiveQuotaDelta || hasQuotaBaseline) ? (
+              <>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <QuotaDeltaCard label={l("5 小时额度", "5-Hour Quota")} windowDelta={quota.fiveHour} live />
+                  <QuotaDeltaCard label={l("周额度", "Weekly Quota")} windowDelta={quota.weekly} live />
+                </div>
+                <p className="m-0 text-xs text-ink2">
+                  {hasLiveQuotaDelta
+                    ? l(
+                        "运行中按启动前基准与最近一次 agy usage 快照实时估算；任务结束后会自动再次校准并固化结果。",
+                        "Live mid-run estimate from pre-run baseline and latest agy usage snapshot; finalized automatically on completion.",
+                      )
+                    : l(
+                        "已记录启动前额度基准；点「刷新额度」或稍候将自动更新运行中实时消耗，任务结束后结算最终差值。",
+                        "Pre-run baseline recorded. Click Refresh Quota or wait briefly for live usage; final delta settles on completion.",
+                      )}
+                </p>
+              </>
+            ) : (
+              <div className="text-xs text-ink2">
+                {locale === "en" ? (
+                  <>
+                    Run in progress — capturing pre-run quota baseline from local <code>agy usage</code>. Live usage
+                    will appear shortly and finalize automatically when the run finishes.
+                  </>
+                ) : (
+                  <>
+                    任务进行中，正在读取本机 <code>agy usage</code> 启动前额度基准；运行期间将显示实时估算，任务结束后自动结算本次消耗。
+                  </>
+                )}
+              </div>
+            )
+          ) : quota?.pending ? (
             <div className="text-xs text-ink2">
               {locale === "en" ? (
                 <>Syncing post-run quota delta from local <code>agy usage</code>; updates automatically in a few seconds…</>
@@ -749,10 +835,11 @@ export const RunDetailView: React.FC<RunDetailViewProps> = ({
   );
 };
 
-const QuotaDeltaCard: React.FC<{ label: string; windowDelta: QuotaWindowDelta | null | undefined }> = ({
-  label,
-  windowDelta,
-}) => {
+const QuotaDeltaCard: React.FC<{
+  label: string;
+  windowDelta: QuotaWindowDelta | null | undefined;
+  live?: boolean;
+}> = ({ label, windowDelta, live = false }) => {
   const { l } = useI18n();
   if (!windowDelta) {
     return (
@@ -771,12 +858,19 @@ const QuotaDeltaCard: React.FC<{ label: string; windowDelta: QuotaWindowDelta | 
       ? {
           text:
             windowDelta.usedPct === 0
-              ? l("消耗 ≈0%", "Used ≈0%")
-              : l("本次消耗 -{pct}", "Used -{pct}", { pct: formatQuotaPct(windowDelta.usedPct) }),
+              ? live
+                ? l("目前消耗 ≈0%", "Used so far ≈0%")
+                : l("消耗 ≈0%", "Used ≈0%")
+              : live
+                ? l("已消耗 -{pct}", "Used -{pct}", { pct: formatQuotaPct(windowDelta.usedPct) })
+                : l("本次消耗 -{pct}", "Used -{pct}", { pct: formatQuotaPct(windowDelta.usedPct) }),
           cls: windowDelta.usedPct > 0 ? "bg-main-soft text-main" : "bg-sunk text-ink2",
         }
-      : { text: l("仅记跑后剩余", "Post-run only"), cls: "bg-sunk text-ink2" };
-  const barPct = afterPct != null ? Math.max(0, Math.min(100, afterPct)) : 0;
+      : beforePct != null && afterPct == null
+        ? { text: l("追踪中", "Tracking"), cls: "bg-main-soft text-main" }
+        : { text: l("仅记跑后剩余", "Post-run only"), cls: "bg-sunk text-ink2" };
+  const displayPct = afterPct ?? beforePct;
+  const barPct = displayPct != null ? Math.max(0, Math.min(100, displayPct)) : 0;
   const barColor = barPct <= 15 ? "bg-accent" : barPct <= 35 ? "bg-warn" : "bg-ok";
 
   return (
@@ -796,7 +890,9 @@ const QuotaDeltaCard: React.FC<{ label: string; windowDelta: QuotaWindowDelta | 
             ? l("剩余 {b} → {a}", "Left {b} → {a}", { b: formatQuotaPct(beforePct), a: formatQuotaPct(afterPct) })
             : afterPct != null
               ? l("跑后剩余 {a}", "{a} left after run", { a: formatQuotaPct(afterPct) })
-              : "—"}
+              : beforePct != null
+                ? l("启动前剩余 {b}", "{b} left at start", { b: formatQuotaPct(beforePct) })
+                : "—"}
         </span>
         {resetText && <span>{resetText}</span>}
       </div>

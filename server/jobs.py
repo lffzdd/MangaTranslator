@@ -12,7 +12,7 @@ from server.admission import AdmissionGate, UNKNOWN_PAGE_COST, page_cost
 from server.credentials import CredentialVault
 from server.memory_budget import share_for
 from server.pipeline_types import JobConfig, PageOutput, PipelinePolicy
-from server.storage import LAB_PROJECT_ID, Storage, now_ms
+from server.storage import ACTIVE_JOB_STATES, LAB_PROJECT_ID, Storage, now_ms
 
 if TYPE_CHECKING:
     from server.pipeline import PipelineRunner
@@ -65,6 +65,9 @@ class JobRuntime:
     started_at_monotonic: float | None = None
     paused_started_at: float | None = None
     paused_total_seconds: float = 0.0
+    track_antigravity_quota: bool = False
+    quota_model: str | None = None
+    before_quota: Any = None
 
     def __post_init__(self) -> None:
         self.resume_gate.set()
@@ -211,11 +214,69 @@ class JobManager:
         with contextlib.suppress(KeyError):
             self.storage.update_project_status(project_id, status)
 
+    def _live_quota_for_runtime(self, runtime: JobRuntime, model: str | None) -> dict[str, Any] | None:
+        if not runtime.track_antigravity_quota:
+            return None
+        from manga_translator.translators.antigravity_runtime import (
+            compute_quota_delta,
+            get_cached_antigravity_quota,
+            quota_group_for_model,
+        )
+        effective_model = model or runtime.quota_model
+        before = runtime.before_quota
+        cached_after = get_cached_antigravity_quota()
+        if before is not None and getattr(before, "available", False):
+            # If we have a newer cached snapshot (e.g. from the live quota panel),
+            # compute a real-time mid-run delta while keeping `pending=True`.
+            after = (
+                cached_after
+                if cached_after is not None
+                and getattr(cached_after, "available", False)
+                and cached_after.fetched_at > before.fetched_at
+                else None
+            )
+            delta = compute_quota_delta(before, after, effective_model)
+            if delta is not None:
+                delta["pending"] = True
+                return delta
+        gid = quota_group_for_model(effective_model)
+        return {
+            "provider": "antigravity",
+            "groupId": gid,
+            "groupName": "Claude and GPT models" if gid == "claude_gpt" else "Gemini Models",
+            "pending": True,
+            "beforeAt": None,
+            "afterAt": None,
+            "fiveHour": None,
+            "weekly": None,
+        }
+
+    def _enrich_live_job(self, item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("state") not in ACTIVE_JOB_STATES:
+            return item
+        runtime = self._runtimes.get(item["id"])
+        if runtime is None:
+            return item
+        live_dur = runtime.active_duration_ms()
+        if live_dur > 0:
+            item["activeDurationMs"] = live_dur
+        summary = item.get("summary")
+        if isinstance(summary, dict):
+            if live_dur > 0:
+                summary["activeDurationMs"] = live_dur
+                done = int(summary.get("completedPages") or 0)
+                if done > 0:
+                    summary["throughputMsPerPage"] = round(live_dur / done)
+            live_quota = self._live_quota_for_runtime(runtime, summary.get("model"))
+            if live_quota is not None:
+                summary["quota"] = live_quota
+        return item
+
     def list_project_jobs(self, project_id: str, active_only: bool = False) -> list[dict[str, Any]]:
-        return self.storage.list_project_jobs(project_id, active_only=active_only)
+        return [self._enrich_live_job(job) for job in self.storage.list_project_jobs(project_id, active_only=active_only)]
 
     def get_detail(self, job_id: str) -> dict[str, Any]:
-        return self.storage.get_job_detail(job_id)
+        return self._enrich_live_job(self.storage.get_job_detail(job_id))
 
     def list_runs(
         self,
@@ -227,7 +288,7 @@ class JobManager:
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
-        return self.storage.list_runs(
+        result = self.storage.list_runs(
             project_id=project_id,
             kind=kind,
             since_ms=since_ms,
@@ -235,6 +296,8 @@ class JobManager:
             limit=limit,
             offset=offset,
         )
+        result["runs"] = [self._enrich_live_job(run) for run in result["runs"]]
+        return result
 
     def get_run_stats(
         self,
@@ -243,7 +306,17 @@ class JobManager:
         since_ms: int | None = None,
         days: int | None = None,
     ) -> dict[str, Any]:
-        return self.storage.get_run_stats(project_id=project_id, since_ms=since_ms, days=days)
+        live_durations = {
+            job_id: rt.active_duration_ms()
+            for job_id, rt in list(self._runtimes.items())
+            if rt.active_duration_ms() > 0
+        }
+        return self.storage.get_run_stats(
+            project_id=project_id,
+            since_ms=since_ms,
+            days=days,
+            live_durations=live_durations,
+        )
 
     async def cancel_project_jobs(self, project_id: str) -> None:
         """Cancel all active jobs associated with a project before deleting it."""
@@ -281,13 +354,24 @@ class JobManager:
                 raise ValueError(f"page {page_id} does not belong to project {project_id}")
         job_id = str(uuid.uuid4())
         job = self.storage.create_job(job_id, project_id, page_ids, config, credential_handle, kind=kind)
-        runtime = JobRuntime(project_id=project_id)
+        t_cfg = config.get("translator") or {}
+        job_translator = str(t_cfg.get("translator") or "").strip().lower()
+        track_quota = (
+            job_translator == "antigravity"
+            and project_id is not None
+            and project_id != LAB_PROJECT_ID
+        )
+        runtime = JobRuntime(
+            project_id=project_id,
+            track_antigravity_quota=track_quota,
+            quota_model=str(t_cfg.get("model") or "").strip() or None if track_quota else None,
+        )
         self._runtimes[job_id] = runtime
         runtime.task = asyncio.create_task(self._run(job_id, runtime), name=f"translation-job:{job_id}")
-        return job
+        return self._enrich_live_job(job)
 
     def get(self, job_id: str) -> dict[str, Any]:
-        return self.storage.get_job(job_id)
+        return self._enrich_live_job(self.storage.get_job(job_id))
 
     async def pause(self, job_id: str) -> dict[str, Any]:
         runtime = self._runtime(job_id)
@@ -469,8 +553,16 @@ class JobManager:
                 raise asyncio.CancelledError
             runtime.mark_started()
             if track_antigravity_quota:
+                runtime.track_antigravity_quota = True
+                runtime.quota_model = str((config.get("translator") or {}).get("model") or "").strip() or None
+
+                async def _capture_before_quota() -> Any:
+                    snap = await self._fetch_antigravity_quota(force=True)
+                    runtime.before_quota = snap
+                    return snap
+
                 before_quota_task = asyncio.create_task(
-                    self._fetch_antigravity_quota(force=True),
+                    _capture_before_quota(),
                     name=f"job-quota-before:{job_id}",
                 )
                 self._quota_tasks.add(before_quota_task)

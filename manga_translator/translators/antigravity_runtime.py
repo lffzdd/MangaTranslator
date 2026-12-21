@@ -73,24 +73,30 @@ _AUTH_ERROR_TOKENS = (
     "unauthenticated",
     "unauthorized",
     "authentication required",
+    "authentication failed",
     "login required",
     "no active account",
-    "credentials",
-    "401",
-    "403",
+    "invalid credentials",
+    "missing credentials",
+    "expired credentials",
+    "credentials expired",
 )
+_AUTH_HTTP_RE = re.compile(r"\b(?:http|status|code|error)[\s:=]+(?:401|403)\b", re.IGNORECASE)
 
 _RATE_LIMIT_TOKENS = (
-    "429",
     "rate limit",
     "ratelimit",
     "too many requests",
     "resource_exhausted",
-    "quota",
+    "quota exceeded",
+    "out of quota",
     "limit exceeded",
     "weekly limit",
     "five hour limit",
+    "5-hour limit",
 )
+_RATE_LIMIT_HTTP_RE = re.compile(r"\b(?:http|status|code|error)[\s:=]+429\b", re.IGNORECASE)
+_STDERR_RING_MAX_BYTES = 16 * 1024
 
 
 class AntigravityRuntimeError(RuntimeError):
@@ -212,6 +218,11 @@ _QUOTA_INFLIGHT: asyncio.Task[AntigravityQuotaSnapshot] | None = None
 DEFAULT_QUOTA_CACHE_SECONDS = 30.0
 
 
+def get_cached_antigravity_quota() -> AntigravityQuotaSnapshot | None:
+    """Return the latest in-memory quota snapshot without spawning a subprocess."""
+    return _QUOTA_CACHE
+
+
 def configure_antigravity_sandbox(root: Path | None) -> None:
     """Place generated custom agents and isolated worker cwd under app data."""
     global _SANDBOX_ROOT
@@ -294,11 +305,11 @@ def classify_cli_error(message: str, *, default_exc: type[AntigravityRuntimeErro
     """Map raw `agy` error text into structured exception types."""
     text = (message or "").strip()
     lower = text.lower()
-    if any(token in lower for token in _RATE_LIMIT_TOKENS):
+    if any(token in lower for token in _RATE_LIMIT_TOKENS) or _RATE_LIMIT_HTTP_RE.search(text):
         return AntigravityRateLimitError(
             f"Antigravity CLI 限流或配额不足 (429 rate limit / quota): {text}"
         )
-    if any(token in lower for token in _AUTH_ERROR_TOKENS):
+    if any(token in lower for token in _AUTH_ERROR_TOKENS) or _AUTH_HTTP_RE.search(text):
         return AntigravityAuthError(
             f"本机 Antigravity CLI 尚未登录或会话已失效，请在终端运行 `agy login` 后重试。({text})"
         )
@@ -783,6 +794,9 @@ class _AntigravityWorker:
         self._cleanup_fn = cleanup_fn or _cleanup_conversation
 
         self._proc: asyncio.subprocess.Process | None = None
+        self._stderr_chunks: deque[bytes] = deque()
+        self._stderr_bytes = 0
+        self._stderr_task: asyncio.Task[None] | None = None
         self.conversation_id: str | None = None
         self.turns = 0
         self.last_turn_input_tokens = 0
@@ -834,6 +848,8 @@ class _AntigravityWorker:
             ) from exc
 
         assert self._proc.stdout is not None
+        if self._proc.stderr is not None:
+            self._stderr_task = asyncio.create_task(self._drain_stderr())
         try:
             await self._wait_for_init()
         except BaseException:
@@ -841,14 +857,43 @@ class _AntigravityWorker:
             raise
         self.last_used_at = time.monotonic()
 
-    async def _read_stderr_snippet(self) -> str:
-        if self._proc is None or self._proc.stderr is None:
-            return ""
+    async def _drain_stderr(self) -> None:
+        """Continuously drain stderr into a bounded ring buffer to prevent OS pipe deadlocks."""
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return
+        stderr = proc.stderr
         try:
-            raw = await asyncio.wait_for(self._proc.stderr.read(4096), timeout=1.0)
-            return _ANSI_ESCAPE_RE.sub("", raw.decode("utf-8", errors="replace")).strip()
+            while True:
+                if hasattr(stderr, "read"):
+                    chunk = await stderr.read(4096)
+                else:
+                    chunk = await stderr.readline()
+                if not chunk:
+                    return
+                self._stderr_chunks.append(chunk)
+                self._stderr_bytes += len(chunk)
+                while self._stderr_bytes > _STDERR_RING_MAX_BYTES and len(self._stderr_chunks) > 1:
+                    dropped = self._stderr_chunks.popleft()
+                    self._stderr_bytes -= len(dropped)
+                if self._stderr_bytes > _STDERR_RING_MAX_BYTES and len(self._stderr_chunks) == 1:
+                    trimmed = self._stderr_chunks[0][-_STDERR_RING_MAX_BYTES:]
+                    self._stderr_chunks[0] = trimmed
+                    self._stderr_bytes = len(trimmed)
+        except asyncio.CancelledError:
+            raise
         except Exception:
+            return
+
+    async def _read_stderr_snippet(self) -> str:
+        task = self._stderr_task
+        if task is not None and not task.done():
+            with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=0.3)
+        if not self._stderr_chunks:
             return ""
+        raw = b"".join(self._stderr_chunks)
+        return _ANSI_ESCAPE_RE.sub("", raw.decode("utf-8", errors="replace")).strip()
 
     async def _wait_for_init(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
@@ -990,6 +1035,13 @@ class _AntigravityWorker:
                     proc.kill()
                 with contextlib.suppress(Exception):
                     await proc.wait()
+
+        stderr_task = self._stderr_task
+        self._stderr_task = None
+        if stderr_task is not None and not stderr_task.done():
+            stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await stderr_task
 
         cid = self.conversation_id
         self.conversation_id = None
