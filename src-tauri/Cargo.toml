@@ -1,6 +1,6 @@
 [package]
 name = "manga-translator"
-version = "0.3.0-alpha.2"
+version = "0.3.0-alpha.3"
 description = "Local desktop interface for Manga Image Translator"
 authors = ["MangaTranslate"]
 edition = "2021"
