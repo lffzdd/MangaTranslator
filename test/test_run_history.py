@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -16,13 +16,11 @@ from manga_translator.translators.antigravity_runtime import (
     AntigravityQuotaBucket,
     AntigravityQuotaGroup,
     AntigravityQuotaSnapshot,
-    AntigravityTurnResult,
     _AntigravityWorker,
     compute_quota_delta,
     parse_usage_json_output,
 )
 from manga_translator.translators.usage import (
-    TranslationUsage,
     capture_translation_usage,
     record_gemini_usage,
     record_openai_usage,

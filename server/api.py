@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 import threading
 import time
 import weakref
@@ -447,6 +448,16 @@ def _not_found(entity: str, identifier: str) -> HTTPException:
     return HTTPException(status_code=404, detail=f"{entity} '{identifier}' was not found")
 
 
+AGY_SANDBOX_ENV = "MANGA_TRANSLATOR_AGY_SANDBOX"
+
+
+async def _close_antigravity_if_loaded() -> None:
+    # No worker can exist unless the runtime module was imported.
+    runtime = sys.modules.get("manga_translator.translators.antigravity_runtime")
+    if runtime is not None:
+        await runtime.close_antigravity_runtime()
+
+
 def create_app(
     *,
     data_dir: Path | None = None,
@@ -456,11 +467,10 @@ def create_app(
 ) -> FastAPI:
     data_root = (data_dir or Path(os.getenv("MANGA_TRANSLATOR_DATA_DIR", "./.local-data"))).resolve()
     models = (model_dir or data_root / "models").resolve()
-    from manga_translator.translators.antigravity_runtime import (
-        close_antigravity_runtime,
-        configure_antigravity_sandbox,
-    )
-    configure_antigravity_sandbox(data_root / "agy-sandbox")
+    # Importing antigravity_runtime loads the whole manga_translator package
+    # (detection models, torch extras). Keep it out of startup: the sandbox
+    # path travels by environment and is read when a worker first needs it.
+    os.environ[AGY_SANDBOX_ENV] = str((data_root / "agy-sandbox").resolve())
     storage = Storage(data_root)
     vault = CredentialVault(nonce)
     with _LOG_LOCK:
@@ -477,7 +487,7 @@ def create_app(
         async with AsyncExitStack() as cleanup:
             cleanup.callback(storage.close)
             cleanup.callback(vault.clear)
-            cleanup.push_async_callback(close_antigravity_runtime)
+            cleanup.push_async_callback(_close_antigravity_if_loaded)
             if hasattr(runner, "close"):
                 cleanup.push_async_callback(runner.close)
             cleanup.push_async_callback(jobs.shutdown)

@@ -232,6 +232,10 @@ def configure_antigravity_sandbox(root: Path | None) -> None:
 def get_sandbox_root() -> Path:
     if _SANDBOX_ROOT is not None:
         return _SANDBOX_ROOT
+    # Set by the engine at startup (server.api), without importing this module.
+    configured = os.getenv("MANGA_TRANSLATOR_AGY_SANDBOX")
+    if configured:
+        return Path(configured).resolve()
     return (Path(tempfile.gettempdir()) / "manga-translator-agy-sandbox").resolve()
 
 
