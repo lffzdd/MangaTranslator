@@ -275,8 +275,11 @@ class GoldenPathBackendE2ETests(unittest.IsolatedAsyncioTestCase):
 
         expected_colors = [(255 - r, 255 - g, 255 - b) for *_, (r, g, b) in pages_spec]
         with zipfile.ZipFile(cbz_out, "r") as zf:
-            names = sorted(zf.namelist())
+            # Two volumes: each in its own folder, plus volume bookmarks.
+            self.assertIn("ComicInfo.xml", zf.namelist())
+            names = sorted(n for n in zf.namelist() if n.startswith("images/"))
             self.assertEqual(len(names), 4)
+            self.assertEqual(len({n.rsplit("/", 1)[0] for n in names}), 2)
             actual_colors = [png_center_pixel(zf.read(n)) for n in names]
             self.assertEqual(actual_colors, expected_colors)
 

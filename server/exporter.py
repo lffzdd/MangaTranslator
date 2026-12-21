@@ -5,6 +5,7 @@ import os
 import tempfile
 import uuid
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -20,6 +21,11 @@ def export_project_archive(
     scope: Literal["finished_only", "all"] = "finished_only",
 ) -> tuple[Path, int, int]:
     """Export translated manga pages directly to a CBZ, ZIP, or EPUB file on disk.
+
+    A whole-project export of more than one volume keeps the volumes apart:
+    EPUB gets one table-of-contents entry per volume, CBZ/ZIP put each volume
+    in its own folder, and CBZ also bookmarks each volume's first page in
+    ComicInfo.xml for readers that show bookmarks as chapters.
 
     ``finished_only`` packs the finished pages. ``all`` packs every page in
     order: its translation when there is one, otherwise the original image as
@@ -40,14 +46,17 @@ def export_project_archive(
         return full_path if full_path.is_file() and full_path.stat().st_size > 0 else None
 
     exportable_pages: list[Path] = []
+    page_volumes: list[str | None] = []
     for page in all_pages:
         result = usable(page.get("resultPath"))
+        chosen: Path | None = None
         if page.get("status") == "finished" and result is not None:
-            exportable_pages.append(result)
+            chosen = result
         elif scope == "all":
-            fallback = result or usable(page.get("originalPath"))
-            if fallback is not None:
-                exportable_pages.append(fallback)
+            chosen = result or usable(page.get("originalPath"))
+        if chosen is not None:
+            exportable_pages.append(chosen)
+            page_volumes.append(page.get("volumeId"))
 
     if not exportable_pages:
         raise ValueError(f"项目「{project.get('title', project_id)}」暂无可导出的已完成翻译页面")
@@ -65,6 +74,17 @@ def export_project_archive(
                 title = f"{title}_{vol['name']}"
                 break
 
+    sections: list[_Section] | None = None
+    if not volume_id:
+        names = {vol["id"]: str(vol.get("name") or "").strip() for vol in storage.list_volumes(project_id)}
+        grouped: list[_Section] = []
+        for path, vol in zip(exportable_pages, page_volumes):
+            if not grouped or grouped[-1].volume_id != vol:
+                grouped.append(_Section(vol, names.get(vol or "", "") or f"第 {len(grouped) + 1} 卷", []))
+            grouped[-1].pages.append(path)
+        if len(grouped) > 1:
+            sections = grouped
+
     if target_path and target_path.strip():
         out_path = Path(target_path.strip()).resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,10 +101,15 @@ def export_project_archive(
         if fmt in ("cbz", "zip"):
             # Comic book archives (CBZ) use standard zip with uncompressed images for instant page-flipping
             with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
-                for index, img_path in enumerate(exportable_pages, 1):
-                    zf.write(img_path, arcname=f"images/{index:04d}{_suffix(img_path)}")
+                if sections is None:
+                    for index, img_path in enumerate(exportable_pages, 1):
+                        zf.write(img_path, arcname=f"images/{index:04d}{_suffix(img_path)}")
+                else:
+                    _write_volume_folders(zf, sections)
+                    if fmt == "cbz":
+                        zf.writestr("ComicInfo.xml", _comic_info(title, sections))
         elif fmt == "epub":
-            _build_epub(tmp_path, title, exportable_pages)
+            _build_epub(tmp_path, title, exportable_pages, sections)
         os.replace(tmp_path, out_path)
     except BaseException:
         try:
@@ -97,6 +122,53 @@ def export_project_archive(
     return out_path, len(exportable_pages), file_size
 
 
+@dataclass
+class _Section:
+    """One volume's pages, in reading order, inside a whole-project export."""
+    volume_id: str | None
+    title: str
+    pages: list[Path]
+
+
+_UNSAFE_PATH_CHARS = '<>:"/\\|?*'
+
+
+def _folder_name(position: int, width: int, title: str) -> str:
+    """A folder name that sorts in reading order and is valid on every OS."""
+    cleaned = "".join("_" if c in _UNSAFE_PATH_CHARS or ord(c) < 32 else c for c in title)
+    cleaned = cleaned.strip(" .")[:80].strip(" .")
+    prefix = f"{position:0{width}d}"
+    return f"{prefix} {cleaned}" if cleaned else prefix
+
+
+def _write_volume_folders(zf: zipfile.ZipFile, sections: list[_Section]) -> None:
+    width = max(2, len(str(len(sections))))
+    for position, section in enumerate(sections, 1):
+        folder = _folder_name(position, width, section.title)
+        for index, img_path in enumerate(section.pages, 1):
+            zf.write(img_path, arcname=f"images/{folder}/{index:04d}{_suffix(img_path)}")
+
+
+def _comic_info(title: str, sections: list[_Section]) -> str:
+    """ComicInfo.xml with each volume's first page bookmarked. ``Image`` is
+    the page's 0-based position in the archive's reading order."""
+    bookmarks = []
+    offset = 0
+    for section in sections:
+        bookmarks.append(f'    <Page Image="{offset}" Bookmark="{html.escape(section.title, quote=True)}"/>')
+        offset += len(section.pages)
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<ComicInfo xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+        f"  <Title>{html.escape(title, quote=False)}</Title>\n"
+        f"  <PageCount>{offset}</PageCount>\n"
+        "  <Pages>\n"
+        + "\n".join(bookmarks) + "\n"
+        "  </Pages>\n"
+        "</ComicInfo>\n"
+    )
+
+
 _MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
 
 
@@ -107,8 +179,12 @@ def _suffix(path: Path) -> str:
     return suffix if suffix in _MEDIA_TYPES else ".png"
 
 
-def _build_epub(out_path: Path, title: str, pages: list[Path]) -> None:
-    """Build a valid EPUB 3 fixed-layout picture book archive."""
+def _build_epub(out_path: Path, title: str, pages: list[Path], sections: list[_Section] | None = None) -> None:
+    """Build a valid EPUB 3 fixed-layout picture book archive.
+
+    With ``sections`` (one per volume, covering ``pages`` in order) the table
+    of contents lists the volumes, each pointing at its first page; without
+    it, every page."""
     escaped_title = html.escape(title)
     book_uuid = f"urn:uuid:{uuid.uuid4()}"
 
@@ -135,22 +211,32 @@ def _build_epub(out_path: Path, title: str, pages: list[Path]) -> None:
         manifest_items = []
         spine_items = []
         nav_items = []
+        # Each page's label, and the volume that starts on it (if any).
+        labels: list[str] = []
+        starts: dict[int, str] = {}
+        if sections:
+            for section in sections:
+                starts[len(labels) + 1] = section.title
+                labels.extend(f"{section.title} · 第 {n} 页" for n in range(1, len(section.pages) + 1))
+        else:
+            labels = [f"第 {n} 页" for n in range(1, len(pages) + 1)]
 
         for index, img_path in enumerate(pages, 1):
+            label = html.escape(labels[index - 1])
             name = f"{index:04d}"
             suffix = _suffix(img_path)
             zf.write(img_path, arcname=f"OEBPS/images/{name}{suffix}", compress_type=zipfile.ZIP_DEFLATED)
 
             # XHTML Page
             page_xhtml = (
-                '<!doctype html>\n'
+                '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n'
                 '<html xmlns="http://www.w3.org/1999/xhtml">\n'
                 "<head>\n"
                 '  <meta name="viewport" content="width=device-width, height=device-height"/>\n'
-                f"  <title>第 {index} 页</title>\n"
+                f"  <title>{label}</title>\n"
                 "</head>\n"
                 '<body style="margin:0;padding:0;background-color:#000;">\n'
-                f'  <img src="../images/{name}{suffix}" style="width:100%;height:100%;object-fit:contain;display:block;" alt="第 {index} 页"/>\n'
+                f'  <img src="../images/{name}{suffix}" style="width:100%;height:100%;object-fit:contain;display:block;" alt="{label}"/>\n'
                 "</body>\n"
                 "</html>\n"
             )
@@ -161,11 +247,14 @@ def _build_epub(out_path: Path, title: str, pages: list[Path]) -> None:
                 f'    <item id="page{index}" href="pages/{name}.xhtml" media-type="application/xhtml+xml"/>'
             )
             spine_items.append(f'    <itemref idref="page{index}"/>')
-            nav_items.append(f'      <li><a href="pages/{name}.xhtml">第 {index} 页</a></li>')
+            if not sections:
+                nav_items.append(f'      <li><a href="pages/{name}.xhtml">{label}</a></li>')
+            elif index in starts:
+                nav_items.append(f'      <li><a href="pages/{name}.xhtml">{html.escape(starts[index])}</a></li>')
 
         # 4. OEBPS/nav.xhtml
         nav_xhtml = (
-            '<!doctype html>\n'
+            '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n'
             '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n'
             "<head><title>目录</title></head>\n"
             "<body>\n"

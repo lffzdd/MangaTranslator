@@ -96,6 +96,76 @@ class ExporterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("OEBPS/images/0001.png", namelist)
             self.assertIn("OEBPS/pages/0001.xhtml", namelist)
 
+    def _add_second_volume(self, name: str = "Vol: 2?") -> None:
+        self.app.state.storage.upsert_volume({"id": "vol-2", "projectId": "proj-1", "name": name, "order": 1})
+        red = BytesIO()
+        Image.new("RGB", (64, 64), color="red").save(red, format="PNG")
+        self.app.state.storage.save_page(
+            {"id": "p9", "projectId": "proj-1", "volumeId": "vol-2", "pageIndex": 0, "name": "01.png"},
+            red.getvalue(),
+            result=red.getvalue(),
+        )
+        self.app.state.storage.update_page_state("p9", "finished")
+
+    def test_whole_project_cbz_puts_each_volume_in_its_own_folder(self) -> None:
+        self._add_second_volume()
+        target = self.data_dir / "book.cbz"
+        _, count, _ = export_project_archive(
+            storage=self.app.state.storage, project_id="proj-1", format="cbz", target_path=str(target),
+        )
+        self.assertEqual(count, 3)
+        with zipfile.ZipFile(target) as zf:
+            images = sorted(n for n in zf.namelist() if n.startswith("images/"))
+            self.assertEqual(images, [
+                "images/01 Chapter 1/0001.png",
+                "images/01 Chapter 1/0002.png",
+                # ":" and "?" are not allowed in Windows file names.
+                "images/02 Vol_ 2_/0001.png",
+            ])
+            info = zf.read("ComicInfo.xml").decode("utf-8")
+        self.assertIn("<PageCount>3</PageCount>", info)
+        self.assertIn('<Page Image="0" Bookmark="Chapter 1"/>', info)
+        self.assertIn('<Page Image="2" Bookmark="Vol: 2?"/>', info)
+
+    def test_whole_project_zip_has_folders_but_no_comic_info(self) -> None:
+        self._add_second_volume()
+        target = self.data_dir / "book.zip"
+        export_project_archive(storage=self.app.state.storage, project_id="proj-1", format="zip", target_path=str(target))
+        with zipfile.ZipFile(target) as zf:
+            self.assertIn("images/02 Vol_ 2_/0001.png", zf.namelist())
+            self.assertNotIn("ComicInfo.xml", zf.namelist())
+
+    def test_whole_project_epub_lists_volumes_in_its_table_of_contents(self) -> None:
+        self._add_second_volume("Vol <2>")
+        target = self.data_dir / "book.epub"
+        export_project_archive(storage=self.app.state.storage, project_id="proj-1", format="epub", target_path=str(target))
+        with zipfile.ZipFile(target) as zf:
+            nav = zf.read("OEBPS/nav.xhtml").decode("utf-8")
+            third = zf.read("OEBPS/pages/0003.xhtml").decode("utf-8")
+        self.assertIn('<li><a href="pages/0001.xhtml">Chapter 1</a></li>', nav)
+        self.assertIn('<li><a href="pages/0003.xhtml">Vol &lt;2&gt;</a></li>', nav)
+        self.assertEqual(nav.count("<li>"), 2)
+        self.assertIn("<title>Vol &lt;2&gt; · 第 1 页</title>", third)
+
+    def test_epub_documents_are_well_formed_xml(self) -> None:
+        import xml.dom.minidom
+        self._add_second_volume("A & B")
+        target = self.data_dir / "book.epub"
+        export_project_archive(storage=self.app.state.storage, project_id="proj-1", format="epub", target_path=str(target))
+        with zipfile.ZipFile(target) as zf:
+            for name in zf.namelist():
+                if name.endswith((".xhtml", ".opf", ".xml")):
+                    xml.dom.minidom.parseString(zf.read(name))
+
+    def test_one_volume_export_stays_flat(self) -> None:
+        self._add_second_volume()
+        target = self.data_dir / "vol.cbz"
+        export_project_archive(
+            storage=self.app.state.storage, project_id="proj-1", volume_id="vol-2", format="cbz", target_path=str(target),
+        )
+        with zipfile.ZipFile(target) as zf:
+            self.assertEqual(zf.namelist(), ["images/0001.png"])
+
     def _add_untranslated_jpeg_page(self) -> None:
         buf = BytesIO()
         Image.new("RGB", (200, 300), color="red").save(buf, format="JPEG")
@@ -180,7 +250,7 @@ class ExporterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(count, 3)
         with zipfile.ZipFile(target, "r") as zf:
             # First page in archive must come from vol-0 (red), despite globalOrder=99.
-            self.assertEqual(zf.read("images/0001.png"), red_bytes)
+            self.assertEqual(zf.read("images/01 Chapter 1/0001.png"), red_bytes)
 
         # Atomic replacement: if writing fails mid-archive, pre-existing target file stays intact.
         sentinel = b"existing-valid-archive"
