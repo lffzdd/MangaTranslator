@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "@/i18n";
 
 export interface SelectOption {
   value: string;
@@ -38,14 +39,16 @@ export const Select: React.FC<SelectProps> = ({
   onChange,
   disabled,
   id,
-  placeholder = "请选择",
+  placeholder,
   size = "md",
   className = "",
   searchable,
   allowCustom,
-  customLabel = (typed) => `使用「${typed}」`,
+  customLabel,
   ...rest
 }) => {
+  const { l, locale } = useI18n();
+  const effectivePlaceholder = placeholder ?? l("请选择", "Select…");
   const ariaLabel = rest["aria-label"];
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -62,11 +65,12 @@ export const Select: React.FC<SelectProps> = ({
     const typed = query.trim();
     const q = typed.toLowerCase();
     const matching = q ? options.filter((o) => `${o.label} ${o.hint ?? ""} ${o.value}`.toLowerCase().includes(q)) : options;
+    const formatCustom = customLabel ?? ((v: string) => l("使用「{typed}」", 'Use "{typed}"', { typed: v }));
     // Typed text that is no option yet can be used as is.
     return allowCustom && typed && !options.some((o) => o.value === typed)
-      ? [{ value: typed, label: customLabel(typed), hint: "列表里没有，直接用这个名字" }, ...matching]
+      ? [{ value: typed, label: formatCustom(typed), hint: l("列表里没有，直接用这个名字", "Not in list — use this value") }, ...matching]
       : matching;
-  }, [options, query, allowCustom]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [options, query, allowCustom, locale]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const place_ = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
@@ -190,7 +194,7 @@ export const Select: React.FC<SelectProps> = ({
           open ? "border-main" : "border-line hover:border-ink2"
         } ${pad} ${className}`}
       >
-        <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-ink2"}`}>{current?.label ?? (value || placeholder)}</span>
+        <span className={`min-w-0 flex-1 truncate ${current ? "" : "text-ink2"}`}>{current?.label ?? (value || effectivePlaceholder)}</span>
         <svg
           width="12"
           height="12"
@@ -222,14 +226,14 @@ export const Select: React.FC<SelectProps> = ({
                   autoFocus
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={allowCustom ? "搜索，或输入一个名字…" : "搜索…"}
-                  aria-label="搜索选项"
+                  placeholder={allowCustom ? l("搜索，或输入一个名字…", "Search or enter a custom name…") : l("搜索…", "Search…")}
+                  aria-label={l("搜索选项", "Search options")}
                   className="h-8 w-full rounded-lg bg-sunk px-2.5 text-[13px] text-ink outline-none"
                 />
               </div>
             )}
             <div ref={listRef} id={listId} role="listbox" aria-label={ariaLabel} className="min-h-0 flex-1 overflow-y-auto p-1">
-              {shown.length === 0 && <div className="px-3 py-2 text-[13px] text-ink2">没有符合的选项</div>}
+              {shown.length === 0 && <div className="px-3 py-2 text-[13px] text-ink2">{l("没有符合的选项", "No matching options")}</div>}
               {shown.map((option, i) => {
                 const selected = option.value === value;
                 return (

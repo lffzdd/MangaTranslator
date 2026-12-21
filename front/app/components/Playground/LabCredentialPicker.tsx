@@ -5,6 +5,7 @@ import type { CredentialBinding, KeyProfileId } from "@/types";
 import type { KeyProfile } from "@/utils/backend";
 import { activateKeyProfile, listKeyProfiles } from "@/utils/backend";
 import { normalizeProvider } from "@/utils/credentials";
+import { useI18n } from "@/i18n";
 
 interface LabCredentialPickerProps {
   /** Engine the trial will run with. Only this provider's saved keys are offered. */
@@ -28,6 +29,7 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
   preferredProfileId = null,
   disabled = false,
 }) => {
+  const { l } = useI18n();
   const [profiles, setProfiles] = useState<KeyProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -96,19 +98,25 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
         <button
           type="button"
           onClick={() => setReloadToken((token) => token + 1)}
-          title="在「翻译参数」里加了 Key 后，点这里重新读取"
+          title={l("在「翻译参数」里加了 Key 后，点这里重新读取", "Reload after adding a key in Settings")}
           className="text-xs text-main hover:underline"
         >
-          重新读取
+          {l("重新读取", "Reload")}
         </button>
       </div>
 
       <Select
         size="sm"
-        aria-label="试跑用的 API Key"
+        aria-label={l("试跑用的 API Key", "API Key for lab trial")}
         value={selectedId}
         disabled={disabled || isLoading || busyId !== null}
-        placeholder={isLoading ? "正在读取钥匙串…" : profiles.length === 0 ? "这个服务还没有保存的 Key" : "不使用 Key"}
+        placeholder={
+          isLoading
+            ? l("正在读取钥匙串…", "Loading keychain…")
+            : profiles.length === 0
+              ? l("这个服务还没有保存的 Key", "No saved keys for this provider")
+              : l("不使用 Key", "No Key")
+        }
         onChange={(next) => {
           const profile = profiles.find((item) => item.id === next);
           if (!profile) {
@@ -119,7 +127,7 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
           void mount(profile);
         }}
         options={[
-          ...(profiles.length > 0 ? [{ value: "", label: "不使用 Key" }] : []),
+          ...(profiles.length > 0 ? [{ value: "", label: l("不使用 Key", "No Key") }] : []),
           ...profiles.map((profile) => ({ value: profile.id, label: profile.label })),
         ]}
       />
@@ -127,15 +135,19 @@ export const LabCredentialPicker: React.FC<LabCredentialPickerProps> = ({
       {value && selectedId ? (
         <div className="flex items-center gap-1.5 text-xs text-ok">
           <Icon icon="carbon:checkmark-filled" className="w-3 h-3 shrink-0" />
-          <span className="truncate">试跑会用「{value.label}」</span>
+          <span className="truncate">{l("试跑会用「{label}」", "Trial will use \"{label}\"", { label: value.label })}</span>
         </div>
       ) : (
         <div className="text-xs text-ink2">
-          {profiles.length === 0 && !isLoading ? "先在「翻译参数」里给这个服务加一个 Key。" : "只用于试跑，不改作品的设置。"}
+          {profiles.length === 0 && !isLoading
+            ? l("先在「翻译参数」里给这个服务加一个 Key。", "Add a key for this provider in Settings first.")
+            : l("只用于试跑，不改作品的设置。", "Used for lab trials only; project settings stay unchanged.")}
         </div>
       )}
 
-      {notice && <div className="text-xs text-accent-ink">这个 Key 读取失败：{notice}</div>}
+      {notice && (
+        <div className="text-xs text-accent-ink">{l("这个 Key 读取失败：{notice}", "Failed to load key: {notice}", { notice })}</div>
+      )}
     </div>
   );
 };

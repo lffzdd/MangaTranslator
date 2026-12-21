@@ -29,6 +29,7 @@ import { useBackgroundJobs } from "@/hooks/useBackgroundJobs";
 import { loadRecentWorks, pickNavWorks, placeNavWork, removeRecentWork, touchRecentWork } from "@/utils/recentWorks";
 import type { NavWork } from "@/ui/SideNav";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
+import { L, useI18n } from "@/i18n";
 
 function isSameBackendState(a: BackendState, b: BackendState): boolean {
   if (a.status !== b.status) return false;
@@ -49,6 +50,7 @@ interface AppContentProps {
 const ONBOARDED_KEY = "manga_studio_onboarded";
 
 const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
+  const { l } = useI18n();
   // Navigation & View Mode
   const [activeTab, setActiveTab] = useState<"workspace" | "lab" | "runs">("workspace");
   /** The lab is mounted on first visit and then kept, like the workspace. */
@@ -192,7 +194,7 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
     (action: Exclude<ErrorRecoveryAction, null>) => {
       if (action === "low-vram") {
         setVramProfile("low");
-        setImportNotice("已切换为「低显存防爆」模式（单页串行 + FP16 + 自动回收显存），可点击重试失败项。");
+        setImportNotice(l("已切换为「低显存防爆」模式（单页串行 + FP16 + 自动回收显存），可点击重试失败项。", "Switched to Low-VRAM mode (1 page at a time + FP16 + auto cache cleanup). You can retry failed pages now."));
         return;
       }
       setIsInspectorOpen(true);
@@ -205,7 +207,7 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
         setInspectorIntent({ nonce, view: "advanced", group: "detect" });
       }
     },
-    [setVramProfile, setImportNotice],
+    [setVramProfile, setImportNotice, l],
   );
 
   // A paused job still owns its volume: it resumes there.
@@ -352,7 +354,12 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
               ? null
               : live.length === 0
                 ? null
-                : (live[0].download ?? `第 ${live[0].index + 1} 页 ${live[0].step}${live.length > 1 ? ` 等 ${live.length} 页` : ""}`);
+                : (live[0].download ??
+                  l("第 {page} 页 {step}{more}", "Page {page} {step}{more}", {
+                    page: live[0].index + 1,
+                    step: live[0].step,
+                    more: live.length > 1 ? l(" 等 {n} 页", " (+{n} more)", { n: live.length - 1 }) : "",
+                  }));
           // Progress of this run (e.g. 30 retried pages), not of the whole volume.
           if (batchTiming && batchTiming.totalCount > 0) {
             // A one-page run (「翻译此页」): the bar follows that page's steps instead.
@@ -476,7 +483,7 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                 onClick={async () => setBackend(await connectBackend())}
                 className="rounded-lg border border-accent-ink px-3 py-1 font-bold"
               >
-                重新连接
+                {l("重新连接", "Reconnect")}
               </button>
             </div>
           )}
@@ -600,9 +607,9 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
 
       {pendingDelete && (
         <ConfirmDialog
-          title={`删除「${pendingDelete.title}」？`}
-          body={`会删除这部作品的 ${pendingDelete.pageCount} 页原图和译图，删除后不能恢复。`}
-          confirmLabel="删除"
+          title={l("删除「{title}」？", 'Delete "{title}"?', { title: pendingDelete.title })}
+          body={l("会删除这部作品的 {n} 页原图和译图，删除后不能恢复。", "This permanently deletes all {n} original and translated pages of this work.", { n: pendingDelete.pageCount })}
+          confirmLabel={l("删除", "Delete")}
           danger
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => {
@@ -645,10 +652,10 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
 };
 
 export const App: React.FC = () => {
-  const [backend, setBackend] = useState<BackendState>({
+  const [backend, setBackend] = useState<BackendState>(() => ({
     status: "checking",
-    message: "正在连接本地引擎…",
-  });
+    message: L("正在连接本地引擎…", "Connecting to local engine…"),
+  }));
 
   useEffect(() => {
     let active = true;

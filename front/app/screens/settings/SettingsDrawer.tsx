@@ -3,12 +3,12 @@ import { useSettings } from "@/context/SettingsContext";
 import {
   DEFAULT_RECOMMENDED_SETTINGS,
   FALLBACK_FONTS,
-  getTranslatorLabel,
   isExternalCliProvider,
   languageOptions,
   needsManagedKey,
   type FontItem,
 } from "@/config";
+import { useI18n, type LocalizedText } from "@/i18n";
 import { KeyManagerModal } from "@/components/KeyManagerModal";
 import { RulesManagerModal } from "@/components/RulesManagerModal";
 import type { KeyProvider } from "@/components/KeyManagerModal/types";
@@ -29,9 +29,23 @@ import { Select } from "@/ui/Select";
 import type { StageId } from "@/pipeline/stages";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
-import { BUILTIN_PRESETS, presetMatchesSettings } from "./presets";
+import {
+  BUILTIN_PRESETS,
+  localizedPresetDescription,
+  localizedPresetName,
+  presetMatchesSettings,
+} from "./presets";
 import { SettingRowControl } from "./SettingRowControl";
-import { SETTING_GROUPS, changedKeys, matchesQuery, sameValue, type SettingKey } from "./schema";
+import {
+  SETTING_GROUPS,
+  changedKeys,
+  localizedGroupName,
+  localizedGroupNote,
+  localizedTranslatorLabel,
+  matchesQuery,
+  sameValue,
+  type SettingKey,
+} from "./schema";
 
 export type DrawerView = "basic" | "advanced";
 
@@ -57,25 +71,61 @@ export interface SettingsDrawerProps {
 const VIEW_KEY = "manga_studio_settings_view";
 const BASE_PRESET_KEY = "manga_studio_base_preset";
 
-const TASKS: Array<{ mode: PipelineMode; name: string; note: string }> = [
-  { mode: "translate", name: "完整翻译", note: "找字、翻译、去字、嵌字" },
-  { mode: "raw", name: "只去字", note: "擦掉原文，留出空白" },
-  { mode: "upscale", name: "放大画质", note: "提高清晰度，不翻译" },
-  { mode: "colorize", name: "黑白上色", note: "给黑白页上色，不翻译" },
+const TASKS: Array<{ mode: PipelineMode; name: LocalizedText; note: LocalizedText }> = [
+  {
+    mode: "translate",
+    name: { "zh-CN": "完整翻译", en: "Full Translation" },
+    note: { "zh-CN": "找字、翻译、去字、嵌字", en: "Detect, translate, inpaint, and typeset" },
+  },
+  {
+    mode: "raw",
+    name: { "zh-CN": "只去字", en: "Clean Text Only" },
+    note: { "zh-CN": "擦掉原文，留出空白", en: "Erase original text and leave clean art" },
+  },
+  {
+    mode: "upscale",
+    name: { "zh-CN": "放大画质", en: "Upscale Image" },
+    note: { "zh-CN": "提高清晰度，不翻译", en: "Enhance resolution without translating" },
+  },
+  {
+    mode: "colorize",
+    name: { "zh-CN": "黑白上色", en: "Colorize B&W" },
+    note: { "zh-CN": "给黑白页上色，不翻译", en: "Colorize black-and-white pages only" },
+  },
 ];
 
 interface ProviderChoice {
   key: TranslatorKey;
-  name: string;
-  note: string;
+  name: LocalizedText;
+  note: LocalizedText;
 }
 
 const PROVIDERS: ProviderChoice[] = [
-  { key: "deepseek", name: "DeepSeek", note: "中文质量好，价格低" },
-  { key: "gemini", name: "Gemini", note: "Google 的模型，免费额度够试用" },
-  { key: "antigravity", name: "Antigravity CLI", note: "复用本机 agy 订阅，不用填 Key" },
-  { key: "custom_openai", name: "OpenAI 兼容", note: "自己填地址，例如本地模型或中转" },
-  { key: "offline", name: "离线引擎", note: "不需要 Key，在本机翻译，质量较低" },
+  {
+    key: "deepseek",
+    name: { "zh-CN": "DeepSeek", en: "DeepSeek" },
+    note: { "zh-CN": "中文质量好，价格低", en: "High quality, very affordable" },
+  },
+  {
+    key: "gemini",
+    name: { "zh-CN": "Gemini", en: "Gemini" },
+    note: { "zh-CN": "Google 的模型，免费额度够试用", en: "Google's models with a generous free tier" },
+  },
+  {
+    key: "antigravity",
+    name: { "zh-CN": "Antigravity CLI", en: "Antigravity CLI" },
+    note: { "zh-CN": "复用本机 agy 订阅，不用填 Key", en: "Uses local agy subscription, no API key needed" },
+  },
+  {
+    key: "custom_openai",
+    name: { "zh-CN": "OpenAI 兼容", en: "OpenAI-Compatible" },
+    note: { "zh-CN": "自己填地址，例如本地模型或中转", en: "Custom endpoint for local models or proxies" },
+  },
+  {
+    key: "offline",
+    name: { "zh-CN": "离线引擎", en: "Offline Engine" },
+    note: { "zh-CN": "不需要 Key，在本机翻译，质量较低", en: "Runs locally without a key; lower quality" },
+  },
 ];
 
 function loadView(): DrawerView {
@@ -87,6 +137,7 @@ function loadView(): DrawerView {
 }
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTitle, intent, onExplainStage, onClose }) => {
+  const { locale, l, pick } = useI18n();
   const panel = useResizablePanel({ storageKey: "manga_studio_settings_width", defaultWidth: 560, min: 460, max: 900, edge: "left" });
   const {
     currentSettings,
@@ -233,18 +284,30 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     const provider = draft.translator;
     if (isExternalCliProvider(provider)) {
       if (!ready) {
-        setModelList((prev) => ({ ...prev, error: "本地引擎尚未就绪，暂时无法检测本机 CLI" }));
+        setModelList((prev) => ({
+          ...prev,
+          error: l("本地引擎尚未就绪，暂时无法检测本机 CLI", "Local engine is not ready yet; cannot probe local CLI"),
+        }));
         return;
       }
       setModelList((prev) => ({ ...prev, busy: true, error: null }));
       try {
         const status = await refreshCliRuntimeStatus(provider, true);
         if (!status) {
-          setModelList((prev) => ({ ...prev, busy: false, error: "无法获取本机 CLI 状态" }));
+          setModelList((prev) => ({
+            ...prev,
+            busy: false,
+            error: l("无法获取本机 CLI 状态", "Failed to read local CLI status"),
+          }));
           return;
         }
         if (!status.available || !status.loggedIn || status.models.length === 0) {
-          setModelList({ provider, models: status.models, busy: false, error: status.hint ?? "本机 CLI 未就绪" });
+          setModelList({
+            provider,
+            models: status.models,
+            busy: false,
+            error: status.hint ?? l("本机 CLI 未就绪", "Local CLI is not ready"),
+          });
           return;
         }
         setModelList({ provider, models: status.models, busy: false, error: null });
@@ -258,7 +321,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     }
     const profileId = activeCredential?.provider === provider ? activeCredential.profileId : null;
     if (!profileId) {
-      setModelList((prev) => ({ ...prev, provider, error: "先为这个服务连上一个 Key" }));
+      setModelList((prev) => ({
+        ...prev,
+        provider,
+        error: l("先为这个服务连上一个 Key", "Connect an API key for this provider first"),
+      }));
       return;
     }
     setModelList((prev) => ({ ...prev, provider, busy: true, error: null }));
@@ -273,13 +340,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
 
   const runProviderCheck = async () => {
     if (!ready) {
-      setProviderCheck({ ok: false, text: "本地引擎还没连上。" });
+      setProviderCheck({ ok: false, text: l("本地引擎还没连上。", "Local engine is not connected yet.") });
       return;
     }
     const provider = draft.translator;
     const handle = isExternalCliProvider(provider) ? null : credentialFor(provider);
     if (needsManagedKey(provider) && !handle) {
-      setProviderCheck({ ok: false, text: `请先为「${getTranslatorLabel(provider)}」连接一个 API Key。` });
+      setProviderCheck({
+        ok: false,
+        text: l(
+          "请先为「{provider}」连接一个 API Key。",
+          "Connect an API key for {provider} first.",
+          { provider: localizedTranslatorLabel(provider, locale) },
+        ),
+      });
       return;
     }
     setProviderChecking(true);
@@ -297,10 +371,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
       } else if (data.ok) {
         setProviderCheck({
           ok: true,
-          text: `连接成功 · ${data.latencyMs} ms · 试译「${data.sample.source}」→「${data.sample.translation}」`,
+          text: l(
+            "连接成功 · {ms} ms · 试译「{src}」→「{dst}」",
+            'Connected · {ms} ms · Sample "{src}" -> "{dst}"',
+            { ms: data.latencyMs, src: data.sample.source, dst: data.sample.translation },
+          ),
         });
       } else {
-        setProviderCheck({ ok: false, text: friendlyTranslationError(String(data.error ?? "测试失败")) });
+        setProviderCheck({
+          ok: false,
+          text: friendlyTranslationError(String(data.error ?? l("测试失败", "Connection test failed"))),
+        });
       }
     } catch (error) {
       setProviderCheck({ ok: false, text: error instanceof Error ? error.message : String(error) });
@@ -309,7 +390,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     }
   };
 
-  const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...userPresets], [userPresets]);
+  const allPresets = useMemo<PresetProfile[]>(() => [...BUILTIN_PRESETS, ...userPresets], [userPresets]);
   const basePreset = allPresets.find((p) => p.id === basePresetId) ?? BUILTIN_PRESETS[0];
   const baseline = useMemo<Partial<TranslationSettings>>(() => ({ ...DEFAULT_RECOMMENDED_SETTINGS, ...basePreset.settings }), [basePreset]);
   const changed = useMemo(() => changedKeys(draft, baseline), [draft, baseline]);
@@ -405,25 +486,32 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
     const preset = addUserPreset(name, draft);
     setBasePresetId(preset.id);
     setNaming(null);
-    setFlash(`已存为预设「${name}」`);
+    setFlash(l("已存为预设「{name}」", 'Saved as preset "{name}"', { name }));
   };
 
   const keyStatus = (provider: TranslatorKey): { text: string; tone: "ok" | "warn" | "plain" } => {
     if (isExternalCliProvider(provider)) {
-      if (cliProbing && !cliRuntimeStatus[provider]) return { text: "检测中…", tone: "plain" };
+      if (cliProbing && !cliRuntimeStatus[provider]) return { text: l("检测中…", "Checking…"), tone: "plain" };
       const status = cliRuntimeStatus[provider];
-      if (!status) return { text: ready ? "点此检测" : "等待引擎", tone: "plain" };
-      if (!status.available) return { text: "未安装 agy", tone: "plain" };
-      if (!status.loggedIn) return { text: "未登录 agy", tone: "warn" };
+      if (!status) return { text: ready ? l("点此检测", "Check now") : l("等待引擎", "Waiting for engine"), tone: "plain" };
+      if (!status.available) return { text: l("未安装 agy", "agy not found"), tone: "plain" };
+      if (!status.loggedIn) return { text: l("未登录 agy", "agy signed out"), tone: "warn" };
       return {
-        text: status.models.length > 0 ? `本机就绪 · ${status.models.length} 模型` : "本机就绪",
+        text:
+          status.models.length > 0
+            ? l("本机就绪 · {count} 模型", "Ready · {count} models", { count: status.models.length })
+            : l("本机就绪", "Ready"),
         tone: "ok",
       };
     }
-    if (!needsManagedKey(provider)) return { text: "不需要 Key", tone: "plain" };
-    if (activeCredential && activeCredential.provider === provider) return { text: `已连接 · ${activeCredential.label}`, tone: "ok" };
+    if (!needsManagedKey(provider)) return { text: l("不需要 Key", "No key needed"), tone: "plain" };
+    if (activeCredential && activeCredential.provider === provider) {
+      return { text: l("已连接 · {label}", "Connected · {label}", { label: activeCredential.label }), tone: "ok" };
+    }
     const count = keyCounts[provider] ?? 0;
-    return count > 0 ? { text: `有 ${count} 个 Key`, tone: "plain" } : { text: "需要 Key", tone: "warn" };
+    return count > 0
+      ? { text: l("有 {count} 个 Key", "{count} saved", { count }), tone: "plain" }
+      : { text: l("需要 Key", "Key required"), tone: "warn" };
   };
 
   const isTranslate = (draft.pipelineMode ?? "translate") === "translate";
@@ -445,16 +533,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
         style={{ width: panel.width }}
         className="relative flex h-full max-w-full flex-col bg-panel text-ink shadow-[-10px_0_40px_rgba(0,0,0,.2)] outline-none"
       >
-        <ResizeEdge {...panel.edgeProps} label="调整翻译参数栏宽度" />
+        <ResizeEdge {...panel.edgeProps} label={l("调整翻译参数栏宽度", "Resize settings panel")} />
         <header className="flex items-center gap-3 border-b border-line px-6 py-4">
           <div className="flex min-w-0 flex-col">
             <h2 id="settings-title" className="text-lg font-bold">
-              翻译参数
+              {l("翻译参数", "Settings")}
             </h2>
-            <span className="truncate text-[13px] text-ink2">{workTitle ? `只对《${workTitle}》生效` : "新作品会用这套参数"}</span>
+            <span className="truncate text-[13px] text-ink2">
+              {workTitle
+                ? l("只对《{title}》生效", 'Applies only to "{title}"', { title: workTitle })
+                : l("新作品会用这套参数", "Default settings for new works")}
+            </span>
           </div>
           <div className="flex-1" />
-          <div role="tablist" aria-label="视图" className="flex overflow-hidden rounded-[10px] border border-line">
+          <div role="tablist" aria-label={l("视图", "View")} className="flex overflow-hidden rounded-[10px] border border-line">
             {(["basic", "advanced"] as const).map((v) => (
               <button
                 key={v}
@@ -463,13 +555,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                 onClick={() => setView(v)}
                 className={`h-9 px-4 text-sm font-bold ${view === v ? "bg-main text-on-main" : "text-ink2 hover:bg-sunk"}`}
               >
-                {v === "basic" ? "新手" : "高级"}
+                {v === "basic" ? l("新手", "Basic") : l("高级", "Advanced")}
               </button>
             ))}
           </div>
           <button
             onClick={requestClose}
-            aria-label="关闭"
+            aria-label={l("关闭", "Close")}
             className="flex h-9 w-9 items-center justify-center rounded-lg bg-sunk text-ink hover:bg-line"
           >
             ✕
@@ -479,11 +571,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
         <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto px-6 py-5">
           {view === "basic" ? (
             <>
-              <Section title="从预设开始">
+              <Section title={l("从预设开始", "Start from a preset")}>
                 <div className="flex flex-wrap gap-2">
                   {allPresets.map((preset) => {
                     const active = matchingPreset?.id === preset.id;
-                    const mine = !BUILTIN_PRESETS.includes(preset);
+                    const mine = !BUILTIN_PRESETS.some((p) => p.id === preset.id);
                     if (mine) {
                       return (
                         <UserPresetChip
@@ -493,17 +585,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                           onPick={() => pickPreset(preset)}
                           onRename={(name) => {
                             updateUserPreset(preset.id, { name });
-                            setFlash(`已改名为「${name}」`);
+                            setFlash(l("已改名为「{name}」", 'Renamed to "{name}"', { name }));
                           }}
                           onOverwrite={() => {
                             updateUserPreset(preset.id, { settings: { ...draft } });
                             setBasePresetId(preset.id);
-                            setFlash(`已用当前设置覆盖「${preset.name}」`);
+                            setFlash(
+                              l("已用当前设置覆盖「{name}」", 'Updated "{name}" with current settings', { name: preset.name }),
+                            );
                           }}
                           onDelete={() => {
                             deleteUserPreset(preset.id);
                             if (basePresetId === preset.id) setBasePresetId(BUILTIN_PRESETS[0].id);
-                            setFlash(`已删除预设「${preset.name}」`);
+                            setFlash(l("已删除预设「{name}」", 'Deleted preset "{name}"', { name: preset.name }));
                           }}
                         />
                       );
@@ -512,21 +606,21 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                       <button
                         key={preset.id}
                         onClick={() => pickPreset(preset)}
-                        title={preset.description}
+                        title={localizedPresetDescription(preset, locale)}
                         className={`rounded-full px-3.5 py-2 text-sm ${
                           active
                             ? "bg-main font-bold text-on-main"
-                            : `border text-ink hover:border-main ${mine ? "border-dashed border-line" : "border-line"}`
+                            : "border border-line text-ink hover:border-main"
                         }`}
                       >
-                        {mine ? `我的：${preset.name}` : preset.name}
+                        {localizedPresetName(preset, locale)}
                       </button>
                     );
                   })}
                 </div>
               </Section>
 
-              <Section title="1　要做什么">
+              <Section title={l("1　要做什么", "1  Task")}>
                 <div className="grid grid-cols-2 gap-2">
                   {TASKS.map((task) => {
                     const active = (draft.pipelineMode ?? "translate") === task.mode;
@@ -539,8 +633,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                           active ? "border-main bg-main-soft" : "border-line hover:border-main"
                         }`}
                       >
-                        <span className="text-[15px] font-bold">{task.name}</span>
-                        <span className="text-[13px] text-ink2">{task.note}</span>
+                        <span className="text-[15px] font-bold">{pick(task.name)}</span>
+                        <span className="text-[13px] text-ink2">{pick(task.note)}</span>
                       </button>
                     );
                   })}
@@ -549,18 +643,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
 
               {isTranslate && (
                 <>
-                  <Section title="2　翻成什么语言">
+                  <Section title={l("2　翻成什么语言", "2  Target language")}>
                     <div className="flex gap-2.5">
                       <label className="flex flex-1 flex-col gap-1.5">
-                        <span className="text-[13px] text-ink2">原文</span>
+                        <span className="text-[13px] text-ink2">{l("原文", "Source")}</span>
                         <span className="flex h-[42px] items-center rounded-[10px] border border-line bg-sunk px-3 text-[15px] text-ink2">
-                          自动识别
+                          {l("自动识别", "Auto-detect")}
                         </span>
                       </label>
                       <label className="flex flex-1 flex-col gap-1.5">
-                        <span className="text-[13px] text-ink2">译文</span>
+                        <span className="text-[13px] text-ink2">{l("译文", "Target")}</span>
                         <Select
-                          aria-label="译文语言"
+                          aria-label={l("译文语言", "Target language")}
                           value={draft.targetLanguage}
                           onChange={(next) => update("targetLanguage", next)}
                           options={languageOptions.map((o) => ({ value: o.value, label: o.label }))}
@@ -570,7 +664,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                     </div>
                   </Section>
 
-                  <Section title="3　用哪个翻译服务">
+                  <Section title={l("3　用哪个翻译服务", "3  Translation provider")}>
                     <div className="flex flex-col gap-2">
                       {PROVIDERS.map((p) => {
                         const active = draft.translator === p.key;
@@ -591,8 +685,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                 aria-hidden
                                 className={`h-4 w-4 shrink-0 rounded-full border-2 ${active ? "border-main bg-main shadow-[inset_0_0_0_3px_var(--c-panel)]" : "border-line"}`}
                               />
-                              <span className="w-[116px] shrink-0 text-[15px] font-bold">{p.name}</span>
-                              <span className="min-w-0 flex-1 truncate text-[13px] text-ink2">{p.note}</span>
+                              <span className="w-[132px] shrink-0 text-[15px] font-bold">{pick(p.name)}</span>
+                              <span className="min-w-0 flex-1 truncate text-[13px] text-ink2">{pick(p.note)}</span>
                             </button>
                             {needsManagedKey(p.key) ? (
                               <button
@@ -612,8 +706,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                 type="button"
                                 onClick={() => {
                                   void probeCliProvider(p.key, true).then((next) => {
-                                    if (next?.loggedIn) setFlash(`已检测到本机 Antigravity CLI（${next.models.length} 个模型）`);
-                                    else if (next?.hint) setFlash(next.hint);
+                                    if (next?.loggedIn) {
+                                      setFlash(
+                                        l(
+                                          "已检测到本机 Antigravity CLI（{count} 个模型）",
+                                          "Detected local Antigravity CLI ({count} models)",
+                                          { count: next.models.length },
+                                        ),
+                                      );
+                                    } else if (next?.hint) {
+                                      setFlash(next.hint);
+                                    }
                                   });
                                 }}
                                 disabled={cliProbing || !ready}
@@ -625,7 +728,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                       : "bg-sunk text-ink2"
                                 } hover:underline disabled:opacity-60`}
                               >
-                                {cliProbing ? "检测中…" : status.text}
+                                {cliProbing ? l("检测中…", "Checking…") : status.text}
                               </button>
                             ) : (
                               <span className="shrink-0 rounded-full bg-sunk px-2.5 py-1 text-xs text-ink2">{status.text}</span>
@@ -634,11 +737,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                         );
                       })}
                       {!PROVIDERS.some((p) => p.key === draft.translator) && (
-                        <p className="text-[13px] text-ink2">现在用的是其它服务（{draft.translator}），在「高级」里可以改。</p>
+                        <p className="text-[13px] text-ink2">
+                          {l(
+                            "现在用的是其它服务（{provider}），在「高级」里可以改。",
+                            'Currently using another provider ({provider}). Switch it in "Advanced".',
+                            { provider: draft.translator },
+                          )}
+                        </p>
                       )}
                       {(isExternalCliProvider(draft.translator) || needsManagedKey(draft.translator)) && (() => {
                         const provider = draft.translator;
-                        const providerLabel = getTranslatorLabel(provider);
+                        const providerLabel = localizedTranslatorLabel(provider, locale);
                         const isCli = isExternalCliProvider(provider);
                         const cliStatus = isCli ? cliRuntimeStatus[provider] : null;
                         const draftBinding = !isCli && activeCredential?.provider === provider ? activeCredential : null;
@@ -656,13 +765,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                         return (
                           <div className="mt-1 flex flex-col gap-2.5 rounded-xl border border-line bg-sunk/60 px-4 py-3 text-[13px]">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-ink">{providerLabel} 模型</span>
+                              <span className="font-bold text-ink">
+                                {l("{provider} 模型", "{provider} model", { provider: providerLabel })}
+                              </span>
                               <div className="min-w-[180px] flex-1">
                                 <Select
                                   size="sm"
-                                  aria-label={`${providerLabel} 模型`}
+                                  aria-label={l("{provider} 模型", "{provider} model", { provider: providerLabel })}
                                   value={currentModelValue}
-                                  placeholder={isCli ? "点击刷新获取本机可用模型" : "选择或手动输入模型名"}
+                                  placeholder={
+                                    isCli
+                                      ? l("点击刷新获取本机可用模型", "Click refresh to detect local models")
+                                      : l("选择或手动输入模型名", "Select or type a model name")
+                                  }
                                   allowCustom
                                   onChange={(next) => update("llmModel", next)}
                                   options={[
@@ -680,13 +795,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                 disabled={refreshDisabled}
                                 title={
                                   isCli
-                                    ? "重新运行本机 CLI 检测可用模型列表并更新缓存"
+                                    ? l("重新运行本机 CLI 检测可用模型列表并更新缓存", "Re-probe local CLI for available models and update cache")
                                     : draftBinding
-                                      ? "从服务商拉取最新模型列表并缓存"
-                                      : "请先连接一个 API Key"
+                                      ? l("从服务商拉取最新模型列表并缓存", "Fetch the latest model list from the provider and cache it")
+                                      : l("请先连接一个 API Key", "Connect an API key first")
                                 }
                               >
-                                {modelList.busy || (isCli && cliProbing) ? "刷新中…" : "刷新模型"}
+                                {modelList.busy || (isCli && cliProbing) ? l("刷新中…", "Refreshing…") : l("刷新模型", "Refresh models")}
                               </Button>
                               <Button
                                 variant="outline"
@@ -695,15 +810,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                 disabled={checkDisabled}
                                 title={
                                   !ready
-                                    ? "等待本地引擎就绪"
+                                    ? l("等待本地引擎就绪", "Waiting for local engine")
                                     : !isCli && !draftBinding
-                                      ? "请先连接一个 API Key"
+                                      ? l("请先连接一个 API Key", "Connect an API key first")
                                       : !isCli && !currentModelValue.trim()
-                                        ? "请先选择一个模型"
-                                        : "发送一条极短试译请求，验证连通性与延迟"
+                                        ? l("请先选择一个模型", "Select a model first")
+                                        : l("发送一条极短试译请求，验证连通性与延迟", "Send a short sample translation to test connectivity and latency")
                                 }
                               >
-                                {providerChecking ? "测试中…" : "测试连接"}
+                                {providerChecking ? l("测试中…", "Testing…") : l("测试连接", "Test connection")}
                               </Button>
                             </div>
                             {isCli ? (
@@ -711,26 +826,42 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                                 <p className="text-xs leading-relaxed text-accent-ink">{cliStatus.hint}</p>
                               ) : (
                                 <p className="text-xs leading-relaxed text-ink2">
-                                  使用本机已登录的 <code>agy</code> 订阅会话（自动启用极简无工具沙箱，单页低开销，并发上限 2；状态与模型已缓存，点「刷新模型」可重新检测）。
+                                  {l(
+                                    "使用本机已登录的 agy 订阅会话（自动启用极简无工具沙箱，单页低开销，并发上限 2；状态与模型已缓存，点「刷新模型」可重新检测）。",
+                                    'Uses your signed-in local agy session (minimal tool-free sandbox, low per-page overhead, max concurrency 2; status and models are cached — click "Refresh models" to re-check).',
+                                  )}
                                 </p>
                               )
                             ) : !draftBinding ? (
                               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink2">
-                                <span>尚未连接「{providerLabel}」的 API Key，请先配置 Key 后获取模型或测试连接。</span>
+                                <span>
+                                  {l(
+                                    "尚未连接「{provider}」的 API Key，请先配置 Key 后获取模型或测试连接。",
+                                    "No API key connected for {provider} yet. Add one to fetch models or test the connection.",
+                                    { provider: providerLabel },
+                                  )}
+                                </span>
                                 <Button
                                   variant="outline"
                                   size="sm"
                                   onClick={() => setKeyProvider(provider as KeyProvider)}
                                 >
-                                  选择 / 添加 Key
+                                  {l("选择 / 添加 Key", "Select / Add key")}
                                 </Button>
                               </div>
                             ) : (
                               <p className="text-xs leading-relaxed text-ink2">
-                                已连接「{draftBinding.label}」
                                 {inlineModels.length > 0
-                                  ? ` · 已缓存 ${inlineModels.length} 个模型，选好后可直接点「测试连接」验证。`
-                                  : " · 还没有缓存模型列表，可点「刷新模型」获取，或直接手动输入模型名。"}
+                                  ? l(
+                                      "已连接「{label}」 · 已缓存 {count} 个模型，选好后可直接点「测试连接」验证。",
+                                      'Connected "{label}" · {count} models cached. Pick one and click "Test connection" to verify.',
+                                      { label: draftBinding.label, count: inlineModels.length },
+                                    )
+                                  : l(
+                                      "已连接「{label}」 · 还没有缓存模型列表，可点「刷新模型」获取，或直接手动输入模型名。",
+                                      'Connected "{label}" · No cached models yet. Click "Refresh models" or enter a model name manually.',
+                                      { label: draftBinding.label },
+                                    )}
                               </p>
                             )}
                             {modelList.provider === provider && modelList.error && (
@@ -762,41 +893,49 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                aria-label="搜索参数"
-                placeholder="搜索参数，例如「温度」「遮罩」"
+                aria-label={l("搜索参数", "Search settings")}
+                placeholder={l("搜索参数，例如「温度」「遮罩」", 'Search settings, e.g. "temperature", "mask"')}
                 className="h-[42px] shrink-0 rounded-[10px] border border-line bg-bg px-3.5 text-sm text-ink placeholder:text-ink2"
               />
               <div className="-mt-2 flex flex-wrap items-center gap-x-2 text-[13px] text-ink2">
-                <span>基于预设「{basePreset.name}」</span>
+                <span>
+                  {l("基于预设「{name}」", 'Based on "{name}"', { name: localizedPresetName(basePreset, locale) })}
+                </span>
                 {changed.size > 0 ? (
                   <>
-                    <span className="font-bold text-accent-ink">● {changed.size} 项已改</span>
+                    <span className="font-bold text-accent-ink">
+                      {l("● {count} 项已改", "● {count} modified", { count: changed.size })}
+                    </span>
                     <button onClick={resetAll} className="font-bold text-main hover:underline">
-                      全部还原
+                      {l("全部还原", "Reset all")}
                     </button>
                   </>
                 ) : (
-                  <span>，没有改动</span>
+                  <span>{l("，没有改动", "— no changes")}</span>
                 )}
                 <span className="flex-1" />
                 <button onClick={() => setRulesOpen(true)} className="font-bold text-main hover:underline">
-                  术语表与过滤…
+                  {l("术语表与过滤…", "Glossary & filters…")}
                 </button>
               </div>
-              {visibleGroups.length === 0 && <p className="text-sm text-ink2">没有找到「{query_}」相关的参数。</p>}
+              {visibleGroups.length === 0 && (
+                <p className="text-sm text-ink2">
+                  {l("没有找到「{query}」相关的参数。", 'No settings matched "{query}".', { query: query_ })}
+                </p>
+              )}
               {visibleGroups.map(({ group, rows }) => (
                 <section key={group.id} data-group={group.id} className="flex scroll-mt-2 flex-col">
                   <div className="flex items-baseline gap-2 border-b border-line pb-1.5">
-                    <h3 className="text-base font-bold">{group.name}</h3>
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink2">{group.note}</span>
+                    <h3 className="text-base font-bold">{localizedGroupName(group, locale)}</h3>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink2">{localizedGroupNote(group, locale)}</span>
                     {group.stage && onExplainStage && (
                       <button
                         type="button"
                         onClick={() => onExplainStage(group.stage!)}
                         className="shrink-0 text-[13px] text-main hover:underline"
-                        title="看这一步在流程里做什么、各个模型和参数的区别"
+                        title={l("看这一步在流程里做什么、各个模型和参数的区别", "See what this step does and how its models and options compare")}
                       >
-                        这一步在做什么 ›
+                        {l("这一步在做什么 ›", "What does this step do? ›")}
                       </button>
                     )}
                   </div>
@@ -838,15 +977,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
                   if (e.key === "Enter") savePreset();
                   if (e.key === "Escape") setNaming(null);
                 }}
-                aria-label="预设名称"
-                placeholder="给这套参数起个名字"
+                aria-label={l("预设名称", "Preset name")}
+                placeholder={l("给这套参数起个名字", "Name this preset")}
                 className="h-10 min-w-0 flex-1 rounded-[10px] border border-line bg-bg px-3 text-sm text-ink"
               />
               <Button variant="ghost" onClick={() => setNaming(null)}>
-                取消
+                {l("取消", "Cancel")}
               </Button>
               <Button variant="outline" onClick={savePreset} disabled={!naming.trim()}>
-                存为预设
+                {l("存为预设", "Save preset")}
               </Button>
             </>
           ) : (
@@ -854,14 +993,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
               <span className="flex-1 text-[13px] leading-relaxed text-ink2" role="status">
                 {flash ??
                   (dirty
-                    ? "改动在保存后，从下次开始翻译时生效；已完成的页不会自动重翻。"
-                    : "改动从下次开始翻译时生效，已完成的页不会自动重翻。")}
+                    ? l(
+                        "改动在保存后，从下次开始翻译时生效；已完成的页不会自动重翻。",
+                        "Saved changes apply to future runs; completed pages won't be re-translated automatically.",
+                      )
+                    : l(
+                        "改动从下次开始翻译时生效，已完成的页不会自动重翻。",
+                        "Changes apply to future runs; completed pages won't be re-translated automatically.",
+                      ))}
               </span>
               <Button variant="outline" onClick={() => setNaming("")}>
-                存为预设…
+                {l("存为预设…", "Save preset…")}
               </Button>
               <Button onClick={save} disabled={!dirty}>
-                保存
+                {l("保存", "Save")}
               </Button>
             </>
           )}
@@ -902,9 +1047,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ backend, workTit
       {confirmDiscard && (
         <div onMouseDown={(e) => e.stopPropagation()}>
           <ConfirmDialog
-            title="放弃这些修改？"
-            body="参数改了还没保存，关掉后这些改动不会生效。"
-            confirmLabel="放弃修改"
+            title={l("放弃这些修改？", "Discard unsaved changes?")}
+            body={l("参数改了还没保存，关掉后这些改动不会生效。", "Your changes haven't been saved yet and will be lost if you close.")}
+            confirmLabel={l("放弃修改", "Discard")}
             danger
             onConfirm={() => {
               setConfirmDiscard(false);
@@ -934,6 +1079,7 @@ const UserPresetChip: React.FC<{
   onOverwrite: () => void;
   onDelete: () => void;
 }> = ({ preset, active, onPick, onRename, onOverwrite, onDelete }) => {
+  const { locale, l } = useI18n();
   const [menu, setMenu] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -961,7 +1107,7 @@ const UserPresetChip: React.FC<{
       <input
         autoFocus
         value={renaming}
-        aria-label="预设新名字"
+        aria-label={l("预设新名字", "New preset name")}
         onChange={(e) => setRenaming(e.target.value)}
         onBlur={finish}
         onKeyDown={(e) => {
@@ -994,15 +1140,15 @@ const UserPresetChip: React.FC<{
           active ? "bg-main font-bold text-on-main" : "border border-dashed border-line text-ink hover:border-main"
         }`}
       >
-        <button type="button" onClick={onPick} title={preset.description} className="py-2 pl-3.5 pr-1.5">
-          我的：{preset.name}
+        <button type="button" onClick={onPick} title={localizedPresetDescription(preset, locale)} className="py-2 pl-3.5 pr-1.5">
+          {l("我的：{name}", "Mine: {name}", { name: preset.name })}
         </button>
         <button
           type="button"
           onClick={() => setMenu((open) => !open)}
-          aria-label={`管理预设「${preset.name}」`}
+          aria-label={l("管理预设「{name}」", 'Manage preset "{name}"', { name: preset.name })}
           aria-expanded={menu}
-          title="改名、覆盖或删除"
+          title={l("改名、覆盖或删除", "Rename, overwrite, or delete")}
           className={`mr-1 flex h-6 w-6 items-center justify-center rounded-full ${active ? "hover:bg-white/15" : "text-ink2 hover:bg-sunk hover:text-ink"}`}
         >
           ⋯
@@ -1012,10 +1158,16 @@ const UserPresetChip: React.FC<{
         <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-56 rounded-xl border border-line bg-panel p-1 shadow-lg">
           {confirmDelete ? (
             <div className="flex flex-col gap-2 p-2">
-              <span className="text-sm text-ink">删除预设「{preset.name}」？删除后不能恢复，已用它设置过的作品不受影响。</span>
+              <span className="text-sm text-ink">
+                {l(
+                  "删除预设「{name}」？删除后不能恢复，已用它设置过的作品不受影响。",
+                  'Delete preset "{name}"? This cannot be undone; works already using it will not be affected.',
+                  { name: preset.name },
+                )}
+              </span>
               <div className="flex justify-end gap-2">
                 <Button size="sm" onClick={() => setConfirmDelete(false)}>
-                  取消
+                  {l("取消", "Cancel")}
                 </Button>
                 <Button
                   size="sm"
@@ -1027,7 +1179,7 @@ const UserPresetChip: React.FC<{
                     onDelete();
                   }}
                 >
-                  删除
+                  {l("删除", "Delete")}
                 </Button>
               </div>
             </div>
@@ -1042,22 +1194,22 @@ const UserPresetChip: React.FC<{
                   setRenaming(preset.name);
                 }}
               >
-                改名…
+                {l("改名…", "Rename…")}
               </button>
               <button
                 type="button"
                 role="menuitem"
                 className={item}
-                title="把现在抽屉里的参数存进这个预设"
+                title={l("把现在抽屉里的参数存进这个预设", "Save current drawer settings into this preset")}
                 onClick={() => {
                   setMenu(false);
                   onOverwrite();
                 }}
               >
-                用当前设置覆盖
+                {l("用当前设置覆盖", "Overwrite with current")}
               </button>
               <button type="button" role="menuitem" className={`${item} text-accent-ink`} onClick={() => setConfirmDelete(true)}>
-                删除…
+                {l("删除…", "Delete…")}
               </button>
             </>
           )}

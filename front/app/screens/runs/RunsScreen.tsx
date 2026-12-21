@@ -15,6 +15,7 @@ import {
 } from "@/api/client";
 import { getTranslatorLabel } from "@/config";
 import { useSettings } from "@/context/SettingsContext";
+import { useI18n } from "@/i18n";
 import { Button } from "@/ui/Button";
 import {
   cacheHitRate,
@@ -61,6 +62,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
   jobActive = false,
   onOpenProject,
 }) => {
+  const { locale, l } = useI18n();
   const { translator } = useSettings();
   const [range, setRange] = useState<TimeRange>("7d");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
@@ -203,19 +205,25 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
     const parts: string[] = [];
     if (costTotals.cny > 0) parts.push(formatMoney("¥", costTotals.cny));
     if (costTotals.usd > 0) parts.push(formatMoney("$", costTotals.usd));
-    if (parts.length > 0) return `参考约 ${parts.join(" + ")}`;
-    if (costTotals.subscriptionPages > 0) return "订阅额度为主";
-    if (costTotals.localPages > 0) return "本地运行";
+    if (parts.length > 0) return l("参考约 {parts}", "est. {parts}", { parts: parts.join(" + ") });
+    if (costTotals.subscriptionPages > 0) return l("订阅额度为主", "Mostly Subscription");
+    if (costTotals.localPages > 0) return l("本地运行", "Local");
     return "—";
-  }, [costTotals]);
+  }, [costTotals, l]);
 
   const costSubline = useMemo(() => {
     const parts: string[] = [];
-    if (costTotals.subscriptionPages > 0) parts.push(`订阅 ${costTotals.subscriptionPages} 页`);
-    if (costTotals.localPages > 0) parts.push(`本地 ${costTotals.localPages} 页`);
-    if (costTotals.unknownPages > 0) parts.push(`自定义接口 ${costTotals.unknownPages} 页`);
-    return parts.length > 0 ? parts.join(" · ") : "按量 API 按公开参考价估算";
-  }, [costTotals]);
+    if (costTotals.subscriptionPages > 0) {
+      parts.push(l("订阅 {n} 页", "Subscription: {n} pages", { n: costTotals.subscriptionPages }));
+    }
+    if (costTotals.localPages > 0) {
+      parts.push(l("本地 {n} 页", "Local: {n} pages", { n: costTotals.localPages }));
+    }
+    if (costTotals.unknownPages > 0) {
+      parts.push(l("自定义接口 {n} 页", "Custom API: {n} pages", { n: costTotals.unknownPages }));
+    }
+    return parts.length > 0 ? parts.join(" · ") : l("按量 API 按公开参考价估算", "Metered APIs estimated from public list pricing");
+  }, [costTotals, l]);
 
   const handleJumpToPage = (page: JobDetailPage, projectId: string | null) => {
     if (!projectId) return;
@@ -225,7 +233,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
   if (!backend) {
     return (
       <div className="flex flex-1 items-center justify-center text-sm text-ink2">
-        等待本地引擎就绪后读取运行记录…
+        {l("等待本地引擎就绪后读取运行记录…", "Waiting for local engine to load run history…")}
       </div>
     );
   }
@@ -235,17 +243,22 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
       {/* Header */}
       <header className="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-panel px-6 py-4">
         <div className="flex flex-col">
-          <h1 className="m-0 font-serif text-[24px] font-bold">运行记录与用量</h1>
-          <span className="text-xs text-ink2">跨作品自动记录每次翻译的耗时、生效模型、Token 与订阅额度消耗</span>
+          <h1 className="m-0 font-serif text-[24px] font-bold">{l("运行记录与用量", "Run History & Usage")}</h1>
+          <span className="text-xs text-ink2">
+            {l(
+              "跨作品自动记录每次翻译的耗时、生效模型、Token 与订阅额度消耗",
+              "Automatically tracks duration, active model, tokens, and subscription quota across all works",
+            )}
+          </span>
         </div>
         <div className="flex-1" />
         <div className="flex overflow-hidden rounded-[10px] border border-line bg-bg">
           {(
             [
-              { key: "today", label: "今天" },
-              { key: "7d", label: "近 7 天" },
-              { key: "30d", label: "近 30 天" },
-              { key: "all", label: "全部" },
+              { key: "today", label: l("今天", "Today") },
+              { key: "7d", label: l("近 7 天", "Last 7 Days") },
+              { key: "30d", label: l("近 30 天", "Last 30 Days") },
+              { key: "all", label: l("全部", "All Time") },
             ] as Array<{ key: TimeRange; label: string }>
           ).map((item) => (
             <button
@@ -269,7 +282,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
           }}
           disabled={loading}
         >
-          {loading ? "刷新中…" : "刷新"}
+          {loading ? l("刷新中…", "Refreshing…") : l("刷新", "Refresh")}
         </Button>
       </header>
 
@@ -283,7 +296,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
           >
             {error && (
               <div role="alert" className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent-ink">
-                读取运行记录失败：{error}
+                {l("读取运行记录失败：{error}", "Failed to load run history: {error}", { error })}
               </div>
             )}
 
@@ -291,33 +304,52 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
             {stats && (
               <div className={`grid gap-2.5 ${selectedJobId ? "grid-cols-2" : "grid-cols-2 lg:grid-cols-4"}`}>
                 <OverviewCard
-                  label="已完成页数"
-                  value={`${stats.completedPages} 页`}
-                  sub={`共 ${stats.totalRuns} 次（批量 ${stats.batchRuns} · 重试 ${stats.retryRuns} · 单页 ${stats.singleRuns}）`}
+                  label={l("已完成页数", "Pages Completed")}
+                  value={l("{n} 页", "{n} pages", { n: stats.completedPages })}
+                  sub={l(
+                    "共 {total} 次（批量 {batch} · 重试 {retry} · 单页 {single}）",
+                    "{total} runs ({batch} batch · {retry} retry · {single} single)",
+                    {
+                      total: stats.totalRuns,
+                      batch: stats.batchRuns,
+                      retry: stats.retryRuns,
+                      single: stats.singleRuns,
+                    },
+                  )}
                 />
                 <OverviewCard
-                  label="累计有效耗时"
+                  label={l("累计有效耗时", "Total Active Time")}
                   value={formatRunDuration(stats.activeDurationMs)}
                   sub={
                     stats.completedPages > 0 && stats.activeDurationMs > 0
-                      ? `综合吞吐 ${(stats.activeDurationMs / stats.completedPages / 1000).toFixed(1)} 秒/页`
+                      ? l("综合吞吐 {s} 秒/页", "Avg throughput {s}s/page", {
+                          s: (stats.activeDurationMs / stats.completedPages / 1000).toFixed(1),
+                        })
                       : "—"
                   }
                 />
                 <OverviewCard
-                  label="累计 Token"
+                  label={l("累计 Token", "Total Tokens")}
                   value={
                     stats.usage.inputTokens + stats.usage.outputTokens > 0
-                      ? `${formatTokens(stats.usage.inputTokens)} 入 / ${formatTokens(stats.usage.outputTokens)} 出`
+                      ? l("{inp} 入 / {out} 出", "{inp} in / {out} out", {
+                          inp: formatTokens(stats.usage.inputTokens),
+                          out: formatTokens(stats.usage.outputTokens),
+                        })
                       : "—"
                   }
                   sub={
                     totalHitPct != null
-                      ? `缓存复用 ${formatTokens(stats.usage.cacheReadTokens)} (${totalHitPct}%)${stats.usage.retries > 0 ? ` · 重试 ${stats.usage.retries}` : ""}`
-                      : "暂无云端 Token 记录"
+                      ? l("缓存复用 {cache} ({pct}%){retries}", "Cache hits {cache} ({pct}%){retries}", {
+                          cache: formatTokens(stats.usage.cacheReadTokens),
+                          pct: totalHitPct,
+                          retries:
+                            stats.usage.retries > 0 ? l(" · 重试 {n}", " · {n} retries", { n: stats.usage.retries }) : "",
+                        })
+                      : l("暂无云端 Token 记录", "No cloud token usage recorded")
                   }
                 />
-                <OverviewCard label="耗费概览" value={costHeadline} sub={costSubline} />
+                <OverviewCard label={l("耗费概览", "Cost Overview")} value={costHeadline} sub={costSubline} />
               </div>
             )}
 
@@ -326,9 +358,13 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
               <section className="flex flex-col gap-2.5 rounded-xl border border-line bg-panel p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="m-0 text-sm font-bold text-ink">Antigravity 本机订阅实时额度</h2>
+                    <h2 className="m-0 text-sm font-bold text-ink">
+                      {l("Antigravity 本机订阅实时额度", "Live Antigravity Subscription Quota")}
+                    </h2>
                     {agyQuota?.fetchedAt && agyQuota.available && (
-                      <span className="text-xs text-ink2">更新于 {formatDateTime(agyQuota.fetchedAt)}</span>
+                      <span className="text-xs text-ink2">
+                        {l("更新于 {time}", "Updated {time}", { time: formatDateTime(agyQuota.fetchedAt) })}
+                      </span>
                     )}
                   </div>
                   <Button
@@ -337,11 +373,17 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                     onClick={() => void loadQuota(true)}
                     disabled={loadingQuota}
                   >
-                    {loadingQuota ? "读取中…" : "刷新额度"}
+                    {loadingQuota ? l("读取中…", "Loading…") : l("刷新额度", "Refresh Quota")}
                   </Button>
                 </div>
                 {loadingQuota && !agyQuota ? (
-                  <div className="text-xs text-ink2">正在读取本机 <code>agy usage</code> 5 小时与周额度…</div>
+                  <div className="text-xs text-ink2">
+                    {locale === "en" ? (
+                      <>Reading 5-hour &amp; weekly quota from local <code>agy usage</code>…</>
+                    ) : (
+                      <>正在读取本机 <code>agy usage</code> 5 小时与周额度…</>
+                    )}
+                  </div>
                 ) : agyQuota && agyQuota.available && agyQuota.groups.length > 0 ? (
                   <div className={`grid gap-2.5 ${selectedJobId ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"}`}>
                     {agyQuota.groups.map((group) => (
@@ -350,7 +392,11 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                   </div>
                 ) : (
                   <div className="text-xs text-ink2">
-                    {agyQuota?.error || "暂时无法读取本机 Antigravity 额度，请确认已在终端登录 agy 后点「刷新额度」。"}
+                    {agyQuota?.error ||
+                      l(
+                        "暂时无法读取本机 Antigravity 额度，请确认已在终端登录 agy 后点「刷新额度」。",
+                        "Unable to read local Antigravity quota. Make sure you are signed in to agy in your terminal, then click Refresh Quota.",
+                      )}
                   </div>
                 )}
               </section>
@@ -359,7 +405,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
             {/* Provider comparison cards */}
             {stats && stats.byProvider.length > 0 && (
               <section className="flex flex-col gap-2">
-                <h2 className="m-0 text-sm font-bold text-ink">按翻译服务对比</h2>
+                <h2 className="m-0 text-sm font-bold text-ink">{l("按翻译服务对比", "Comparison by Provider")}</h2>
                 <div className={`grid gap-2 ${selectedJobId ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
                   {stats.byProvider.map((bucket) => {
                     const pHit = cacheHitRate(bucket.usage);
@@ -368,9 +414,9 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                     const sampleEst = estimateUsageCost(bucket.translator, bucket.models[0], bucket.usage);
                     const costTag =
                       bucketCosts.cny > 0
-                        ? `参考约 ${formatMoney("¥", bucketCosts.cny)}`
+                        ? l("参考约 {m}", "est. {m}", { m: formatMoney("¥", bucketCosts.cny) })
                         : bucketCosts.usd > 0
-                          ? `参考约 ${formatMoney("$", bucketCosts.usd)}`
+                          ? l("参考约 {m}", "est. {m}", { m: formatMoney("$", bucketCosts.usd) })
                           : sampleEst.kind === "estimated"
                             ? "—"
                             : sampleEst.label;
@@ -386,22 +432,24 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink2 tabular-nums">
-                          <span>{bucket.completedPages} 页完成</span>
-                          <span>{bucket.runs} 次</span>
+                          <span>{l("{n} 页完成", "{n} pages", { n: bucket.completedPages })}</span>
+                          <span>{l("{n} 次", bucket.runs === 1 ? "1 run" : "{n} runs", { n: bucket.runs })}</span>
                           {bucket.avgPageDurationMs != null && (
-                            <span>均 {(bucket.avgPageDurationMs / 1000).toFixed(1)} 秒/页</span>
+                            <span>{l("均 {s} 秒/页", "avg {s}s/page", { s: (bucket.avgPageDurationMs / 1000).toFixed(1) })}</span>
                           )}
                         </div>
                         {(bucket.usage.inputTokens > 0 || bucket.usage.outputTokens > 0) && (
                           <div className="text-xs text-ink2 tabular-nums">
-                            输入 {formatTokens(bucket.usage.inputTokens)}
-                            {pHit != null && pHit > 0 && <span className="text-ok">（缓存 {pHit}%）</span>}
-                            {" · "}输出 {formatTokens(bucket.usage.outputTokens)}
+                            {l("输入", "In")} {formatTokens(bucket.usage.inputTokens)}
+                            {pHit != null && pHit > 0 && (
+                              <span className="text-ok">{l("（缓存 {pct}%）", " ({pct}% cached)", { pct: pHit })}</span>
+                            )}
+                            {" · "}{l("输出", "Out")} {formatTokens(bucket.usage.outputTokens)}
                           </div>
                         )}
                         {bucket.models.length > 0 && (
                           <div className="break-words text-[11px] leading-relaxed text-ink2/80">
-                            模型：{bucket.models.join("、")}
+                            {l("模型：{models}", "Models: {models}", { models: bucket.models.join(l("、", ", ")) })}
                           </div>
                         )}
                       </div>
@@ -414,14 +462,14 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
             {/* Run stream */}
             <section className="flex flex-col gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="m-0 text-sm font-bold text-ink">运行流水（{total}）</h2>
+                <h2 className="m-0 text-sm font-bold text-ink">{l("运行流水（{total}）", "Runs ({total})", { total })}</h2>
                 <div className="flex flex-wrap items-center gap-1">
                   {(
                     [
-                      { key: "all", label: "全部" },
-                      { key: "batch", label: "批量翻译" },
-                      { key: "retry", label: "重试失败页" },
-                      { key: "single", label: "单页重翻" },
+                      { key: "all", label: l("全部", "All") },
+                      { key: "batch", label: l("批量翻译", "Batch") },
+                      { key: "retry", label: l("重试失败页", "Retry Failed") },
+                      { key: "single", label: l("单页重翻", "Single Page") },
                     ] as Array<{ key: KindFilter; label: string }>
                   ).map((item) => (
                     <button
@@ -448,17 +496,17 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                         onChange={(e) => setHideSingles(e.target.checked)}
                         className="accent-main"
                       />
-                      隐藏单页重翻 ({singleCount})
+                      {l("隐藏单页重翻 ({n})", "Hide single-page runs ({n})", { n: singleCount })}
                     </label>
                   </>
                 )}
               </div>
 
               {loading && runs.length === 0 ? (
-                <div className="py-12 text-center text-sm text-ink2">正在读取运行记录…</div>
+                <div className="py-12 text-center text-sm text-ink2">{l("正在读取运行记录…", "Loading run history…")}</div>
               ) : visibleRuns.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-line py-12 text-center text-sm text-ink2">
-                  该时间范围内还没有运行记录。
+                  {l("该时间范围内还没有运行记录。", "No runs recorded in this time range.")}
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -473,7 +521,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                     const q = s.quota;
                     const qChips =
                       q && !q.pending
-                        ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, "周")].filter(Boolean)
+                        ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, l("周", "Weekly"))].filter(Boolean)
                         : [];
                     return (
                       <button
@@ -487,7 +535,7 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                         }`}
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-ink">{run.projectTitle || "未命名作品"}</span>
+                          <span className="font-bold text-ink">{run.projectTitle || l("未命名作品", "Untitled Work")}</span>
                           <span className="whitespace-nowrap rounded-full bg-main-soft px-2 py-0.5 text-[11px] font-bold text-main">
                             {formatKindLabel(s.kind)}
                           </span>
@@ -516,12 +564,14 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink2 tabular-nums">
                           <span className="whitespace-nowrap">
-                            <strong className="text-ink">{s.completedPages}</strong>/{s.totalPages} 页
-                            {s.failedPages > 0 && <span className="ml-1 font-bold text-accent-ink">({s.failedPages} 失败)</span>}
+                            <strong className="text-ink">{s.completedPages}</strong>/{s.totalPages} {l("页", "pages")}
+                            {s.failedPages > 0 && (
+                              <span className="ml-1 font-bold text-accent-ink">({l("{n} 失败", "{n} failed", { n: s.failedPages })})</span>
+                            )}
                           </span>
                           <span className="whitespace-nowrap">
                             {formatRunDuration(s.activeDurationMs)}
-                            {throughputMs ? ` · 均 ${(throughputMs / 1000).toFixed(1)} 秒/页` : ""}
+                            {throughputMs ? l(" · 均 {s} 秒/页", " · avg {s}s/page", { s: (throughputMs / 1000).toFixed(1) }) : ""}
                           </span>
                           <span>{formatTranslatorAndModel(s.translator, s.model)}</span>
                         </div>
@@ -531,11 +581,12 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
                             {hasTokens && (
                               <span>
                                 {formatTokens(s.usage.inputTokens)}
-                                {hitPct != null && hitPct > 0 ? ` (${hitPct}%缓存)` : ""} / {formatTokens(s.usage.outputTokens)}
+                                {hitPct != null && hitPct > 0 ? l(" ({pct}%缓存)", " ({pct}% cached)", { pct: hitPct }) : ""} /{" "}
+                                {formatTokens(s.usage.outputTokens)}
                               </span>
                             )}
                             {q?.pending ? (
-                              <span className="whitespace-nowrap text-main">同步额度中…</span>
+                              <span className="whitespace-nowrap text-main">{l("同步额度中…", "Syncing quota…")}</span>
                             ) : qChips.length > 0 ? (
                               <span className="whitespace-nowrap font-medium text-main">{qChips.join(" · ")}</span>
                             ) : cost.kind === "estimated" && hasTokens ? (
@@ -558,10 +609,10 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
         {selectedJobId && (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-panel px-6 py-5">
             {loadingDetail ? (
-              <div className="py-12 text-center text-sm text-ink2">正在读取本次运行详情…</div>
+              <div className="py-12 text-center text-sm text-ink2">{l("正在读取本次运行详情…", "Loading run details…")}</div>
             ) : detailError ? (
               <div role="alert" className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent-ink">
-                读取运行详情失败：{detailError}
+                {l("读取运行详情失败：{error}", "Failed to load run details: {error}", { error: detailError })}
               </div>
             ) : detail ? (
               <RunDetailView
@@ -585,9 +636,15 @@ export const RunsScreen: React.FC<RunsScreenProps> = ({
 };
 
 const LiveQuotaGroupCard: React.FC<{ group: QuotaGroup }> = ({ group }) => {
+  const { l } = useI18n();
   const fiveHour = group.buckets.find((b) => b.window === "5h") ?? null;
   const weekly = group.buckets.find((b) => b.window === "weekly") ?? null;
-  const title = group.id === "gemini" ? "Gemini 模型组" : group.id === "claude_gpt" ? "Claude / GPT 模型组" : group.name;
+  const title =
+    group.id === "gemini"
+      ? l("Gemini 模型组", "Gemini Models")
+      : group.id === "claude_gpt"
+        ? l("Claude / GPT 模型组", "Claude / GPT Models")
+        : group.name;
 
   const renderBar = (label: string, bucket: typeof fiveHour) => {
     if (!bucket) return null;
@@ -599,7 +656,7 @@ const LiveQuotaGroupCard: React.FC<{ group: QuotaGroup }> = ({ group }) => {
         <div className="flex flex-wrap items-center justify-between gap-1 text-xs tabular-nums">
           <span className="text-ink2">{label}</span>
           <span className="font-bold text-ink">
-            剩余 {formatQuotaPct(pct)}
+            {l("剩余 {pct}", "{pct} left", { pct: formatQuotaPct(pct) })}
             {reset && <span className="ml-1.5 font-normal text-ink2">· {reset}</span>}
           </span>
         </div>
@@ -613,8 +670,8 @@ const LiveQuotaGroupCard: React.FC<{ group: QuotaGroup }> = ({ group }) => {
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-bg px-3.5 py-3">
       <div className="text-[13px] font-bold text-ink">{title}</div>
-      {renderBar("5 小时额度", fiveHour)}
-      {renderBar("周额度", weekly)}
+      {renderBar(l("5 小时额度", "5-Hour Quota"), fiveHour)}
+      {renderBar(l("周额度", "Weekly Quota"), weekly)}
     </div>
   );
 };

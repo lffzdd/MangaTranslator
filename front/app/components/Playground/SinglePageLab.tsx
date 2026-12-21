@@ -30,8 +30,9 @@ import { DEFAULT_STEP_VIEW, StepViewer, composite, maskToOverlay, type StepView,
 import type { DetectionTrace } from "./StepInside";
 import { sampleFile } from "./PipelineSample";
 import type { LabRequest } from "./PlaygroundView";
-import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { getStage, type StageId } from "@/pipeline/stages";
 import { ENGINE_STAGE, STAGE_ORDER, STOP_STAGES, firstAffectedStage, stageOfPhase, RUN_STEPS } from "./trialStages";
+import { L, useI18n } from "@/i18n";
 import { credentialFor } from "@/utils/credentials";
 import { resolveModelForProvider } from "@/utils/modelService";
 import { isExternalCliProvider, needsManagedKey } from "@/config";
@@ -156,8 +157,6 @@ type RunPlan =
   | { kind: "view"; target: Snapshot }
   | { kind: "new"; basedOn: Snapshot | null; start: StageId };
 
-const versionLabel = (n: number) => `第 ${n} 版`;
-
 interface SinglePageLabProps {
   backend: BackendState;
   projects: ComicProject[];
@@ -169,6 +168,8 @@ interface SinglePageLabProps {
 }
 
 export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request, backend, projects, activeProjectId }) => {
+  const { l, locale } = useI18n();
+  const versionLabel = (n: number) => l("第 {n} 版", "v{n}", { n });
   // Shared by both lab tabs, so switching tabs keeps the same layout.
   const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
   const { currentSettings, activeKeyProfileId, cliRuntimeStatus, refreshCliRuntimeStatus } = useSettings();
@@ -177,7 +178,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
   // Experimenting must never change a project's settings; keep a result with 存为预设.
   const [baseline, setBaseline] = useState<{ id: string; name: string; settings: TranslationSettings }>(() => ({
     id: "current",
-    name: "当前翻译参数",
+    name: L("当前翻译参数", "Current Settings"),
     settings: { ...currentSettings },
   }));
   const [trial, setTrial] = useState<TranslationSettings>(() => ({ ...currentSettings }));
@@ -194,7 +195,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
   const trialTranslator = trial.translator;
   const trialModel = trial.llmModel ?? "";
   const pipelineMode = trial.pipelineMode ?? "translate";
-  const pendingChanges = useMemo(() => describeChanges(trial, baseline.settings), [trial, baseline]);
+  // Re-evaluate change labels whenever UI locale changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const pendingChanges = useMemo(() => describeChanges(trial, baseline.settings), [trial, baseline, locale]);
 
   const startFrom = (id: string) => {
     const preset = [...BUILTIN_PRESETS, ...userPresets].find((p) => p.id === id);
@@ -210,7 +213,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
         status?.defaultModel,
       );
     }
-    setBaseline({ id: preset?.id ?? "current", name: preset?.name ?? "当前翻译参数", settings });
+    setBaseline({ id: preset?.id ?? "current", name: preset?.name ?? l("当前翻译参数", "Current Settings"), settings });
     setTrial(settings);
     if (settings.translator !== trial.translator) setTrialCredential(null);
   };
@@ -247,7 +250,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
   const trialCredentialHandle = credentialFor(trialCredential, trialTranslator);
   const trialReadiness = getTranslationReadiness(pipelineMode, trialTranslator, trialCredentialHandle, trialModel, {
     requireModel: false,
-    locationLabel: "左侧参数",
+    locationLabel: l("左侧参数", "Left settings panel"),
     cliStatus: isExternalCliProvider(trialTranslator) ? cliRuntimeStatus[trialTranslator] ?? null : null,
   });
 
@@ -334,7 +337,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     } catch (err: unknown) {
       if (revision !== sourceRevision.current) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setRunError(`无法加载原图: ${msg}`);
+      setRunError(L("无法加载原图: {msg}", "Failed to load original image: {msg}", { msg }));
     }
   }, [backend]);
 
@@ -581,7 +584,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     requestedSource.current = true;
     sourceRevision.current++;
     setSourceFile(version.source);
-    setSourceFileName(ref?.name ?? "图片");
+    setSourceFileName(ref?.name ?? L("图片", "Image"));
   }
 
   /** Puts a version on view, with its settings on the left to go on from. */
@@ -589,7 +592,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     setActiveSnapshotId(version.id);
     // Compared with the version it came from, else the original.
     setCompareSnapshotId(snapshots.find((s) => s.sourceHash === version.sourceHash && s.version === version.basedOn)?.id ?? null);
-    setBaseline({ id: "version", name: version.label, settings: version.settings });
+    setBaseline({ id: "version", name: versionLabel(version.version), settings: version.settings });
     if (version.settings.translator !== trial.translator) setTrialCredential(null);
     setTrial(version.settings);
   };
@@ -629,7 +632,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       setActiveSnapshotId(null);
       setCompareSnapshotId(null);
       // A page tried for the first time keeps the settings on the left.
-      if (baseline.id === "version") setBaseline({ id: "carried", name: "沿用的参数", settings: trial });
+      if (baseline.id === "version") setBaseline({ id: "carried", name: L("沿用的参数", "Carried Settings"), settings: trial });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceHash, restored]);
@@ -657,7 +660,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
       projectId: selectedProjectId,
       volumeId: selectedVolumeId || undefined,
       pageId: selectedPageId,
-      name: `${project?.title ?? "作品"} · 第 ${index + 1} 页`,
+      name: l("{project} · 第 {n} 页", "{project} · Page {n}", {
+        project: project?.title ?? l("作品", "Project"),
+        n: index + 1,
+      }),
     };
   };
 
@@ -684,7 +690,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     setLive({
       label: runLabel,
       from: resumeOf ? plan.start : undefined,
-      parentLabel: resumeOf ? (resumeOf === target ? "这一版" : resumeOf.label) : undefined,
+      parentLabel: resumeOf ? (resumeOf === target ? l("这一版", "this version") : versionLabel(resumeOf.version)) : undefined,
       stopAfter,
       started: { prepare: startedAt },
       ended: {},
@@ -722,7 +728,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
         : target
           ? [...target.changes, ...describeChanges(trial, target.settings).filter((c) => !target.changes.some((t) => t.label === c.label))]
           : pendingChanges;
-      const startName = target ? target.baselineName : baseline.name;
+      const startName = target
+        ? target.baselineName
+        : baseline.id === "current"
+          ? l("当前翻译参数", "Current Settings")
+          : baseline.name;
       const fullConfig = buildConfigPayload(trialSettings);
       // Ask the engine to keep each step's output so the trial can be viewed
       // step by step, and rerun from a later step.
@@ -785,9 +795,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
 
       if (jobFailed || failureMessage) {
         if (resumeOf && (failureMessage as string | null)?.includes("no longer kept")) {
-          throw new Error(`${resumeOf.label}的前几步已经不在了（引擎只保留最近 8 次运行的中间结果），请整页重跑。`);
+          throw new Error(
+            L(
+              "{label}的前几步已经不在了（引擎只保留最近 8 次运行的中间结果），请整页重跑。",
+              "Earlier steps for {label} are no longer cached (engine keeps the last 8 runs). Please run from scratch.",
+              { label: versionLabel(resumeOf.version) },
+            ),
+          );
         }
-        throw new Error(friendlyTranslationError(failureMessage || "试跑任务未成功完成"));
+        throw new Error(friendlyTranslationError(failureMessage || L("试跑任务未成功完成", "Trial run did not complete")));
       }
 
       if (!durationMs) durationMs = Date.now() - startTime;
@@ -876,7 +892,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
         createdAt: Date.now(),
         label: runLabel,
         stoppedAfter: stopAfter,
-        configSummary: trialChanges.length === 0 ? `${startName}，未改动` : trialChanges.map((c) => `${c.label} ${c.to}`).join(" · "),
+        configSummary:
+          trialChanges.length === 0
+            ? l("{name}，未改动", "{name}, unchanged", { name: startName })
+            : trialChanges.map((c) => `${c.label} ${c.to}`).join(" · "),
         baselineName: startName,
         changes: trialChanges,
         settings: trialSettings,
@@ -1002,44 +1021,73 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
         return ran("render") ? snap.resultUrl : null;
     }
   };
-  const STAGE_NAMES = { result: "最终结果", detect: "1 文字像素", mask: "5 遮罩细化", inpaint: "6 去字修复" } as const;
+  const stageNames = {
+    result: l("最终结果", "Final Result"),
+    detect: l("1 文字像素", "1 Text Pixels"),
+    mask: l("5 遮罩细化", "5 Mask"),
+    inpaint: l("6 去字修复", "6 Inpaint"),
+  } as const;
   const activePicture = activeSnapshot ? pictureOf(activeSnapshot) : null;
   const comparePicture = pictureOf(compareSnapshot);
 
   // What the run button says: the action, on which version, and which steps.
   const runStartIndex = runPlan && runPlan.kind !== "view" ? STAGE_ORDER.indexOf(runPlan.start) : 0;
   const stopShown: StageId = stopAt !== "render" && STAGE_ORDER.indexOf(stopAt) >= runStartIndex ? stopAt : "render";
-  const stepNo = (stage: StageId) => Math.max(1, STAGE_BY_ID[stage].n);
+  const stepNo = (stage: StageId) => Math.max(1, getStage(stage, locale).n);
   const nextVersion = Math.max(0, ...record.map((v) => v.version)) + 1;
-  const range = (start: StageId) => `第 ${stepNo(start)} → ${stepNo(stopShown)} 步`;
+  const range = (start: StageId) => l("第 {a} → {b} 步", "Steps {a}→{b}", { a: stepNo(start), b: stepNo(stopShown) });
   const [runText, runRange, runIcon, runTitle] = ((): [string, string, string, string] => {
-    if (!runPlan) return ["试跑这一页", "", "carbon:flash-filled", "先在上面选一页"];
+    if (!runPlan) return [l("试跑这一页", "Run Trial"), "", "carbon:flash-filled", l("先在上面选一页", "Select a page above first")];
     switch (runPlan.kind) {
       case "continue":
-        return [`接着跑${runPlan.target.label}`, range(runPlan.start), "carbon:play", "这一版停在了半路：跑完剩下的步骤，还是同一版"];
+        return [
+          l("接着跑{label}", "Continue {label}", { label: versionLabel(runPlan.target.version) }),
+          range(runPlan.start),
+          "carbon:play",
+          l("这一版停在了半路：跑完剩下的步骤，还是同一版", "This version stopped early; finish the remaining steps in the same version"),
+        ];
       case "rerun":
         return [
-          `再跑一次${runPlan.target.label}`,
-          `参数没变 · ${range("prepare")}`,
+          l("再跑一次{label}", "Rerun {label}", { label: versionLabel(runPlan.target.version) }),
+          l("参数没变 · {range}", "Unchanged · {range}", { range: range("prepare") }),
           "carbon:renew",
-          "参数和这一版一样：从头再跑一次，结果更新到这一版",
+          l("参数和这一版一样：从头再跑一次，结果更新到这一版", "Same settings as this version: rerun from Step 1 and update it"),
         ];
       case "view":
-        return [`查看${runPlan.target.label}`, "参数和它相同", "carbon:view", "这组参数已经跑过，不用再跑"];
+        return [
+          l("查看{label}", "View {label}", { label: versionLabel(runPlan.target.version) }),
+          l("参数和它相同", "Matches its settings"),
+          "carbon:view",
+          l("这组参数已经跑过，不用再跑", "Already ran with these settings"),
+        ];
       case "new": {
         const reuse =
           runPlan.basedOn && runPlan.start !== "prepare"
-            ? ` · ${stepNo("detect")}–${stepNo(runPlan.start) - 1} 沿用${runPlan.basedOn.label}`
+            ? l(" · {a}–{b} 沿用{label}", " · reuse {a}–{b} from {label}", {
+                a: stepNo("detect"),
+                b: stepNo(runPlan.start) - 1,
+                label: versionLabel(runPlan.basedOn.version),
+              })
             : "";
         return [
-          `试跑${versionLabel(nextVersion)}`,
+          l("试跑{label}", "Run {label}", { label: versionLabel(nextVersion) }),
           `${range(runPlan.start)}${stepNo(runPlan.start) > stepNo("detect") ? reuse : ""}`,
           runPlan.basedOn ? "carbon:redo" : "carbon:flash-filled",
-          runPlan.basedOn ? `新的一版，基于${runPlan.basedOn.label}：只跑受改动影响的步骤` : "这一页的第一版",
+          runPlan.basedOn
+            ? l("新的一版，基于{label}：只跑受改动影响的步骤", "New version based on {label}: only reruns affected steps", {
+                label: versionLabel(runPlan.basedOn.version),
+              })
+            : l("这一页的第一版", "First version for this page"),
         ];
       }
     }
   })();
+
+  const formatBaselineName = (name: string) => {
+    if (name === "当前翻译参数" || name === "Current Settings") return l("当前翻译参数", "Current Settings");
+    if (name === "沿用的参数" || name === "Carried Settings") return l("沿用的参数", "Carried Settings");
+    return name;
+  };
 
   return (
     // Three columns, each its own block: header / body / footer. The columns
@@ -1051,56 +1099,65 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
     >
       {/* Left: the page and the settings to run with */}
       <div className="relative row-span-3 grid min-h-0 grid-rows-subgrid overflow-hidden border-r border-line bg-panel">
-        <ResizeEdge {...column.edgeProps} inside label="调整左栏宽度" />
+        <ResizeEdge {...column.edgeProps} inside label={l("调整左栏宽度", "Resize left panel")} />
         <div
           className="flex min-w-0 items-baseline gap-2 border-b border-line px-4 py-2"
-          title="换一组参数跑一页，和原图或上一次结果对比画面与耗时。"
+          title={l("换一组参数跑一页，和原图或上一次结果对比画面与耗时。", "Test a different set of parameters on one page and compare output and timing.")}
         >
-          <h2 className="m-0 shrink-0 self-center text-[15px] font-bold text-ink">单页试跑</h2>
-          <p className="m-0 min-w-0 self-center truncate text-[13px] text-ink2">换一组参数跑一页，对比画面与耗时</p>
+          <h2 className="m-0 shrink-0 self-center text-[15px] font-bold text-ink">{l("单页试跑", "Single-Page Lab")}</h2>
+          <p className="m-0 min-w-0 self-center truncate text-[13px] text-ink2">
+            {l("换一组参数跑一页，对比画面与耗时", "Try settings on one page and compare quality & speed")}
+          </p>
         </div>
 
         <div className="flex min-h-0 flex-col">
           <div className="flex-1 min-h-0 overflow-y-auto">
             {/* Source page */}
             <div className="space-y-2.5 border-b border-line px-4 py-3.5">
-              <div className="text-[13px] font-bold text-ink">1　选一页</div>
+              <div className="text-[13px] font-bold text-ink">{l("1　选一页", "1 Select a Page")}</div>
 
               {projects.length > 0 && (
                 <div className="space-y-1.5">
                   <Select
                     size="sm"
-                    aria-label="作品"
+                    aria-label={l("作品", "Project")}
                     value={selectedProjectId}
                     onChange={setSelectedProjectId}
-                    options={projects.map((p) => ({ value: p.id, label: `${p.title}（${p.pageCount || 0} 页）` }))}
+                    options={projects.map((p) => ({
+                      value: p.id,
+                      label: l("{title}（{n} 页）", "{title} ({n} pages)", { title: p.title, n: p.pageCount || 0 }),
+                    }))}
                   />
                   {projectVolumes.length > 1 && (
                     <Select
                       size="sm"
-                      aria-label="卷"
+                      aria-label={l("卷", "Volume")}
                       value={selectedVolumeId}
                       onChange={setSelectedVolumeId}
                       options={projectVolumes.map((vol, idx) => ({
                         value: vol.id,
-                        label: `${volumeLabel(vol.name, idx)}（${vol.pageCount} 页）`,
+                        label: l("{name}（{n} 页）", "{name} ({n} pages)", { name: volumeLabel(vol.name, idx), n: vol.pageCount }),
                         hint: volumeLabel(vol.name, idx) !== vol.name ? vol.name : undefined,
                       }))}
                     />
                   )}
                   {isLoadingPages ? (
-                    <div className="px-1 py-1 text-xs text-ink2">正在读取页面…</div>
+                    <div className="px-1 py-1 text-xs text-ink2">{l("正在读取页面…", "Loading pages…")}</div>
                   ) : projectPages.length > 0 ? (
                     <Select
                       size="sm"
-                      aria-label="页"
+                      aria-label={l("页", "Page")}
                       value={selectedPageId}
-                      placeholder="选一页"
+                      placeholder={l("选一页", "Select a page")}
                       onChange={handlePickProjectPage}
-                      options={projectPages.map((p, idx) => ({ value: p.id, label: `第 ${idx + 1} 页`, hint: p.file.name }))}
+                      options={projectPages.map((p, idx) => ({
+                        value: p.id,
+                        label: l("第 {n} 页", "Page {n}", { n: idx + 1 }),
+                        hint: p.file.name,
+                      }))}
                     />
                   ) : (
-                    <div className="px-1 py-0.5 text-xs text-ink2">这一卷还没有页面</div>
+                    <div className="px-1 py-0.5 text-xs text-ink2">{l("这一卷还没有页面", "No pages in this volume yet")}</div>
                   )}
                 </div>
               )}
@@ -1115,10 +1172,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 <Icon icon="carbon:cloud-upload" className="h-4 w-4 flex-none" />
                 {sourceFile && !selectedPageId ? (
                   <span className="min-w-0 truncate">
-                    正在用：<span className="font-bold text-ink">{sourceFileName}</span>
+                    {l("正在用：", "Using: ")}
+                    <span className="font-bold text-ink">{sourceFileName}</span>
                   </span>
                 ) : (
-                  <span>{projects.length > 0 ? "或者从电脑选一张图（也可以拖进来）" : "从电脑选一张图，或拖进来"}</span>
+                  <span>
+                    {projects.length > 0
+                      ? l("或者从电脑选一张图（也可以拖进来）", "Or pick / drop an image from disk")
+                      : l("从电脑选一张图，或拖进来", "Pick or drop an image from disk")}
+                  </span>
                 )}
               </label>
             </div>
@@ -1126,15 +1188,17 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             {/* Trial settings */}
             <div className="space-y-2.5 px-4 py-3.5">
               <div>
-                <div className="text-[13px] font-bold text-ink">2　这次用的参数</div>
-                <div className="mt-0.5 text-xs text-ink2">全部参数都能改，只影响试跑，不改作品的设置。</div>
+                <div className="text-[13px] font-bold text-ink">{l("2　这次用的参数", "2 Trial Settings")}</div>
+                <div className="mt-0.5 text-xs text-ink2">
+                  {l("全部参数都能改，只影响试跑，不改作品的设置。", "All settings are editable here and only apply to this trial.")}
+                </div>
               </div>
 
               <div className="space-y-1.5">
-                <span className="text-xs font-medium text-ink2">从哪套参数开始</span>
+                <span className="text-xs font-medium text-ink2">{l("从哪套参数开始", "Start from")}</span>
                 <Select
                   size="sm"
-                  aria-label="从哪套参数开始"
+                  aria-label={l("从哪套参数开始", "Start from preset")}
                   value={baseline.id}
                   onChange={startFrom}
                   options={[
@@ -1142,21 +1206,24 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                       ? [
                           {
                             value: baseline.id,
-                            label: baseline.name,
-                            hint: baseline.id === "version" ? "这一页的这个版本" : "从上一页带过来的",
+                            label:
+                              baseline.id === "version" && activeSnapshot
+                                ? versionLabel(activeSnapshot.version)
+                                : formatBaselineName(baseline.name),
+                            hint: baseline.id === "version" ? l("这一页的这个版本", "This page's version") : l("从上一页带过来的", "Carried over"),
                           },
                         ]
                       : []),
-                    { value: "current", label: "当前翻译参数" },
+                    { value: "current", label: l("当前翻译参数", "Current Settings") },
                     ...BUILTIN_PRESETS.map((p) => ({ value: p.id, label: p.name, hint: p.description })),
-                    ...userPresets.map((p) => ({ value: p.id, label: p.name, hint: p.description ?? "我的预设" })),
+                    ...userPresets.map((p) => ({ value: p.id, label: p.name, hint: p.description ?? l("我的预设", "My preset") })),
                   ]}
                 />
               </div>
 
               <div className="flex items-center justify-between text-xs">
                 <span className={pendingChanges.length > 0 ? "font-bold text-accent-ink" : "text-ink2"}>
-                  {pendingChanges.length > 0 ? `改了 ${pendingChanges.length} 项` : "还没有改动"}
+                  {pendingChanges.length > 0 ? l("改了 {n} 项", "{n} changed", { n: pendingChanges.length }) : l("还没有改动", "No changes")}
                 </span>
                 {pendingChanges.length > 0 && (
                   <button
@@ -1167,7 +1234,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                     }}
                     className="font-bold text-main hover:underline"
                   >
-                    全部恢复
+                    {l("全部恢复", "Reset all")}
                   </button>
                 )}
               </div>
@@ -1200,7 +1267,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 <div className="text-xs text-warn bg-warn-soft p-2 rounded-lg border border-warn/30">{trialReadiness.blockedReason}</div>
               )}
               {runError && (
-                <div className="text-xs text-accent-ink bg-accent-soft p-2 rounded-lg border border-accent/30">试跑失败: {runError}</div>
+                <div className="text-xs text-accent-ink bg-accent-soft p-2 rounded-lg border border-accent/30">
+                  {l("试跑失败: {err}", "Trial failed: {err}", { err: runError })}
+                </div>
               )}
             </div>
           )}
@@ -1223,7 +1292,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             {isRunning ? (
               <>
                 <Icon icon="carbon:progress-bar-round" className="h-4 w-4 animate-spin" />
-                正在运行，进度见右侧…
+                {l("正在运行，进度见右侧…", "Running, see progress on the right…")}
               </>
             ) : (
               <>
@@ -1234,21 +1303,24 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             )}
           </button>
           <div className="flex items-center gap-2 text-xs text-ink2">
-            <span className="shrink-0">跑到</span>
+            <span className="shrink-0">{l("跑到", "Run up to")}</span>
             <div className="min-w-0 flex-1">
               <Select
                 size="sm"
-                aria-label="跑到哪一步"
+                aria-label={l("跑到哪一步", "Stop after step")}
                 value={stopShown}
                 onChange={(value) => setStopAt(value as StageId)}
                 disabled={isRunning || runPlan?.kind === "view"}
                 options={[
-                  { value: "render", label: "跑完全部步骤" },
-                  ...STOP_STAGES.filter((stage) => STAGE_ORDER.indexOf(stage) >= runStartIndex).map((stage) => ({
-                    value: stage,
-                    label: `停在「${STAGE_BY_ID[stage].n} ${STAGE_BY_ID[stage].name}」`,
-                    hint: "之后可以接着跑",
-                  })),
+                  { value: "render", label: l("跑完全部步骤", "Run all steps") },
+                  ...STOP_STAGES.filter((stage) => STAGE_ORDER.indexOf(stage) >= runStartIndex).map((stage) => {
+                    const s = getStage(stage, locale);
+                    return {
+                      value: stage,
+                      label: l("停在「{n} {name}」", "Stop at \"{n} {name}\"", { n: s.n, name: s.name }),
+                      hint: l("之后可以接着跑", "Can continue later"),
+                    };
+                  }),
                 ]}
               />
             </div>
@@ -1257,10 +1329,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 type="button"
                 onClick={() => void handleRunTrial(fromScratch())}
                 disabled={!sourceFile || backend.status !== "ready" || !trialReadiness.canStart}
-                title="不沿用任何一版，从第 1 步跑起"
+                title={l("不沿用任何一版，从第 1 步跑起", "Ignore cached steps and run from Step 1")}
                 className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-semibold text-main hover:bg-line/60 disabled:opacity-50"
               >
-                整页重跑
+                {l("整页重跑", "Run from Scratch")}
               </button>
             )}
           </div>
@@ -1276,13 +1348,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
               <button
                 type="button"
                 onClick={() => setCompareMode("steps")}
-                title="一步步看这一页：找到了哪些字、认成什么、擦了哪里"
+                title={l("一步步看这一页：找到了哪些字、认成什么、擦了哪里", "Inspect step by step: detection, OCR, mask, inpainting, render")}
                 className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
                   compareMode === "steps" ? "bg-main-soft font-bold text-main" : "text-ink2 hover:bg-line/60 hover:text-ink"
                 }`}
               >
                 <Icon icon="carbon:flow" className="w-3.5 h-3.5 shrink-0" />
-                逐步查看
+                {l("逐步查看", "Step-by-Step")}
               </button>
               <button
                 type="button"
@@ -1292,7 +1364,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 }`}
               >
                 <Icon icon="carbon:split-screen" className="w-3.5 h-3.5 shrink-0" />
-                拉链对比
+                {l("拉链对比", "Curtain Compare")}
               </button>
               <button
                 type="button"
@@ -1302,7 +1374,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 }`}
               >
                 <Icon icon="carbon:column" className="w-3.5 h-3.5 shrink-0" />
-                左右并排
+                {l("左右并排", "Side-by-Side")}
               </button>
             </div>
           </div>
@@ -1311,30 +1383,34 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           {activeSnapshot && (
             <div className="flex items-center gap-2 text-[13px] min-w-0 flex-wrap">
               <div className={`flex items-center gap-1.5 whitespace-nowrap ${compareMode === "steps" ? "hidden" : ""}`}>
-                <span className="text-ink2">比步骤</span>
+                <span className="text-ink2">{l("比步骤", "Step")}</span>
                 <div className="w-[128px]">
                   <Select
                     size="sm"
-                    aria-label="比哪一步的画面"
+                    aria-label={l("比哪一步的画面", "Compare step output")}
                     value={shownStage}
                     onChange={(next) => setCompareStage(next as typeof compareStage)}
-                    options={(["result", "detect", "mask", "inpaint"] as const).map((key) => ({ value: key, label: STAGE_NAMES[key] }))}
+                    options={(["result", "detect", "mask", "inpaint"] as const).map((key) => ({ value: key, label: stageNames[key] }))}
                   />
                 </div>
               </div>
               <div className={`flex items-center gap-1.5 whitespace-nowrap ${compareMode === "steps" ? "hidden" : ""}`}>
-                <span className="text-ink2">和</span>
+                <span className="text-ink2">{l("和", "vs.")}</span>
                 <div className="w-[96px]">
                   <Select
                     size="sm"
-                    aria-label="和谁对比"
+                    aria-label={l("和谁对比", "Compare with")}
                     value={compareSnapshotId || "original"}
                     onChange={(next) => setCompareSnapshotId(next === "original" ? null : next)}
                     options={[
-                      { value: "original", label: "原图" },
+                      { value: "original", label: l("原图", "Original") },
                       ...record
                         .filter((s) => s.id !== activeSnapshotId)
-                        .map((s) => ({ value: s.id, label: s.label, hint: `${(s.totalDurationMs / 1000).toFixed(1)} 秒` })),
+                        .map((s) => ({
+                          value: s.id,
+                          label: versionLabel(s.version),
+                          hint: l("{s} 秒", "{s}s", { s: (s.totalDurationMs / 1000).toFixed(1) }),
+                        })),
                     ]}
                   />
                 </div>
@@ -1348,7 +1424,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           {!sourcePreviewUrl ? (
             <div className="text-center text-ink2 space-y-2">
               <Icon icon="carbon:image" className="w-12 h-12 mx-auto text-ink2" />
-              <p className="text-[13px]">请在左侧选择或拖入一张漫画测试图</p>
+              <p className="text-[13px]">{l("请在左侧选择或拖入一张漫画测试图", "Select or drop a manga page on the left to start")}</p>
             </div>
           ) : !activeSnapshot ? (
             /* Only original loaded, waiting for first trial */
@@ -1360,7 +1436,9 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                   className="max-h-[calc(100vh-245px)] max-w-full object-contain block select-none"
                 />
               </div>
-              <p className="text-[13px] text-ink shrink-0">原图已加载，点击左侧「试跑这一页」开始评测</p>
+              <p className="text-[13px] text-ink shrink-0">
+                {l("原图已加载，点击左侧「试跑这一页」开始评测", "Original loaded. Click \"Run Trial\" on the left to begin.")}
+              </p>
             </div>
           ) : compareMode === "steps" ? (
             <StepViewer
@@ -1378,8 +1456,18 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             />
           ) : !activePicture || !comparePicture ? (
             <div className="max-w-sm text-center text-[13px] leading-relaxed text-ink2">
-              {!activePicture ? activeSnapshot.label : compareSnapshot?.label}还没跑到「{STAGE_NAMES[shownStage]}
-              」，换一步比，或者先接着跑完。
+              {l(
+                "{label}还没跑到「{stage}」，换一步比，或者先接着跑完。",
+                "{label} did not reach \"{stage}\". Pick an earlier step or continue the run.",
+                {
+                  label: !activePicture
+                    ? versionLabel(activeSnapshot.version)
+                    : compareSnapshot
+                      ? versionLabel(compareSnapshot.version)
+                      : "",
+                  stage: stageNames[shownStage],
+                },
+              )}
             </div>
           ) : compareMode === "slider" ? (
             /* Slider / Curtain Mode */
@@ -1404,23 +1492,25 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 </div>
               </div>
               <div className="absolute left-2.5 top-2.5 rounded-md bg-black/70 px-2 py-1 text-xs font-medium text-white backdrop-blur-xs">
-                {compareSnapshot ? compareSnapshot.label : "原图"}
+                {compareSnapshot ? versionLabel(compareSnapshot.version) : l("原图", "Original")}
               </div>
               <div className="absolute right-2.5 top-2.5 rounded-md bg-main/90 px-2 py-1 text-xs font-medium text-on-main backdrop-blur-xs">
-                {activeSnapshot.label}
+                {versionLabel(activeSnapshot.version)}
               </div>
             </div>
           ) : (
             /* Side-by-Side Dual View */
             <div className="flex max-h-full max-w-full items-center justify-center gap-4">
               <div className="flex min-w-0 flex-col items-center gap-1.5">
-                <span className="shrink-0 text-[13px] font-semibold text-ink">{compareSnapshot ? compareSnapshot.label : "原图"}</span>
+                <span className="shrink-0 text-[13px] font-semibold text-ink">
+                  {compareSnapshot ? versionLabel(compareSnapshot.version) : l("原图", "Original")}
+                </span>
                 <div className="relative overflow-hidden rounded-lg border border-line bg-panel shadow-md">
                   <img src={comparePicture} alt="" className="block max-h-[calc(100vh-320px)] max-w-full object-contain" />
                 </div>
               </div>
               <div className="flex min-w-0 flex-col items-center gap-1.5">
-                <span className="shrink-0 text-[13px] font-semibold text-main">{activeSnapshot.label}</span>
+                <span className="shrink-0 text-[13px] font-semibold text-main">{versionLabel(activeSnapshot.version)}</span>
                 <div className="relative overflow-hidden rounded-lg border border-main bg-panel shadow-md">
                   <img src={activePicture} alt="" className="block max-h-[calc(100vh-320px)] max-w-full object-contain" />
                 </div>
@@ -1435,14 +1525,16 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
               <div className="mb-1.5 flex items-center justify-between gap-3 text-[13px] font-medium text-ink">
                 <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                   <span className="h-2 w-2 rounded-full bg-main" />
-                  <strong>{activeSnapshot.label}</strong> 耗时拆解:
+                  <strong>{versionLabel(activeSnapshot.version)}</strong> {l("耗时拆解:", "Timing:")}
                   <span className="ml-1 font-mono font-bold text-main">
                     {activeSnapshot.totalDurationMs} ms ({(activeSnapshot.totalDurationMs / 1000).toFixed(2)}s)
                   </span>
                 </span>
                 <span className="truncate text-xs text-ink2" title={activeSnapshot.configSummary}>
                   {activeSnapshot.changes.length > 0
-                    ? `改了 ${activeSnapshot.changes.map((c) => `${c.label} ${c.from} → ${c.to}`).join("、")} · `
+                    ? l("改了 {list} · ", "Changed {list} · ", {
+                        list: activeSnapshot.changes.map((c) => `${c.label} ${c.from} → ${c.to}`).join(l("、", ", ")),
+                      })
                     : ""}
                   {activeSnapshot.configSummary}
                 </span>
@@ -1460,7 +1552,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
             <div className="min-w-0 flex-1">
               <Select
                 size="sm"
-                aria-label="调过的页"
+                aria-label={l("调过的页", "Tested pages")}
                 value={sourceHash && records.some(([key]) => key === sourceHash) ? sourceHash : "__new"}
                 onChange={(key) => {
                   const entry = records.find(([k]) => k === key);
@@ -1468,23 +1560,25 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 }}
                 disabled={isRunning}
                 options={[
-                  ...(sourceHash && !records.some(([key]) => key === sourceHash) ? [{ value: "__new", label: "这一页 · 还没跑过" }] : []),
+                  ...(sourceHash && !records.some(([key]) => key === sourceHash)
+                    ? [{ value: "__new", label: l("这一页 · 还没跑过", "This page · Not run yet") }]
+                    : []),
                   ...records.map(([key, entry]) => ({
                     value: key,
-                    label: entry.latest.page?.name ?? "电脑里的图",
-                    hint: `${entry.count} 个版本`,
+                    label: entry.latest.page?.name ?? l("电脑里的图", "Local image"),
+                    hint: l("{n} 个版本", "{n} versions", { n: entry.count }),
                   })),
                 ]}
               />
             </div>
           ) : (
-            <div className="flex-1 text-[13px] font-bold text-ink">这一页的版本</div>
+            <div className="flex-1 text-[13px] font-bold text-ink">{l("这一页的版本", "Page Versions")}</div>
           )}
           {record.length > 0 && !isRunning && (
             <button
               type="button"
-              title="删除这一页的所有版本"
-              aria-label="删除这一页的所有版本"
+              title={l("删除这一页的所有版本", "Delete all versions of this page")}
+              aria-label={l("删除这一页的所有版本", "Delete all versions of this page")}
               onClick={() => {
                 const ids = record.map((v) => v.id);
                 setSnapshots((prev) => prev.filter((v) => !ids.includes(v.id)));
@@ -1504,7 +1598,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           {pendingSwitch && (
             <div className="space-y-2 rounded-xl border border-warn/40 bg-warn-soft p-3 text-xs text-ink">
               <p className="m-0 leading-relaxed">
-                左边有 {unrunChanges()} 项改动还没跑。换到{pendingSwitch.label}，这些改动会被它的参数替换。
+                {l(
+                  "左边有 {n} 项改动还没跑。换到{label}，这些改动会被它的参数替换。",
+                  "{n} unrun change(s) on the left. Switching to {label} will replace them with its settings.",
+                  { n: unrunChanges(), label: versionLabel(pendingSwitch.version) },
+                )}
               </p>
               <div className="flex gap-2">
                 <button
@@ -1515,14 +1613,14 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                   }}
                   className="rounded-md bg-main px-2.5 py-1 font-semibold text-on-main hover:bg-main/90"
                 >
-                  换过去
+                  {l("换过去", "Switch")}
                 </button>
                 <button
                   type="button"
                   onClick={() => setPendingSwitch(null)}
                   className="rounded-md px-2.5 py-1 font-semibold text-ink2 hover:bg-line/60"
                 >
-                  先不换
+                  {l("先不换", "Cancel")}
                 </button>
               </div>
             </div>
@@ -1538,8 +1636,11 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
           {record.length === 0
             ? !live && (
                 <div className="px-2 py-6 text-[13px] leading-relaxed text-ink2">
-                  每一页有自己的一份记录。在这一页上每试一组参数，这里就多一个版本：改了什么、花了多久。点一个版本，中间显示它的结果，左边换成它的参数，可以接着改。调回之前试过的参数不会多出版本。最近{" "}
-                  {MAX_LAB_RECORDS} 页的记录会保存在这台电脑上。
+                  {l(
+                    "每一页有自己的一份记录。在这一页上每试一组参数，这里就多一个版本：改了什么、花了多久。点一个版本，中间显示它的结果，左边换成它的参数，可以接着改。调回之前试过的参数不会多出版本。最近 {n} 页的记录会保存在这台电脑上。",
+                    "Each page keeps its own version history. Every parameter combination you try adds a version showing what changed and how long it took. Click a version to inspect its result and load its settings. Returning to previously tested settings won't create duplicates. The last {n} pages are saved locally.",
+                    { n: MAX_LAB_RECORDS },
+                  )}
                 </div>
               )
             : record.map((snap) => {
@@ -1557,6 +1658,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 }
                 const isSelected = snap.id === activeSnapshotId;
                 const open = expanded.has(snap.id);
+                const rerunStage = snap.rerun ? getStage(snap.rerun.from, locale) : null;
+                const stopStage = snap.stoppedAfter ? getStage(snap.stoppedAfter, locale) : null;
                 return (
                   <div
                     key={snap.id}
@@ -1566,8 +1669,10 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                     }`}
                   >
                     <div className="flex items-center gap-2 text-[13px]">
-                      <span className="min-w-0 flex-1 truncate font-bold text-ink">{snap.label}</span>
-                      <span className="text-xs font-semibold tabular-nums text-main">{(snap.totalDurationMs / 1000).toFixed(1)} 秒</span>
+                      <span className="min-w-0 flex-1 truncate font-bold text-ink">{versionLabel(snap.version)}</span>
+                      <span className="text-xs font-semibold tabular-nums text-main">
+                        {l("{s} 秒", "{s}s", { s: (snap.totalDurationMs / 1000).toFixed(1) })}
+                      </span>
                       <button
                         type="button"
                         tabIndex={-1}
@@ -1584,11 +1689,22 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
 
                     <div className="text-xs text-ink2">
                       {snap.basedOn
-                        ? `基于第 ${snap.basedOn} 版${snap.rerun ? `，从「${STAGE_BY_ID[snap.rerun.from].n} ${STAGE_BY_ID[snap.rerun.from].name}」起` : ""}`
-                        : `从「${snap.baselineName}」开始${snap.changes.length === 0 ? "，未改动" : ""}`}
-                      {snap.stoppedAfter && (
+                        ? rerunStage
+                          ? l("基于第 {v} 版，从「{n} {name}」起", "Based on v{v}, from \"{n} {name}\"", {
+                              v: snap.basedOn,
+                              n: rerunStage.n,
+                              name: rerunStage.name,
+                            })
+                          : l("基于第 {v} 版", "Based on v{v}", { v: snap.basedOn })
+                        : snap.changes.length === 0
+                          ? l("从「{name}」开始，未改动", "From \"{name}\", unchanged", { name: formatBaselineName(snap.baselineName) })
+                          : l("从「{name}」开始", "From \"{name}\"", { name: formatBaselineName(snap.baselineName) })}
+                      {stopStage && (
                         <span className="mt-0.5 block font-semibold text-warn">
-                          停在「{STAGE_BY_ID[snap.stoppedAfter].n} {STAGE_BY_ID[snap.stoppedAfter].name}」，可以接着跑
+                          {l("停在「{n} {name}」，可以接着跑", "Stopped at \"{n} {name}\" (can continue)", {
+                            n: stopStage.n,
+                            name: stopStage.name,
+                          })}
                         </span>
                       )}
                     </div>
@@ -1610,8 +1726,8 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                       role="button"
                       tabIndex={0}
                       aria-expanded={open}
-                      aria-label={open ? "收起每一步的用时" : "展开每一步的用时"}
-                      title={open ? "收起" : "看每一步的用时"}
+                      aria-label={open ? l("收起每一步的用时", "Collapse step timings") : l("展开每一步的用时", "Expand step timings")}
+                      title={open ? l("收起", "Collapse") : l("看每一步的用时", "View per-step timings")}
                       onClick={(event) => {
                         event.stopPropagation();
                         toggleSteps(snap.id);
@@ -1628,7 +1744,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                         <StepTimes
                           phaseBreakdown={snap.phaseBreakdown}
                           from={snap.rerun?.from}
-                          parentLabel={snap.basedOn ? `第 ${snap.basedOn} 版` : undefined}
+                          parentLabel={snap.basedOn ? versionLabel(snap.basedOn) : undefined}
                           stoppedAfter={snap.stoppedAfter}
                         />
                       ) : (
@@ -1649,9 +1765,13 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                 event.preventDefault();
                 const name = presetName.trim();
                 if (!name) return;
-                addUserPreset(name, { ...activeSnapshot.settings, activeKeyProfileId: undefined }, "来自调参实验室");
+                addUserPreset(name, { ...activeSnapshot.settings, activeKeyProfileId: undefined }, l("来自调参实验室", "From Lab"));
                 setPresetName("");
-                setPresetNotice(`已保存预设「${name}」，在「翻译参数」顶部的预设里选用。`);
+                setPresetNotice(
+                  l("已保存预设「{name}」，在「翻译参数」顶部的预设里选用。", "Saved preset \"{name}\". Select it from the presets bar in Settings.", {
+                    name,
+                  }),
+                );
               }}
             >
               <div className="flex items-center gap-1.5">
@@ -1659,7 +1779,7 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                   type="text"
                   value={presetName}
                   onChange={(e) => setPresetName(e.target.value)}
-                  placeholder="预设名称，如：热血漫 · LaMa +20"
+                  placeholder={l("预设名称，如：热血漫 · LaMa +20", "Preset name, e.g. Action · LaMa +20")}
                   className="flex-1 min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-[13px] text-ink focus:outline-hidden focus:ring-1 focus:ring-main"
                 />
                 <button
@@ -1668,11 +1788,15 @@ export const SinglePageLab: React.FC<SinglePageLabProps> = ({ onExplain, request
                   className="shrink-0 px-3 py-1.5 bg-main hover:bg-main/90 disabled:opacity-50 text-on-main rounded-lg text-[13px] font-semibold shadow-xs transition flex items-center gap-1"
                 >
                   <Icon icon="carbon:bookmark-add" className="w-3.5 h-3.5" />
-                  存为预设
+                  {l("存为预设", "Save Preset")}
                 </button>
               </div>
               <p className="text-[11px] text-ink2 leading-relaxed">
-                {presetNotice ?? "试跑参数只在实验室内生效。存为预设后，在「翻译参数」顶部的预设里选用。"}
+                {presetNotice ??
+                  l(
+                    "试跑参数只在实验室内生效。存为预设后，在「翻译参数」顶部的预设里选用。",
+                    "Lab settings only apply here. Save as a preset to use in Settings.",
+                  )}
               </p>
             </form>
           )}

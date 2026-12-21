@@ -55,6 +55,7 @@ export interface ImportPlan {
   match: ComicProject | null;
 }
 import { removeProjectSettings } from "@/utils/projectSettings";
+import { L } from "@/i18n";
 
 
 
@@ -799,7 +800,7 @@ export function useProjectManager(
 
       const exportTitle = volumeId
 
-        ? `${projectToExport.title}_分卷导出`
+        ? L("{title}_分卷导出", "{title}_volume", { title: projectToExport.title })
 
         : projectToExport.title;
 
@@ -809,7 +810,7 @@ export function useProjectManager(
 
       if (backend && backend.status === "ready") {
 
-        setImportNotice("正在打包导出作品…");
+        setImportNotice(L("正在打包导出作品…", "Packaging export…"));
 
         const res = await exportProjectDirectly(
 
@@ -839,7 +840,7 @@ export function useProjectManager(
 
         if (res.status === "error") {
 
-          setImportNotice(`导出失败: ${res.message || "未知错误"}`);
+          setImportNotice(L("导出失败: {msg}", "Export failed: {msg}", { msg: res.message || L("未知错误", "Unknown error") }));
 
           return;
 
@@ -851,13 +852,17 @@ export function useProjectManager(
 
           if (res.savedToDisk && res.targetPath) {
 
-            setImportNotice(`导出成功！已保存至：${res.targetPath}`);
+            setImportNotice(L("导出成功！已保存至：{path}", "Exported! Saved to: {path}", { path: res.targetPath }));
 
             void revealFile(backend, res.targetPath);
 
           } else {
 
-            setImportNotice(`导出成功！已开始下载${res.filename ? `（${res.filename}）` : ""}。`);
+            setImportNotice(
+              res.filename
+                ? L("导出成功！已开始下载（{filename}）。", "Exported! Download started ({filename}).", { filename: res.filename })
+                : L("导出成功！已开始下载。", "Exported! Download started."),
+            );
 
           }
 
@@ -891,7 +896,7 @@ export function useProjectManager(
 
       if (finishedPages.length === 0) {
 
-        setImportNotice(`作品 "${projectToExport.title}" 暂无已完成的翻译页可供导出`);
+        setImportNotice(L('作品 "{title}" 暂无已完成的翻译页可供导出', '"{title}" has no finished pages to export yet.', { title: projectToExport.title }));
 
         return;
 
@@ -933,7 +938,7 @@ export function useProjectManager(
 
       if (validItems.length === 0) {
 
-        setImportNotice(`作品 "${projectToExport.title}" 暂无有效的已完成翻译页可供导出`);
+        setImportNotice(L('作品 "{title}" 暂无有效的已完成翻译页可供导出', '"{title}" has no valid finished pages to export yet.', { title: projectToExport.title }));
 
         return;
 
@@ -943,7 +948,7 @@ export function useProjectManager(
 
       await exportPages(targetFormat, validItems, exportTitle);
 
-      setImportNotice("导出完成！");
+      setImportNotice(L("导出完成！", "Export complete!"));
 
     },
 
@@ -966,7 +971,7 @@ export function useProjectManager(
 
         if (!result.files.length) {
 
-          setImportNotice(result.errors.length ? result.errors.join("；") : null);
+          setImportNotice(result.errors.length ? result.errors.join(L("；", "; ")) : null);
 
           return;
 
@@ -1081,16 +1086,16 @@ export function useProjectManager(
           addedVolumeNames.length === 1
 
             ? existingVols.length === 0
-              ? `已导入「${addedVolumeNames[0]}」。`
-              : `已把「${addedVolumeNames[0]}」作为新卷加入，在左侧卷列表里打开它。`
+              ? L("已导入「{name}」。", 'Imported "{name}".', { name: addedVolumeNames[0] })
+              : L("已把「{name}」作为新卷加入，在左侧卷列表里打开它。", 'Added "{name}" as a new volume. Open it from the volume list on the left.', { name: addedVolumeNames[0] })
 
-            : `已加入 ${addedVolumeNames.length} 个新卷，在左侧卷列表里打开它们。`;
+            : L("已加入 {n} 个新卷，在左侧卷列表里打开它们。", "Added {n} new volumes. Open them from the volume list on the left.", { n: addedVolumeNames.length });
 
-        setImportNotice([summary, ...result.errors].join("；"));
+        setImportNotice([summary, ...result.errors].join(L("；", "; ")));
 
       } catch (error) {
-        console.error("导入分卷失败:", error);
-        setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
+        console.error("Failed to import volumes:", error);
+        setImportNotice(L("导入失败：{msg}", "Import failed: {msg}", { msg: error instanceof Error ? error.message : String(error) }));
         void loadProjectHome(projectId).catch(() => {});
       } finally {
 
@@ -1163,7 +1168,11 @@ export function useProjectManager(
       try {
         const result = await importComicInputs(inputs, (prog) => setImportProgress(prog));
         if (!result.files.length) {
-          setImportNotice(result.errors.length ? result.errors.join("；") : "没有找到可以导入的图片、CBZ 或 EPUB。");
+          setImportNotice(
+            result.errors.length
+              ? result.errors.join(L("；", "; "))
+              : L("没有找到可以导入的图片、CBZ 或 EPUB。", "No importable images, CBZ, or EPUB files found."),
+          );
           return null;
         }
         const title = seriesName(result.rootFolder ?? result.groups[0].name);
@@ -1171,8 +1180,8 @@ export function useProjectManager(
         const match = projects.find((project) => seriesKey(project.title) === key) ?? null;
         return { result, title, match };
       } catch (error) {
-        console.error("读取导入内容失败:", error);
-        setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
+        console.error("Failed to analyze import:", error);
+        setImportNotice(L("导入失败：{msg}", "Import failed: {msg}", { msg: error instanceof Error ? error.message : String(error) }));
         return null;
       } finally {
         setImportProgress(null);
@@ -1188,7 +1197,7 @@ export function useProjectManager(
           ? await importComicInputs(source, (prog) => setImportProgress(prog))
           : source;
         if (!result.files.length) {
-          setImportNotice(result.errors.length ? result.errors.join("；") : null);
+          setImportNotice(result.errors.length ? result.errors.join(L("；", "; ")) : null);
           return;
         }
         const projectId = crypto.randomUUID();
@@ -1325,11 +1334,11 @@ export function useProjectManager(
 
         await loadProjectHome(projectId);
 
-        setImportNotice(result.errors.length ? result.errors.join("；") : null);
+        setImportNotice(result.errors.length ? result.errors.join(L("；", "; ")) : null);
 
       } catch (error) {
-        console.error("导入作品失败:", error);
-        setImportNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
+        console.error("Failed to import project:", error);
+        setImportNotice(L("导入失败：{msg}", "Import failed: {msg}", { msg: error instanceof Error ? error.message : String(error) }));
         void refreshProjects().catch(() => {});
       } finally {
 

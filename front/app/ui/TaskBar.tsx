@@ -2,6 +2,7 @@ import React from "react";
 import type { BackendState } from "@/utils/backend";
 import type { TaskState } from "@/types";
 import { EngineMemory } from "./EngineMemory";
+import { useI18n, type LocalizedText } from "@/i18n";
 
 export interface TaskBarProps {
   backend: BackendState;
@@ -25,26 +26,28 @@ export interface TaskBarProps {
   onOpenTask?: () => void;
 }
 
-const STATE_LABEL: Partial<Record<TaskState, string>> = {
-  running: "翻译中",
-  paused: "已暂停",
-  canceling: "正在停止",
-  interrupted: "上次中断",
-  finished: "已完成",
+const STATE_LABELS: Partial<Record<TaskState, LocalizedText>> = {
+  running: { "zh-CN": "翻译中", en: "Translating" },
+  paused: { "zh-CN": "已暂停", en: "Paused" },
+  canceling: { "zh-CN": "正在停止", en: "Stopping" },
+  interrupted: { "zh-CN": "上次中断", en: "Interrupted" },
+  finished: { "zh-CN": "已完成", en: "Done" },
 };
 
 export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isLogOpen, onToggleLog, onDismissErrors, onOpenTask }) => {
+  const { l, pick } = useI18n();
   const ready = backend.status === "ready";
   const pct = task && task.total > 0 ? (task.done / task.total) * 100 : 0;
   const steps = task?.pageSteps ?? null;
   const failPct = task && task.total > 0 ? ((task.failed ?? 0) / task.total) * 100 : 0;
   const live = task && (task.state === "running" || task.state === "paused" || task.state === "canceling");
+  const stateText = task && STATE_LABELS[task.state] ? pick(STATE_LABELS[task.state]!) : "";
 
   return (
     <footer className="flex h-9 flex-none items-center gap-4 border-t border-line bg-side px-4 text-[13px]">
-      <span className="flex shrink-0 items-center gap-1.5">
+      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
         <span className={`h-2 w-2 rounded-full ${ready ? "bg-ok" : backend.status === "checking" ? "bg-warn" : "bg-accent"}`} />
-        {ready ? "引擎就绪" : backend.status === "checking" ? "正在连接引擎" : "引擎未就绪"}
+        {ready ? l("引擎就绪", "Engine Ready") : backend.status === "checking" ? l("正在连接引擎", "Connecting Engine") : l("引擎未就绪", "Engine Offline")}
       </span>
 
       {task && live ? (
@@ -52,19 +55,34 @@ export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isL
           type="button"
           onClick={onOpenTask}
           className="flex min-w-0 items-center gap-3 text-ink2 hover:text-ink"
-          title={`回到「${task.title}」`}
+          title={l("回到「{title}」", 'Return to "{title}"', { title: task.title })}
         >
           <span className="truncate">
             {steps
-              ? `${task.title} · 第 ${steps.page} 页 · ${steps.label}（${steps.at}/${steps.of}）`
-              : `${task.title} · ${task.done} / ${task.total} · ${task.step ?? STATE_LABEL[task.state]}`}
+              ? l("{title} · 第 {page} 页 · {label}（{at}/{of}）", "{title} · Page {page} · {label} ({at}/{of})", {
+                  title: task.title,
+                  page: steps.page,
+                  label: steps.label,
+                  at: steps.at,
+                  of: steps.of,
+                })
+              : `${task.title} · ${task.done} / ${task.total} · ${task.step ?? stateText}`}
           </span>
           <span
             className="flex h-[6px] w-40 shrink-0 overflow-hidden rounded-full bg-line"
             title={
               steps
-                ? `这一页走到第 ${steps.at} 步，共 ${steps.of} 步`
-                : `这次要翻 ${task.total} 页：${task.done} 页完成${task.failed ? `，${task.failed} 页失败` : ""}`
+                ? l("这一页走到第 {at} 步，共 {of} 步", "Step {at} of {of} for this page", { at: steps.at, of: steps.of })
+                : task.failed
+                  ? l("这次要翻 {total} 页：{done} 页完成，{failed} 页失败", "{total} pages in run: {done} done, {failed} failed", {
+                      total: task.total,
+                      done: task.done,
+                      failed: task.failed,
+                    })
+                  : l("这次要翻 {total} 页：{done} 页完成", "{total} pages in run: {done} done", {
+                      total: task.total,
+                      done: task.done,
+                    })
             }
           >
             {steps ? (
@@ -81,18 +99,22 @@ export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isL
           </span>
         </button>
       ) : (
-        <span className="truncate text-ink2">没有进行中的任务</span>
+        <span className="truncate text-ink2">{l("没有进行中的任务", "No active tasks")}</span>
       )}
 
       <div className="flex-1" />
-      {live && <span className="hidden truncate text-ink2 xl:inline">关掉应用也没关系，下次打开会从停下的地方继续</span>}
+      {live && (
+        <span className="hidden truncate text-ink2 xl:inline">
+          {l("关掉应用也没关系，下次打开会从停下的地方继续", "Safe to close — progress resumes automatically on reopen")}
+        </span>
+      )}
 
       {errorCount > 0 && (
-        <span className="flex shrink-0 items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 font-bold text-accent-ink">
-          <button type="button" onClick={onToggleLog} className="hover:underline" title="打开日志查看报错">
-            {errorCount} 条新报错
+        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-accent-soft px-2 py-0.5 font-bold text-accent-ink">
+          <button type="button" onClick={onToggleLog} className="hover:underline" title={l("打开日志查看报错", "Open logs to inspect errors")}>
+            {l("{n} 条新报错", errorCount === 1 ? "1 new error" : "{n} new errors", { n: errorCount })}
           </button>
-          <button type="button" onClick={onDismissErrors} aria-label="清除报错提醒" title="知道了" className="px-1">
+          <button type="button" onClick={onDismissErrors} aria-label={l("清除报错提醒", "Dismiss error alert")} title={l("知道了", "Dismiss")} className="px-1">
             ✕
           </button>
         </span>
@@ -102,11 +124,11 @@ export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isL
         type="button"
         onClick={onToggleLog}
         aria-pressed={isLogOpen}
-        className={`h-[26px] shrink-0 rounded-md border px-2.5 text-[13px] ${
+        className={`h-[26px] shrink-0 whitespace-nowrap rounded-md border px-2.5 text-[13px] ${
           isLogOpen ? "border-main bg-main-soft text-ink" : "border-line text-ink hover:border-ink2"
         }`}
       >
-        日志
+        {l("日志", "Logs")}
       </button>
     </footer>
   );

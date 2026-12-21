@@ -5,7 +5,8 @@ import { usePageThumb } from "@/ui/usePageThumb";
 import { StepProgress } from "@/ui/StepProgress";
 import { stageOfStatus, stepName } from "@/pipeline/runSteps";
 import { formatRunDuration, formatTokens, formatTranslatorAndModel } from "@/utils/runMetrics";
-import { KIND_BG, KIND_LABEL, type PageKind } from "./pageKind";
+import { KIND_BG, kindLabel, type PageKind } from "./pageKind";
+import { useI18n, type Locale } from "@/i18n";
 
 export interface PageCardProps {
   file: QueuedFile;
@@ -21,14 +22,20 @@ export interface PageCardProps {
   onToggleSelect: (fileId: string, event: React.MouseEvent) => void;
 }
 
-function label(kind: PageKind, idle: boolean, status: FileStatus | undefined): string {
-  if (kind === "queue") return idle ? "未翻译" : "排队";
+function label(
+  kind: PageKind,
+  idle: boolean,
+  status: FileStatus | undefined,
+  l: (zh: string, en: string) => string,
+  locale: Locale,
+): string {
+  if (kind === "queue") return idle ? l("未翻译", "Untranslated") : l("排队", "Queued");
   if (kind === "run") {
-    if (status?.status === "model_download") return fetchStatusText(status.status, null, null, null) || "下载模型";
+    if (status?.status === "model_download") return fetchStatusText(status.status, null, null, null) || l("下载模型", "Downloading");
     // The step itself is shown on the thumbnail.
-    return "处理中";
+    return l("处理中", "Processing");
   }
-  return KIND_LABEL[kind];
+  return kindLabel(kind, locale);
 }
 
 export const PageCard = React.memo(function PageCard({
@@ -43,26 +50,30 @@ export const PageCard = React.memo(function PageCard({
   onOpen,
   onToggleSelect,
 }: PageCardProps) {
+  const { l, locale } = useI18n();
   const { ref, url } = usePageThumb(file, status, thumbVersion);
-  const text = label(kind, idle, status);
+  const text = label(kind, idle, status, l, locale);
   const stage = kind === "run" ? stageOfStatus(status?.status) : null;
   const provenanceTooltip =
     kind === "done"
       ? [
-          `第 ${index + 1} 页 · 已完成`,
+          l("第 {n} 页 · 已完成", "Page {n} · Done", { n: index + 1 }),
           status?.durationMs ? formatRunDuration(status.durationMs) : null,
           status?.lastTranslator || status?.lastModel
             ? formatTranslatorAndModel(status?.lastTranslator, status?.lastModel)
             : null,
           status?.lastUsage && (status.lastUsage.inputTokens > 0 || status.lastUsage.outputTokens > 0)
-            ? `输入 ${formatTokens(status.lastUsage.inputTokens)} / 输出 ${formatTokens(status.lastUsage.outputTokens)}`
+            ? l("输入 {in} / 输出 {out}", "In {in} / Out {out}", {
+                in: formatTokens(status.lastUsage.inputTokens),
+                out: formatTokens(status.lastUsage.outputTokens),
+              })
             : null,
         ]
           .filter(Boolean)
           .join(" · ")
       : kind === "fail"
-        ? status?.error || "翻译失败"
-        : `第 ${index + 1} 页 · ${stage ? stepName(stage) : text}`;
+        ? status?.error || l("翻译失败", "Translation failed")
+        : l("第 {n} 页 · {state}", "Page {n} · {state}", { n: index + 1, state: stage ? stepName(stage) : text });
 
   return (
     <div
@@ -97,7 +108,7 @@ export const PageCard = React.memo(function PageCard({
           <span className={`truncate ${kind === "fail" ? "font-bold text-accent-ink" : ""}`}>{text}</span>
         </div>
         <div className="flex items-center justify-between gap-1 text-xs text-ink2 tabular-nums">
-          <span>第 {index + 1} 页</span>
+          <span>{l("第 {n} 页", "Page {n}", { n: index + 1 })}</span>
           {kind === "done" && status?.durationMs != null && status.durationMs > 0 && (
             <span className="text-[11px] text-ink2/80">{(status.durationMs / 1000).toFixed(1)}s</span>
           )}
@@ -107,7 +118,7 @@ export const PageCard = React.memo(function PageCard({
         type="button"
         role="checkbox"
         aria-checked={selected}
-        aria-label={`选择第 ${index + 1} 页`}
+        aria-label={l("选择第 {n} 页", "Select page {n}", { n: index + 1 })}
         onClick={(e) => onToggleSelect(file.id, e)}
         className={`absolute right-3.5 top-3.5 flex h-[22px] w-[22px] items-center justify-center rounded-full text-[13px] transition ${
           selected

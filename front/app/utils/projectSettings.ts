@@ -1,5 +1,7 @@
 import type { TranslationSettings } from "@/types";
-import { getTranslatorLabel, inpainterOptions, languageOptions } from "@/config";
+import { inpainterOptions, languageOptions } from "@/config";
+import { L } from "@/i18n";
+import { localizedTranslatorLabel } from "@/screens/settings/schema";
 
 /**
  * What a project remembers: everything that decides how its pages come out.
@@ -98,21 +100,29 @@ export function settingsMatchSnapshot(
   );
 }
 
-const PIPELINE_LABELS: Record<string, string> = {
-  translate: "汉化",
-  raw: "去字",
-  upscale: "超分",
-  colorize: "上色",
-};
+function pipelineModeLabel(mode: string): string {
+  switch (mode) {
+    case "translate":
+      return L("汉化", "Translate");
+    case "raw":
+      return L("去字", "Clean");
+    case "upscale":
+      return L("超分", "Upscale");
+    case "colorize":
+      return L("上色", "Colorize");
+    default:
+      return mode;
+  }
+}
 
 /** One line a person can read at a glance, e.g. "汉化 · DeepSeek · 简体中文 · Lama Large". */
 export function summarizeSettings(settings: Partial<TranslationSettings>): string {
   const mode = settings.pipelineMode ?? "translate";
-  const parts: string[] = [PIPELINE_LABELS[mode] ?? mode];
+  const parts: string[] = [pipelineModeLabel(mode)];
   if (mode === "translate") {
     if (settings.translator) {
       const model = settings.llmModel ? ` ${settings.llmModel}` : "";
-      parts.push(`${getTranslatorLabel(settings.translator)}${model}`);
+      parts.push(`${localizedTranslatorLabel(settings.translator)}${model}`);
     }
     if (settings.targetLanguage) {
       parts.push(
@@ -127,7 +137,7 @@ export function summarizeSettings(settings: Partial<TranslationSettings>): strin
       parts.push((label ?? settings.inpainter).replace(/（.*?）|\(.*?\)/g, "").trim());
     }
   }
-  if (settings.enableUpscale) parts.push(`超分 ${settings.upscaleRatio ?? 2}x`);
-  if (settings.enableColorize) parts.push("上色");
+  if (settings.enableUpscale) parts.push(L("超分 {ratio}x", "Upscale {ratio}x", { ratio: settings.upscaleRatio ?? 2 }));
+  if (settings.enableColorize) parts.push(L("上色", "Colorize"));
   return parts.join(" · ");
 }

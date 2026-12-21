@@ -1,4 +1,5 @@
 import type { ComicProject, OutputFormat, SourceKind, FinishedImage, ProjectVolume } from "@/types";
+import { L } from "@/i18n";
 import { loadProjectPageResultThumbnailDB, loadProjectPagesDB, loadVolumesByProjectDB } from "@/utils/indexedDb";
 
 export interface ArchivedPage {
@@ -73,7 +74,7 @@ export async function buildArchivedBooks(
           resultThumbnail: p.resultThumbnail,
           originalBlob: p.originalBlob,
           volumeId: p.volumeId,
-          volumeName: volMap.get(vId)?.name || "默认分卷",
+          volumeName: volMap.get(vId)?.name || L("默认分卷", "Default Volume"),
         });
         volGroupMap.set(vId, list);
       }
@@ -83,7 +84,7 @@ export async function buildArchivedBooks(
         const vol = volMap.get(vId);
         volumes.push({
           id: vId,
-          name: vol?.name || "第 1 卷",
+          name: vol?.name || L("第 1 卷", "Volume 1"),
           order: vol?.order ?? 0,
           totalPages: vol?.pageCount || pList.length,
           finishedPages: pList.length,
@@ -119,7 +120,7 @@ export async function buildArchivedBooks(
     const legacyMap = new Map<string, FinishedImage[]>();
     for (const img of legacyImages) {
       if (!img || !(img.result instanceof Blob)) continue;
-      const grp = img.groupName || "历史成果合集";
+      const grp = img.groupName || L("历史成果合集", "Legacy Collection");
       const list = legacyMap.get(grp) || [];
       list.push(img);
       legacyMap.set(grp, list);
@@ -147,7 +148,7 @@ export async function buildArchivedBooks(
         volumes: [
           {
             id: `legacy-vol-${grpName}`,
-            name: "成果全集",
+            name: L("成果全集", "All Results"),
             order: 0,
             totalPages: pages.length,
             finishedPages: pages.length,

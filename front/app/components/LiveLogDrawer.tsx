@@ -3,6 +3,7 @@ import type { BackendState } from "@/utils/backend";
 import { clearLogs, fetchLogs } from "@/utils/backend";
 import type { LogEntry } from "@/types";
 import { LogConsole } from "./LogConsole";
+import { useI18n } from "@/i18n";
 
 interface LiveLogDrawerProps {
   isOpen: boolean;
@@ -21,6 +22,7 @@ export const LiveLogDrawer: React.FC<LiveLogDrawerProps> = ({
   onResizeHeight,
   onOpenStandalone,
 }) => {
+  const { l } = useI18n();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const lastTimestampRef = useRef<number>(0);
 
@@ -75,21 +77,21 @@ export const LiveLogDrawer: React.FC<LiveLogDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const button = "h-7 rounded-md border border-line bg-panel px-2.5 text-xs text-ink hover:border-ink2";
+  const button = "h-7 shrink-0 whitespace-nowrap rounded-md border border-line bg-panel px-2.5 text-xs text-ink hover:border-ink2";
 
   return (
     <div style={{ height }} className="relative z-20 flex w-full flex-none flex-col border-t border-line">
       <div
         role="separator"
         aria-orientation="horizontal"
-        aria-label="调整日志高度"
-        title="拖动调整高度"
+        aria-label={l("调整日志高度", "Resize log drawer")}
+        title={l("拖动调整高度", "Drag to resize height")}
         onPointerDown={startResize}
         className="absolute -top-[3px] left-0 right-0 z-30 h-[6px] cursor-row-resize transition-colors hover:bg-main/30"
       />
       <LogConsole
         logs={logs}
-        title="运行日志"
+        title={l("运行日志", "Engine Logs")}
         onClear={() => void handleClear()}
         actions={
           <>
@@ -99,12 +101,12 @@ export const LiveLogDrawer: React.FC<LiveLogDrawerProps> = ({
                 onOpenStandalone();
                 onClose();
               }}
-              title="在单独的窗口里看日志"
+              title={l("在单独的窗口里看日志", "Open logs in a separate window")}
               className={button}
             >
-              单独窗口
+              {l("单独窗口", "Pop out")}
             </button>
-            <button type="button" onClick={onClose} aria-label="收起日志" title="收起日志" className={`${button} px-2`}>
+            <button type="button" onClick={onClose} aria-label={l("收起日志", "Close logs")} title={l("收起日志", "Close logs")} className={`${button} px-2`}>
               ✕
             </button>
           </>

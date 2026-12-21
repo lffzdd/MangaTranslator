@@ -17,6 +17,7 @@ import { fetchStatusText } from "@/utils/fetchStatusText";
 import { usePageThumb } from "@/ui/usePageThumb";
 import { cacheHitRate, formatRunDuration, formatTokens, formatTranslatorAndModel } from "@/utils/runMetrics";
 import { pageKind, KIND_BG } from "../workspace/pageKind";
+import { L, useI18n, type LocalizedText } from "@/i18n";
 
 export interface ProofViewProps {
   backend: ReadyBackend | null;
@@ -46,10 +47,10 @@ type Load =
   | { state: "error"; message: string }
   | { state: "ready"; doc: PageRegions };
 
-const DIRECTIONS: { value: "auto" | "h" | "v"; label: string }[] = [
-  { value: "auto", label: "自动" },
-  { value: "h", label: "横排" },
-  { value: "v", label: "竖排" },
+const DIRECTIONS: { value: "auto" | "h" | "v"; label: LocalizedText }[] = [
+  { value: "auto", label: { "zh-CN": "自动", en: "Auto" } },
+  { value: "h", label: { "zh-CN": "横排", en: "Horiz" } },
+  { value: "v", label: { "zh-CN": "竖排", en: "Vert" } },
 ];
 
 function useObjectUrl(blob: Blob | null): string | null {
@@ -68,9 +69,9 @@ function useObjectUrl(blob: Blob | null): string | null {
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (message.includes("409")) return "这一页正在被翻译，等它完成后再改。";
-  if (message.includes("422")) return "这个改动引擎不接受，请检查内容后再试。";
-  return message || "请求失败";
+  if (message.includes("409")) return L("这一页正在被翻译，等它完成后再改。", "This page is currently being translated — wait for it to finish before editing.");
+  if (message.includes("422")) return L("这个改动引擎不接受，请检查内容后再试。", "The engine rejected this change — check your input and try again.");
+  return message || L("请求失败", "Request failed");
 }
 
 const StripItem = React.memo(function StripItem({
@@ -90,6 +91,7 @@ const StripItem = React.memo(function StripItem({
   version: number;
   onPick: (index: number) => void;
 }) {
+  const { l } = useI18n();
   const { ref, url } = usePageThumb(file, status, version);
   const kind = pageKind(status?.status, paused);
   return (
@@ -98,7 +100,7 @@ const StripItem = React.memo(function StripItem({
       data-strip-index={index}
       onClick={() => onPick(index)}
       aria-current={active ? "true" : undefined}
-      aria-label={`第 ${index + 1} 页`}
+      aria-label={l("第 {n} 页", "Page {n}", { n: index + 1 })}
       className={`flex flex-col gap-1 rounded-md p-1 ${active ? "outline-2 outline-main" : "hover:bg-sunk"}`}
     >
       <div ref={ref} className="aspect-[3/4] w-full overflow-hidden rounded-[3px] bg-paper">
@@ -129,6 +131,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
   onRetranslate,
   onPageRendered,
 }) => {
+  const { l, pick } = useI18n();
   const file = files[index] ?? null;
   const status = file ? fileStatuses.get(file.id) : undefined;
   const kind = pageKind(status?.status, paused);
@@ -256,13 +259,13 @@ export const ProofView: React.FC<ProofViewProps> = ({
       setResultBlob(await fetchPageBlob(backend, file.id, "result"));
       setView("result");
       onPageRendered(file.id);
-      setToast(`已只重排本页 · ${(result.durationMs / 1000).toFixed(1)} 秒`);
+      setToast(l("已只重排本页 · {sec} 秒", "Re-rendered page · {sec}s", { sec: (result.durationMs / 1000).toFixed(1) }));
     } catch (error) {
       setProblem(errorText(error));
     } finally {
       setRendering(false);
     }
-  }, [backend, file, rendering, saveDraftIfChanged, onPageRendered]);
+  }, [backend, file, rendering, saveDraftIfChanged, onPageRendered, l]);
 
   useEffect(() => {
     if (!toast) return;
@@ -393,14 +396,14 @@ export const ProofView: React.FC<ProofViewProps> = ({
     region.direction === "h" || region.direction === "hr" ? "h" : region.direction === "v" || region.direction === "vr" ? "v" : "auto";
 
   if (!file && loadingPages) {
-    return <div className="flex flex-1 items-center justify-center text-ink2">正在读取页面…</div>;
+    return <div className="flex flex-1 items-center justify-center text-ink2">{l("正在读取页面…", "Loading pages…")}</div>;
   }
   if (!file) {
     return (
       <div className="flex flex-1 items-center justify-center text-ink2">
-        这一卷还没有页面。
+        {l("这一卷还没有页面。", "This volume has no pages yet.")}
         <Button className="ml-3" onClick={onBack}>
-          返回进度
+          {l("返回进度", "Back to Grid")}
         </Button>
       </div>
     );
@@ -409,15 +412,21 @@ export const ProofView: React.FC<ProofViewProps> = ({
   const asideNote = !finished
     ? null
     : load.state === "loading"
-    ? "正在读取气泡…"
+    ? l("正在读取气泡…", "Loading bubbles…")
     : load.state === "error"
     ? load.message
     : load.state === "none"
-    ? "这一页是在能保存气泡之前翻译的。重翻这一页后，就可以逐个气泡修改。"
+    ? l(
+        "这一页是在能保存气泡之前翻译的。重翻这一页后，就可以逐个气泡修改。",
+        "This page was translated before bubble editing was supported. Retranslate it to edit individual bubbles.",
+      )
     : !doc?.editable
     ? regions.length === 0
-      ? "这一页没有检测到文字。"
-      : "这一页缺少重排需要的底图，重翻后才能修改。"
+      ? l("这一页没有检测到文字。", "No text regions detected on this page.")
+      : l(
+          "这一页缺少重排需要的底图，重翻后才能修改。",
+          "This page is missing the cleaned background needed for re-rendering. Retranslate it to enable editing.",
+        )
     : null;
 
   return (
@@ -425,17 +434,18 @@ export const ProofView: React.FC<ProofViewProps> = ({
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Page bar */}
         <div className="flex h-[52px] flex-none items-center gap-2.5 border-b border-line px-4">
-          <Button size="sm" onClick={onBack}>
-            ← 返回进度
+          <Button size="sm" className="whitespace-nowrap" onClick={onBack}>
+            {l("← 返回进度", "← Back")}
           </Button>
-          <div className="text-[15px] font-bold">
-            {volumeName ? `${volumeName} · ` : ""}第 {index + 1} 页
+          <div className="whitespace-nowrap text-[15px] font-bold">
+            {volumeName ? `${volumeName} · ` : ""}
+            {l("第 {n} 页", "Page {n}", { n: index + 1 })}
           </div>
-          <div className="text-[13px] text-ink2">/ {files.length}</div>
-          <Button size="sm" variant="quiet" onClick={() => void go(-1)} disabled={index === 0} aria-label="上一页" title="上一页（K）">
+          <div className="whitespace-nowrap text-[13px] text-ink2">/ {files.length}</div>
+          <Button size="sm" variant="quiet" onClick={() => void go(-1)} disabled={index === 0} aria-label={l("上一页", "Previous page")} title={l("上一页（K）", "Previous page (K)")}>
             ‹
           </Button>
-          <Button size="sm" variant="quiet" onClick={() => void go(1)} disabled={index >= files.length - 1} aria-label="下一页" title="下一页（J）">
+          <Button size="sm" variant="quiet" onClick={() => void go(1)} disabled={index >= files.length - 1} aria-label={l("下一页", "Next page")} title={l("下一页（J）", "Next page (J)")}>
             ›
           </Button>
           {finished && (status?.lastTranslator || status?.lastModel || status?.durationMs) && (() => {
@@ -448,8 +458,18 @@ export const ProofView: React.FC<ProofViewProps> = ({
             const hit = cacheHitRate(u);
             const usageTitle =
               u && (u.inputTokens > 0 || u.outputTokens > 0)
-                ? `上次翻译：${providerText ?? "—"} · 耗时 ${durText ?? "—"} · 输入 ${formatTokens(u.inputTokens)}${hit != null && hit > 0 ? `（缓存 ${hit}%）` : ""} · 输出 ${formatTokens(u.outputTokens)}`
-                : `上次翻译：${[providerText, durText].filter(Boolean).join(" · ")}`;
+                ? l(
+                    "上次翻译：{provider} · 耗时 {dur} · 输入 {in}{cache} · 输出 {out}",
+                    "Last run: {provider} · {dur} · In {in}{cache} · Out {out}",
+                    {
+                      provider: providerText ?? "—",
+                      dur: durText ?? "—",
+                      in: formatTokens(u.inputTokens),
+                      cache: hit != null && hit > 0 ? l("（缓存 {hit}%）", " ({hit}% cached)", { hit }) : "",
+                      out: formatTokens(u.outputTokens),
+                    },
+                  )
+                : l("上次翻译：{info}", "Last run: {info}", { info: [providerText, durText].filter(Boolean).join(" · ") });
             return (
               <span
                 title={usageTitle}
@@ -461,28 +481,33 @@ export const ProofView: React.FC<ProofViewProps> = ({
           })()}
           <div className="flex-1" />
           {finished && (
-            <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label="显示">
+            <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label={l("显示", "View mode")}>
               {(["result", "original"] as const).map((value) => (
                 <button
                   key={value}
                   type="button"
                   aria-pressed={shownView === value}
-                  title={value === "result" ? "看译后（O 键切换）" : "看原图（按住空格临时看，O 键切换）"}
+                  title={value === "result" ? l("看译后（O 键切换）", "Show translated (O to toggle)") : l("看原图（按住空格临时看，O 键切换）", "Show original (hold Space to peek, O to toggle)")}
                   onClick={() => setView(value)}
-                  className={`h-8 px-3.5 text-sm ${shownView === value ? "bg-main font-bold text-on-main" : "bg-panel text-ink"}`}
+                  className={`h-8 whitespace-nowrap px-3.5 text-sm ${shownView === value ? "bg-main font-bold text-on-main" : "bg-panel text-ink"}`}
                 >
-                  {value === "result" ? "译后" : "原图"}
+                  {value === "result" ? l("译后", "Translated") : l("原图", "Original")}
                 </button>
               ))}
             </div>
           )}
           <Button
             size="sm"
+            className="whitespace-nowrap"
             onClick={() => onRetranslate(file)}
             disabled={!canRetranslate || jobActive}
-            title={jobActive ? "有任务在进行，完成后再重翻" : retranslateBlockedReason ?? "用当前参数重新翻译这一页，会丢掉这页的手动修改"}
+            title={
+              jobActive
+                ? l("有任务在进行，完成后再重翻", "Wait for the active job to finish before retranslating")
+                : retranslateBlockedReason ?? l("用当前参数重新翻译这一页，会丢掉这页的手动修改", "Retranslate this page with current settings (replaces manual edits)")
+            }
           >
-            {finished ? "重翻此页" : "翻译此页"}
+            {finished ? l("重翻此页", "Retranslate") : l("翻译此页", "Translate Page")}
           </Button>
         </div>
 
@@ -492,13 +517,13 @@ export const ProofView: React.FC<ProofViewProps> = ({
             <button
               type="button"
               onClick={() => strip.setCollapsed(false)}
-              title="展开页面缩略图"
-              aria-label="展开页面缩略图"
+              title={l("展开页面缩略图", "Expand page thumbnails")}
+              aria-label={l("展开页面缩略图", "Expand page thumbnails")}
               className="flex w-8 flex-none flex-col items-center gap-2 border-r border-line py-3 text-ink2 hover:bg-sunk hover:text-ink"
             >
               <span>»</span>
               <span className="text-xs [writing-mode:vertical-rl]">
-                第 {index + 1} / {files.length} 页
+                {l("第 {i} / {n} 页", "Page {i} / {n}", { i: index + 1, n: files.length })}
               </span>
             </button>
           ) : (
@@ -506,14 +531,14 @@ export const ProofView: React.FC<ProofViewProps> = ({
             style={{ width: strip.width }}
             className={`relative flex flex-none flex-col border-r border-line ${strip.resizing ? "select-none" : ""}`}
           >
-            <ResizeEdge {...strip.edgeProps} label="调整缩略图宽度" />
+            <ResizeEdge {...strip.edgeProps} label={l("调整缩略图宽度", "Resize thumbnail strip")} />
             <div className="flex flex-none items-center justify-between py-1.5 pl-2.5 pr-1 text-xs text-ink2">
-              <span>页面</span>
+              <span>{l("页面", "Pages")}</span>
               <button
                 type="button"
                 onClick={() => strip.setCollapsed(true)}
-                title="收起页面缩略图"
-                aria-label="收起页面缩略图"
+                title={l("收起页面缩略图", "Collapse page thumbnails")}
+                aria-label={l("收起页面缩略图", "Collapse page thumbnails")}
                 className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-sunk hover:text-ink"
               >
                 «
@@ -541,8 +566,8 @@ export const ProofView: React.FC<ProofViewProps> = ({
           {/* Stage */}
           <div ref={stageRef} className="relative min-w-0 flex-1 overflow-hidden bg-sunk" onMouseDown={(e) => e.target === e.currentTarget && void selectRegion(null)}>
             {peek && finished && (
-              <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full bg-ink/80 px-3.5 py-1.5 text-[13px] font-bold text-bg shadow">
-                原图 · 松开空格回到译后
+              <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink/80 px-3.5 py-1.5 text-[13px] font-bold text-bg shadow">
+                {l("原图 · 松开空格回到译后", "Original · Release Space for translated")}
               </div>
             )}
             {imageUrl ? (
@@ -552,7 +577,10 @@ export const ProofView: React.FC<ProofViewProps> = ({
               >
                 <img
                   src={imageUrl}
-                  alt={`第 ${index + 1} 页${shownView === "result" ? "译后" : "原图"}`}
+                  alt={l("第 {n} 页{mode}", "Page {n} ({mode})", {
+                    n: index + 1,
+                    mode: shownView === "result" ? l("译后", "translated") : l("原图", "original"),
+                  })}
                   draggable={false}
                   onLoad={(e) => setImageSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
                   className="h-full w-full"
@@ -565,7 +593,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
                       <button
                         key={region.id}
                         type="button"
-                        aria-label={`气泡 ${regionNumber(region)}：${region.translation}`}
+                        aria-label={l("气泡 {n}：{text}", "Bubble {n}: {text}", { n: regionNumber(region), text: region.translation })}
                         onClick={() => void selectRegion(isSelected ? null : region.id)}
                         className={`absolute rounded-md transition ${
                           isSelected
@@ -588,26 +616,28 @@ export const ProofView: React.FC<ProofViewProps> = ({
                   })}
               </div>
             ) : (
-              <div className="absolute inset-0 flex items-center justify-center text-ink2">正在载入页面…</div>
+              <div className="absolute inset-0 flex items-center justify-center text-ink2">{l("正在载入页面…", "Loading page…")}</div>
             )}
 
             {selected && popover && editable && (
               <div
                 role="dialog"
-                aria-label={`编辑气泡 ${regionNumber(selected)}`}
+                aria-label={l("编辑气泡 {n}", "Edit bubble {n}", { n: regionNumber(selected) })}
                 className="absolute z-10 flex flex-col gap-2 rounded-xl border border-line bg-panel p-3.5 text-ink shadow-[0_12px_36px_rgba(0,0,0,.25)]"
                 style={popover}
               >
                 <div className="flex items-center gap-2">
-                  <span className="text-[13px] text-ink2">气泡 {regionNumber(selected)} · 原文</span>
+                  <span className="text-[13px] text-ink2">{l("气泡 {n} · 原文", "Bubble {n} · Source", { n: regionNumber(selected) })}</span>
                   <div className="flex-1" />
-                  <button type="button" aria-label="关闭" onClick={() => void selectRegion(null)} className="text-ink2 hover:text-ink">
+                  <button type="button" aria-label={l("关闭", "Close")} onClick={() => void selectRegion(null)} className="text-ink2 hover:text-ink">
                     ✕
                   </button>
                 </div>
-                <div className="max-h-24 overflow-y-auto select-text text-[15px] leading-snug">{selected.sourceText || "（没有识别出原文）"}</div>
+                <div className="max-h-24 overflow-y-auto select-text text-[15px] leading-snug">
+                  {selected.sourceText || l("（没有识别出原文）", "(No source text detected)")}
+                </div>
                 <label htmlFor="proof-edit" className="text-[13px] text-ink2">
-                  译文
+                  {l("译文", "Translation")}
                 </label>
                 <textarea
                   id="proof-edit"
@@ -626,7 +656,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
                     className="self-start text-[13px] text-ink2 hover:text-ink hover:underline"
                     title={selected.machineTranslation}
                   >
-                    恢复机翻
+                    {l("恢复机翻", "Restore machine translation")}
                   </button>
                 )}
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -634,22 +664,22 @@ export const ProofView: React.FC<ProofViewProps> = ({
                     size="sm"
                     disabled={saving}
                     onMouseDown={(e) => e.preventDefault()}
-                    title="字小一点"
+                    title={l("字小一点", "Smaller font")}
                     onClick={() => void commitDraft({ translation: draft, fontSize: Math.max(1, (selected.fontSize > 0 ? selected.fontSize : 24) - 2) })}
                   >
                     A−
                   </Button>
-                  <span className="w-9 text-center text-[13px] text-ink2">{selected.fontSize > 0 ? selected.fontSize : "自动"}</span>
+                  <span className="w-9 text-center text-[13px] text-ink2">{selected.fontSize > 0 ? selected.fontSize : l("自动", "Auto")}</span>
                   <Button
                     size="sm"
                     disabled={saving}
                     onMouseDown={(e) => e.preventDefault()}
-                    title="字大一点"
+                    title={l("字大一点", "Larger font")}
                     onClick={() => void commitDraft({ translation: draft, fontSize: Math.min(1000, (selected.fontSize > 0 ? selected.fontSize : 24) + 2) })}
                   >
                     A＋
                   </Button>
-                  <div className="ml-auto flex overflow-hidden rounded-lg border border-line" role="group" aria-label="排版方向">
+                  <div className="ml-auto flex overflow-hidden rounded-lg border border-line" role="group" aria-label={l("排版方向", "Text direction")}>
                     {DIRECTIONS.map((option) => (
                       <button
                         key={option.value}
@@ -658,25 +688,25 @@ export const ProofView: React.FC<ProofViewProps> = ({
                         onMouseDown={(e) => e.preventDefault()}
                         aria-pressed={directionOf(selected) === option.value}
                         onClick={() => void commitDraft({ translation: draft, direction: option.value })}
-                        className={`h-8 px-2 text-[13px] ${
+                        className={`h-8 whitespace-nowrap px-2 text-[13px] ${
                           directionOf(selected) === option.value ? "bg-main font-bold text-on-main" : "bg-panel text-ink"
                         }`}
                       >
-                        {option.label}
+                        {pick(option.label)}
                       </button>
                     ))}
                   </div>
                 </div>
                 <Button variant="primary" onMouseDown={(e) => e.preventDefault()}
             onClick={() => void applyRender()} disabled={rendering || saving}>
-                  {rendering ? "正在重排…" : "只重排本页"}
+                  {rendering ? l("正在重排…", "Rendering…") : l("只重排本页", "Re-render Page")}
                 </Button>
-                <div className="text-center text-xs text-ink2">⌘S 应用 · Esc 关闭</div>
+                <div className="text-center text-xs text-ink2">{l("⌘S 应用 · Esc 关闭", "⌘S Apply · Esc Close")}</div>
               </div>
             )}
 
             {toast && (
-              <div role="status" className="absolute bottom-5 left-1/2 -translate-x-1/2 rounded-[10px] bg-ink px-4 py-2.5 text-sm text-bg">
+              <div role="status" className="absolute bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[10px] bg-ink px-4 py-2.5 text-sm text-bg">
                 {toast}
               </div>
             )}
@@ -689,29 +719,33 @@ export const ProofView: React.FC<ProofViewProps> = ({
         <button
           type="button"
           onClick={() => bubblePanel.setCollapsed(false)}
-          title="展开气泡栏"
-          aria-label="展开气泡栏"
+          title={l("展开气泡栏", "Expand bubbles panel")}
+          aria-label={l("展开气泡栏", "Expand bubbles panel")}
           className="flex w-9 flex-none flex-col items-center gap-2 border-l border-line bg-panel py-3 text-ink2 hover:text-ink"
         >
           <span>«</span>
-          <span className="text-xs [writing-mode:vertical-rl]">{doc ? `${regions.length} 个气泡` : "气泡栏"}</span>
+          <span className="text-xs [writing-mode:vertical-rl]">
+            {doc ? l("{n} 个气泡", regions.length === 1 ? "1 bubble" : "{n} bubbles", { n: regions.length }) : l("气泡栏", "Bubbles")}
+          </span>
         </button>
       ) : (
       <aside
         style={{ width: bubblePanel.width }}
         className={`relative flex flex-none flex-col border-l border-line bg-panel ${bubblePanel.resizing ? "select-none" : ""}`}
       >
-        <ResizeEdge {...bubblePanel.edgeProps} label="调整气泡栏宽度" />
+        <ResizeEdge {...bubblePanel.edgeProps} label={l("调整气泡栏宽度", "Resize bubbles panel")} />
         {/* Same height as the page bar, so the two bottom edges line up. */}
         <div className="flex h-[52px] flex-none items-center gap-2 border-b border-line px-4">
-          <span className="text-[15px] font-bold">{doc ? `本页 ${regions.length} 个气泡` : "本页"}</span>
-          {editable && regions.length > 0 && <span className="min-w-0 truncate text-[13px] text-ink2">点页面上的气泡直接改</span>}
+          <span className="whitespace-nowrap text-[15px] font-bold">
+            {doc ? l("本页 {n} 个气泡", regions.length === 1 ? "1 bubble" : "{n} bubbles", { n: regions.length }) : l("本页", "Page")}
+          </span>
+          {editable && regions.length > 0 && <span className="min-w-0 truncate text-[13px] text-ink2">{l("点页面上的气泡直接改", "Click any bubble to edit")}</span>}
           <span className="flex-1" />
           <button
             type="button"
             onClick={() => bubblePanel.setCollapsed(true)}
-            title="收起气泡栏"
-            aria-label="收起气泡栏"
+            title={l("收起气泡栏", "Collapse bubbles panel")}
+            aria-label={l("收起气泡栏", "Collapse bubbles panel")}
             className="flex h-7 w-7 flex-none items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
           >
             »
@@ -720,7 +754,7 @@ export const ProofView: React.FC<ProofViewProps> = ({
         <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
           {kind === "fail" && (
             <div className="select-text rounded-[10px] bg-accent-soft p-3 text-sm leading-relaxed text-accent-ink">
-              这一页翻译失败：{status?.error || "原因未知"}
+              {l("这一页翻译失败：{err}", "Translation failed: {err}", { err: status?.error || l("原因未知", "Unknown error") })}
             </div>
           )}
           {kind === "run" && status?.status ? (
@@ -728,7 +762,11 @@ export const ProofView: React.FC<ProofViewProps> = ({
           ) : (
             (kind === "queue" || busy) && (
               <div className="rounded-[10px] bg-sunk p-3 text-sm leading-relaxed text-ink2">
-                {busy ? (paused ? "这一页停在翻译中途，继续任务后会接着翻。" : "这一页正在翻译，完成后就能在这里修改。") : "这一页还没翻译。"}
+                {busy
+                  ? paused
+                    ? l("这一页停在翻译中途，继续任务后会接着翻。", "Paused mid-translation. Resume the job to continue.")
+                    : l("这一页正在翻译，完成后就能在这里修改。", "Translating this page. You can edit bubbles once it finishes.")
+                  : l("这一页还没翻译。", "This page hasn't been translated yet.")}
               </div>
             )
           )}
@@ -750,15 +788,15 @@ export const ProofView: React.FC<ProofViewProps> = ({
                     {regionNumber(region)} · {region.sourceText}
                   </span>
                   <span className="text-[15px]">{isSelected ? draft : region.translation}</span>
-                  {region.edited && <span className="text-[13px] font-bold text-accent-ink">已手动修改</span>}
-                  {isSelected && <span className="text-[13px] font-bold text-main">正在页面上编辑</span>}
+                  {region.edited && <span className="text-[13px] font-bold text-accent-ink">{l("已手动修改", "Edited")}</span>}
+                  {isSelected && <span className="text-[13px] font-bold text-main">{l("正在页面上编辑", "Editing on page")}</span>}
                 </button>
               );
             })}
         </div>
         <div className="flex flex-col gap-2 border-t border-line px-4 py-3.5">
           {doc?.needsRender && editable && !rendering && (
-            <div className="text-[13px] text-accent-ink">有修改还没重排到图上。</div>
+            <div className="text-[13px] text-accent-ink">{l("有修改还没重排到图上。", "Unrendered edits pending.")}</div>
           )}
           {problem && (
             <div role="alert" className="text-[13px] text-accent-ink">
@@ -773,10 +811,10 @@ export const ProofView: React.FC<ProofViewProps> = ({
             disabled={!editable || rendering || saving || (!doc?.needsRender && !(selected && draft !== selected.translation))}
           >
             {rendering
-              ? "正在重排…"
-              : "应用修改，只重排本页"}
+              ? l("正在重排…", "Rendering…")
+              : l("应用修改，只重排本页", "Apply & Re-render Page")}
           </Button>
-          <div className="text-center text-[13px] text-ink2">J/K 翻页 · 空格看原图 · Enter 编辑 · ⌘S 应用</div>
+          <div className="text-center text-[13px] text-ink2">{l("J/K 翻页 · 空格看原图 · Enter 编辑 · ⌘S 应用", "J/K Pages · Space Original · Enter Edit · ⌘S Apply")}</div>
         </div>
       </aside>
       )}
@@ -786,12 +824,13 @@ export const ProofView: React.FC<ProofViewProps> = ({
 
 /** Where the page being translated is in the pipeline: done steps ticked, the current one pulsing. */
 const PageSteps: React.FC<{ status: NonNullable<FileStatus["status"]>; progress: string | null }> = ({ status, progress }) => {
+  const { l } = useI18n();
   const stage = stageOfStatus(status);
   const at = stage ? stepIndex(stage) : -1;
   const download = status === "model_download" ? fetchStatusText(status, progress, null, null) : null;
   return (
     <div className="flex flex-col gap-2.5 rounded-[10px] bg-sunk p-3 text-sm" aria-live="polite">
-      <div className="text-ink">这一页正在翻译，完成后就能在这里修改。</div>
+      <div className="text-ink">{l("这一页正在翻译，完成后就能在这里修改。", "Translating this page. You can edit bubbles once it finishes.")}</div>
       <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
         {RUN_STEPS.map((step, i) => {
           const done = at >= 0 && i < at;
@@ -806,7 +845,7 @@ const PageSteps: React.FC<{ status: NonNullable<FileStatus["status"]>; progress:
                 {done ? "✓" : ""}
               </span>
               {stepName(step.stage)}
-              {now && <span className="font-normal text-ink2">进行中…</span>}
+              {now && <span className="font-normal text-ink2">{l("进行中…", "In progress…")}</span>}
             </li>
           );
         })}

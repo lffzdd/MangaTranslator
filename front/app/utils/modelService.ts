@@ -1,5 +1,6 @@
 import { invokeDesktop } from "./backend";
 import { fetchTranslatorRuntimeStatus, type ReadyBackend, type TranslatorRuntimeStatus } from "@/api/client";
+import { L } from "@/i18n";
 
 const CACHE_STORAGE_KEY = "manga_translator_models_cache_v2";
 const CLI_STATUS_STORAGE_KEY = "manga_translator_cli_status_cache_v1";
@@ -204,7 +205,7 @@ export async function refreshProviderModels(
   baseUrl?: string
 ): Promise<string[]> {
   if (!profileId.trim()) {
-    throw new Error("请先选择已保存的 API Key，再获取可用模型列表");
+    throw new Error(L("请先选择已保存的 API Key，再获取可用模型列表", "Select a saved API key before fetching available models."));
   }
 
   // 1. Try Tauri Native IPC first
@@ -224,7 +225,7 @@ export async function refreshProviderModels(
     }
   }
 
-  throw new Error("桌面钥匙串不可用，无法在不暴露明文的情况下读取模型列表");
+  throw new Error(L("桌面钥匙串不可用，无法在不暴露明文的情况下读取模型列表", "Desktop keychain is unavailable; cannot fetch models without exposing your API key."));
 }
 
 /**

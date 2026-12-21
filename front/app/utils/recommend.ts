@@ -9,6 +9,7 @@
  * fits here also fits there.
  */
 
+import { L } from "@/i18n";
 import { AUTO_BATCH_CAP } from "./pipelineLimits";
 
 const GB = 1024 ** 3;
@@ -164,19 +165,36 @@ export function recommendSettings(
       inpaintingSize: "2048",
       peak: null,
       budget: null,
-      why: "没能读到内存大小，用了中间的设置",
+      why: L(
+        "没能读到内存大小，用了中间的设置",
+        "Could not detect system memory, so balanced defaults were chosen",
+      ),
     };
   }
-  const kind = machine.vramTotal
+  const kindZh = machine.vramTotal
     ? `显卡 ${Math.round(machine.vramTotal / GB)} GB 显存`
     : `这台电脑 ${Math.round(total / GB)} GB 内存`;
+  const kindEn = machine.vramTotal
+    ? `GPU has ${Math.round(machine.vramTotal / GB)} GB VRAM`
+    : `This machine has ${Math.round(total / GB)} GB RAM`;
   for (const candidate of CANDIDATES) {
     const { fits, ...memory } = estimateMemory(candidate, machine, inpainter)!;
     if (fits) {
       return {
         ...candidate,
         ...memory,
-        why: `${kind}，引擎最多能用约 ${gbText(memory.budget)}。修图 ${candidate.inpaintingSize} px 每页约要 ${gbText(perPagePeak(candidate, inpainter))}，这组设置引擎最多约 ${gbText(memory.peak)}`,
+        why: L(
+          "{kindZh}，引擎最多能用约 {budget}。修图 {inp} px 每页约要 {perPage}，这组设置引擎最多约 {peak}",
+          "{kindEn} (engine budget ~{budget}). Inpainting at {inp} px uses ~{perPage}/page; these settings peak around {peak}",
+          {
+            kindZh,
+            kindEn,
+            budget: gbText(memory.budget),
+            inp: candidate.inpaintingSize,
+            perPage: gbText(perPagePeak(candidate, inpainter)),
+            peak: gbText(memory.peak),
+          },
+        ),
       };
     }
   }
@@ -188,6 +206,15 @@ export function recommendSettings(
   return {
     ...LAST_RESORT,
     ...memory,
-    why: `${kind}偏小，用最省内存的设置（检测和修图都用 1024 px）引擎也要约 ${gbText(memory.peak)}，超过建议的 ${gbText(memory.budget)}；翻译时最好关掉别的程序，或在「显存模式」里选省内存`,
+    why: L(
+      "{kindZh}偏小，用最省内存的设置（检测和修图都用 1024 px）引擎也要约 {peak}，超过建议的 {budget}；翻译时最好关掉别的程序，或在「显存模式」里选省内存",
+      "{kindEn}, which is tight: even the lowest settings (1024 px detect & inpaint) peak around {peak} vs. the {budget} budget. Close other apps while translating or choose Low memory in Memory mode",
+      {
+        kindZh,
+        kindEn,
+        peak: gbText(memory.peak),
+        budget: gbText(memory.budget),
+      },
+    ),
   };
 }

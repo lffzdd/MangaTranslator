@@ -6,6 +6,7 @@ import { ALL_ROWS, SETTING_GROUPS, changedKeys, type SettingRow } from "@/screen
 import { SettingRowControl } from "@/screens/settings/SettingRowControl";
 import { backendHeaders, type BackendState } from "@/utils/backend";
 import { getAvailableModels, refreshExternalCliModels } from "@/utils/modelService";
+import { L, useI18n } from "@/i18n";
 
 export interface SettingChange {
   label: string;
@@ -16,13 +17,13 @@ export interface SettingChange {
 /** A value as the settings list shows it: the option's label, 开/关, or the number. */
 export function displayValue(row: SettingRow, value: unknown, fonts: FontItem[] = FALLBACK_FONTS): string {
   const control = row.control;
-  if (control.type === "toggle") return value ? "开" : "关";
+  if (control.type === "toggle") return value ? L("开", "On") : L("关", "Off");
   if (control.type === "select") {
     const options = control.options === "fonts" ? fonts.map((f) => ({ value: f.path, label: f.name })) : control.options;
     const hit = options.find((o) => String(o.value) === String(value));
     if (hit) return hit.label;
   }
-  if (value === undefined || value === null || value === "") return "（空）";
+  if (value === undefined || value === null || value === "") return L("（空）", "(Empty)");
   const text = String(value);
   return text.length > 16 ? `${text.slice(0, 15)}…` : text;
 }
@@ -51,6 +52,7 @@ interface TrialSettingsProps {
 
 /** Every setting of one trial, grouped by pipeline step, each group folded until opened. */
 export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, baseline, onChange, focus, keyPicker, disabled }) => {
+  const { l } = useI18n();
   const [open, setOpen] = useState<Set<string>>(() => new Set(["translate"]));
   /** The group of the step on view in the middle, marked while it stays there. */
   const [focused, setFocused] = useState<string | null>(null);
@@ -82,7 +84,7 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
         provider: value.translator,
         models,
         busy: false,
-        error: status.loggedIn ? null : status.hint ?? "本机 CLI 未就绪",
+        error: status.loggedIn ? null : status.hint ?? l("本机 CLI 未就绪", "Local CLI not ready"),
       });
       if (models.length > 0 && !models.includes(value.llmModel ?? "")) {
         const preferred = status.defaultModel && models.includes(status.defaultModel) ? status.defaultModel : models[0];
@@ -151,12 +153,14 @@ export const TrialSettings: React.FC<TrialSettingsProps> = ({ backend, value, ba
               <span className="text-[13px] font-bold text-ink">{group.name}</span>
               <span className="min-w-0 flex-1 truncate text-xs text-ink2">{group.note}</span>
               {focused === group.id && (
-                <span className="shrink-0 rounded-full bg-main px-1.5 text-[11px] font-bold text-on-main" title="中间正在看这一步">
-                  正在看
+                <span className="shrink-0 rounded-full bg-main px-1.5 text-[11px] font-bold text-on-main" title={l("中间正在看这一步", "Currently inspecting this step")}>
+                  {l("正在看", "Viewing")}
                 </span>
               )}
               {groupChanged > 0 && (
-                <span className="shrink-0 rounded-full bg-accent-soft px-1.5 text-[11px] font-bold text-accent-ink">改 {groupChanged}</span>
+                <span className="shrink-0 rounded-full bg-accent-soft px-1.5 text-[11px] font-bold text-accent-ink">
+                  {l("改 {n}", "{n} changed", { n: groupChanged })}
+                </span>
               )}
             </button>
             {isOpen && (

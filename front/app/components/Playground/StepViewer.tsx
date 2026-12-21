@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { getStage, stageTitle, type StageId } from "@/pipeline/stages";
 import { DetectionInside, InpaintInside, MaskInside, type DetectionTrace, type InsideFiles } from "./StepInside";
+import { useI18n } from "@/i18n";
 
 /** What a trial kept from each step, fetched before the trial page is removed. */
 export interface TrialSteps {
@@ -76,9 +77,6 @@ const VIEW_STEPS: Array<{ stage: StageId; phase: string }> = [
   { stage: "render", phase: "rendering" },
 ];
 
-const seconds = (ms: number | undefined) => (ms === undefined ? "" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} 秒`);
-const DIRECTION: Record<string, string> = { h: "横排", hr: "横排（右起）", v: "竖排", vr: "竖排", auto: "自动" };
-
 /** One trial, step by step: what each step found or produced on this page. */
 export const StepViewer: React.FC<StepViewerProps> = ({
   sourceUrl,
@@ -92,6 +90,24 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   view: viewProp,
   onViewChange,
 }) => {
+  const { l, locale } = useI18n();
+  const seconds = (ms: number | undefined) =>
+    ms === undefined ? "" : ms < 1000 ? `${ms} ms` : l("{s} 秒", "{s}s", { s: (ms / 1000).toFixed(1) });
+  const directionLabel = (dir: string) => {
+    switch (dir) {
+      case "h":
+        return l("横排", "Horizontal");
+      case "hr":
+        return l("横排（右起）", "Horizontal (RTL)");
+      case "v":
+      case "vr":
+        return l("竖排", "Vertical");
+      case "auto":
+        return l("自动", "Auto");
+      default:
+        return dir;
+    }
+  };
   const viewSteps = steps?.preparedUrl ? [PREPARE_STEP, ...VIEW_STEPS] : VIEW_STEPS;
   const [ownView, setOwnView] = useState<StepView>(DEFAULT_STEP_VIEW);
   const view = viewProp ?? ownView;
@@ -121,7 +137,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   const setSub = (index: number) => setView({ ...view, sub: { ...view.sub, [view.stage]: index } });
   const ranUpTo = stoppedAfter ? viewSteps.findIndex((v) => v.stage === stoppedAfter) : viewSteps.length - 1;
   const current = viewSteps[Math.min(at, viewSteps.length - 1)];
-  const stage = STAGE_BY_ID[current.stage];
+  const stage = getStage(current.stage, locale);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -174,9 +190,9 @@ export const StepViewer: React.FC<StepViewerProps> = ({
   return (
     <div ref={rootRef} className="flex h-full min-h-0 w-full flex-1 flex-col gap-3 self-stretch">
       {/* The steps, read as one flow from 1 to 7: the one on view opens the panel below. */}
-      <div className="flex flex-none items-stretch" role="tablist" aria-label="处理步骤">
+      <div className="flex flex-none items-stretch" role="tablist" aria-label={l("处理步骤", "Pipeline steps")}>
         {viewSteps.map((step, i) => {
-          const s = STAGE_BY_ID[step.stage];
+          const s = getStage(step.stage, locale);
           const active = i === at;
           const skipped = i > ranUpTo;
           const reused = !skipped && reusedIndex > i;
@@ -188,7 +204,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => pick(i)}
-              title={`${s.does}（← → 切换）`}
+              title={l("{does}（← → 切换）", "{does} (← → to switch)", { does: s.does })}
               className={`group relative flex min-w-0 flex-1 flex-col gap-1 rounded-t-lg px-2 pb-2 pt-1.5 text-left ${
                 active ? "" : "hover:bg-line/60"
               }`}
@@ -215,7 +231,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
                 {s.name}
               </span>
               <span className="truncate text-[11px] tabular-nums text-ink2">
-                {skipped ? "没跑到" : reused ? "沿用" : seconds(phaseBreakdown[step.phase]) || s.short}
+                {skipped ? l("没跑到", "Not run") : reused ? l("沿用", "Reused") : seconds(phaseBreakdown[step.phase]) || s.short}
               </span>
               {active && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-main" />}
             </button>
@@ -229,31 +245,33 @@ export const StepViewer: React.FC<StepViewerProps> = ({
           {canOpen ? (
             <>
               <ViewTabs
-                label="看什么"
+                label={l("看什么", "View mode")}
                 value={inside ? "inside" : "result"}
                 onChange={(value) => setInside(value === "inside")}
                 options={[
-                  { value: "result", label: "这一步的结果" },
-                  { value: "inside", label: "拆开看这一步" },
+                  { value: "result", label: l("这一步的结果", "Step Result") },
+                  { value: "inside", label: l("拆开看这一步", "Inspect Inside") },
                 ]}
               />
               {current.stage === "detect" && !inside && steps?.textmapUrl && (
                 <>
                   <span className="h-4 w-px bg-line" aria-hidden />
                   <ViewTabs
-                    label="第 1 步的两份输出"
+                    label={l("第 1 步的两份输出", "Step 1 outputs")}
                     value={detectView}
                     onChange={setDetectView}
                     options={[
-                      { value: "boxes", label: "文字框" },
-                      { value: "pixels", label: "文字像素" },
+                      { value: "boxes", label: l("文字框", "Text Boxes") },
+                      { value: "pixels", label: l("文字像素", "Text Pixels") },
                     ]}
                   />
                 </>
               )}
             </>
           ) : (
-            <span className="text-[12.5px] text-ink2">{notRun ? "这一版没跑到这一步" : "这一步的结果"}</span>
+            <span className="text-[12.5px] text-ink2">
+              {notRun ? l("这一版没跑到这一步", "This version stopped before this step") : l("这一步的结果", "Step Result")}
+            </span>
           )}
         </div>
         <div className="flex min-h-0 flex-1">
@@ -328,8 +346,14 @@ export const StepViewer: React.FC<StepViewerProps> = ({
                 ) : (
                   <p className="max-w-sm text-center text-[13px] text-ink2">
                     {notRun
-                      ? "这次试跑停在了前面，这一步还没跑。在左侧点「接着跑」就能看到。"
-                      : "这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。"}
+                      ? l(
+                          "这次试跑停在了前面，这一步还没跑。在左侧点「接着跑」就能看到。",
+                          "This trial stopped earlier, so this step has not run yet. Click \"Continue\" on the left to run it.",
+                        )
+                      : l(
+                          "这次试跑没有留下这一步的图。用新版引擎再试跑一次就能看到。",
+                          "This trial did not save an image for this step. Rerun with a newer engine to view it.",
+                        )}
                   </p>
                 )}
               </div>
@@ -340,57 +364,79 @@ export const StepViewer: React.FC<StepViewerProps> = ({
           <aside className="flex w-64 flex-none flex-col gap-3 overflow-y-auto border-l border-line bg-panel p-4 text-[13px] leading-relaxed">
             <div>
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[15px] font-bold text-ink">
-                  {stage.n}　{stage.name}
-                </h3>
+                <h3 className="m-0 text-[15px] font-bold text-ink">{stageTitle(stage, locale)}</h3>
                 {onExplain && (
                   <button type="button" onClick={() => onExplain(stage.id)} className="shrink-0 text-main hover:underline">
-                    详细说明 ›
+                    {l("详细说明 ›", "Guide ›")}
                   </button>
                 )}
               </div>
               <p className="m-0 mt-1 text-ink">{stage.does}</p>
-              <p className="m-0 mt-1 text-ink2">产出：{stage.output}</p>
+              <p className="m-0 mt-1 text-ink2">{l("产出：{output}", "Output: {output}", { output: stage.output })}</p>
             </div>
 
             <div className="rounded-lg bg-sunk p-3">
-              <div className="mb-1.5 font-bold text-ink">这一页</div>
+              <div className="mb-1.5 font-bold text-ink">{l("这一页", "This Page")}</div>
               {!steps ? (
-                <span className="text-ink2">没有拿到这一步的数据。</span>
+                <span className="text-ink2">{l("没有拿到这一步的数据。", "No step data captured.")}</span>
               ) : current.stage === "prepare" ? (
-                <span>上色或放大后的页面。后面每一步都在这张图上做，框的位置也以它为准。</span>
+                <span>
+                  {l(
+                    "上色或放大后的页面。后面每一步都在这张图上做，框的位置也以它为准。",
+                    "Colorized or upscaled image. Every subsequent step and coordinate uses this image.",
+                  )}
+                </span>
               ) : notRun ? (
-                <span className="text-ink2">这一步还没跑。</span>
+                <span className="text-ink2">{l("这一步还没跑。", "This step has not run yet.")}</span>
               ) : current.stage === "detect" ? (
                 <span>
                   {pixels
-                    ? "检测模型的另一份输出：每个像素是不是字，越白越确定。第 5 步「遮罩细化」从这里出发，决定擦掉哪些像素。"
-                    : `找到 ${lineCount} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。`}
+                    ? l(
+                        "检测模型的另一份输出：每个像素是不是字，越白越确定。第 5 步「遮罩细化」从这里出发，决定擦掉哪些像素。",
+                        "The detector's second output: per-pixel text confidence (whiter = more confident). Step 5 (Mask Refinement) uses this to choose which pixels to erase.",
+                      )
+                    : l(
+                        "找到 {n} 行字（蓝框）。漏掉的字后面不会被翻译和擦除。",
+                        "Detected {n} text lines (blue boxes). Missed text won't be translated or erased.",
+                        { n: lineCount },
+                      )}
                 </span>
               ) : current.stage === "ocr" ? (
                 <RegionList regions={regions} hover={hover} onHover={setHover} show="source" />
               ) : current.stage === "merge" ? (
                 <span>
-                  {lineCount} 行合成了 {regions.length} 个区域（橙框，按编号）。一个气泡应该对应一个区域。
+                  {l(
+                    "{lines} 行合成了 {regions} 个区域（橙框，按编号）。一个气泡应该对应一个区域。",
+                    "{lines} lines merged into {regions} numbered regions (orange boxes). Ideally, each speech bubble is one region.",
+                    { lines: lineCount, regions: regions.length },
+                  )}
                 </span>
               ) : current.stage === "translate" ? (
                 <RegionList regions={regions} hover={hover} onHover={setHover} show="both" />
               ) : current.stage === "mask" ? (
                 <span>
                   {steps.maskOverlayUrl
-                    ? "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。"
-                    : "这次试跑没有留下遮罩图。"}
+                    ? l(
+                        "红色部分会被擦掉重画。红色盖不住字的边缘，说明遮罩偏小；盖到了线稿，说明偏大。",
+                        "Red areas will be erased and redrawn. Leftover edges mean the mask is too tight; covering line art means it's too wide.",
+                      )
+                    : l("这次试跑没有留下遮罩图。", "This trial did not save a mask image.")}
                 </span>
               ) : current.stage === "inpaint" ? (
-                <span>擦掉原文后的画面。看看网点、画面上的字有没有补干净。</span>
+                <span>
+                  {l(
+                    "擦掉原文后的画面。看看网点、画面上的字有没有补干净。",
+                    "Page with source text erased. Check whether screentones and artwork were restored cleanly.",
+                  )}
+                </span>
               ) : (
                 <div className="flex flex-col gap-1">
                   {regions.map((region, i) => (
                     <span key={region.id}>
-                      {i + 1}. {DIRECTION[region.direction] ?? region.direction}
+                      {i + 1}. {directionLabel(region.direction)}
                     </span>
                   ))}
-                  {regions.length === 0 && <span className="text-ink2">这一页没有排入文字。</span>}
+                  {regions.length === 0 && <span className="text-ink2">{l("这一页没有排入文字。", "No text was typeset on this page.")}</span>}
                 </div>
               )}
             </div>
@@ -399,7 +445,7 @@ export const StepViewer: React.FC<StepViewerProps> = ({
               <details className="group">
                 <summary className="mb-1.5 flex cursor-pointer list-none items-center gap-1 font-bold text-ink [&::-webkit-details-marker]:hidden">
                   <span className="text-[10px] text-ink2 transition-transform group-open:rotate-90">▶</span>
-                  看到这些，就调这里
+                  {l("看到这些，就调这里", "Troubleshooting")}
                 </summary>
                 <ul className="m-0 flex list-none flex-col gap-2 p-0">
                   {stage.symptoms.map((symptom) => (
@@ -523,7 +569,8 @@ const RegionList: React.FC<{
   onHover: (id: string | null) => void;
   show: "source" | "both";
 }> = ({ regions, hover, onHover, show }) => {
-  if (regions.length === 0) return <span className="text-ink2">这一页没有认出文字。</span>;
+  const { l } = useI18n();
+  if (regions.length === 0) return <span className="text-ink2">{l("这一页没有认出文字。", "No text recognized on this page.")}</span>;
   return (
     <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
       {regions.map((region, i) => (
@@ -534,8 +581,8 @@ const RegionList: React.FC<{
           className={`select-text rounded-md px-1.5 py-1 ${hover === region.id ? "bg-panel" : ""}`}
         >
           <span className="mr-1 font-bold text-ink2">{i + 1}</span>
-          <span className="text-ink">{region.sourceText || "（空）"}</span>
-          {show === "both" && <span className="block pl-3.5 text-main">{region.translation || "（无译文）"}</span>}
+          <span className="text-ink">{region.sourceText || l("（空）", "(Empty)")}</span>
+          {show === "both" && <span className="block pl-3.5 text-main">{region.translation || l("（无译文）", "(No translation)")}</span>}
         </li>
       ))}
     </ol>

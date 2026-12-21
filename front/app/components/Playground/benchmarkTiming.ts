@@ -1,17 +1,33 @@
-import { SLOW_STEP_MS, stageOfPhase, stepName } from "@/pipeline/runSteps";
-import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { SLOW_STEP_MS, stageOfPhase } from "@/pipeline/runSteps";
+import { getStage, type StageId } from "@/pipeline/stages";
+import { L } from "@/i18n";
 
-export { SLOW_STEP_MS, stepName };
+export { SLOW_STEP_MS };
 import { type BenchPage } from "@/utils/benchRuns";
 
-export { duration } from "@/ui/format";
+/** 12.3 秒, or 2 分 10 秒 / 12.3s, or 2m 10s. */
+export function duration(ms: number | null | undefined): string {
+  if (ms == null || !isFinite(ms)) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const s = ms / 1000;
+  if (s < 60) return L("{s} 秒", "{s}s", { s: s.toFixed(1) });
+  const seconds = Math.round(s);
+  const m = Math.floor(seconds / 60);
+  return L("{m} 分 {s} 秒", "{m}m {s}s", { m, s: seconds % 60 });
+}
+
+/** A step's name for a page while it runs. */
+export function stepName(stage: StageId): string {
+  if (stage === "prepare") return L("读图、准备模型", "Load image & models");
+  return getStage(stage).name;
+}
 
 /** A step's name from an engine phase. */
 export function phaseName(phase: string): string {
-  if (phase === "decode") return "读图、准备模型";
+  if (phase === "decode") return L("读图、准备模型", "Load image & models");
   const stage = stageOfPhase(phase);
   if (!stage) return phase;
-  const s = STAGE_BY_ID[stage];
+  const s = getStage(stage);
   return stage === "prepare" ? s.name : `${s.n} ${s.name}`;
 }
 

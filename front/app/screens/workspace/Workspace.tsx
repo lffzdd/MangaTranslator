@@ -30,6 +30,7 @@ import { LastRunReceipt } from "@/components/RunHistory/LastRunReceipt";
 import { RunHistoryDrawer } from "@/components/RunHistory/RunHistoryDrawer";
 import { pageKind, type PageKind } from "./pageKind";
 import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
+import { useI18n } from "@/i18n";
 
 type Filter = "all" | "run" | "fail" | "done" | "queue";
 
@@ -82,12 +83,22 @@ const GRID_GAP = 12;
 const MIN_CARD = 128;
 
 /** Short form of the engine's "can't start" reason for the header pill. */
-function blockedLabel(reason: string | null): string {
-  if (!reason) return "参数未完成";
-  if (reason.includes("API Key") || reason.includes("密钥")) return "选择 API Key";
-  if (reason.includes("模型")) return "选择翻译模型";
-  if (reason.includes("暂不支持")) return "换一个翻译服务";
-  return "参数未完成";
+function blockedLabel(reason: string | null, l: (zh: string, en: string) => string): string {
+  if (!reason) return l("参数未完成", "Incomplete setup");
+  const lower = reason.toLowerCase();
+  if (lower.includes("antigravity") || lower.includes("agy") || lower.includes("login") || lower.includes("sign in") || reason.includes("登录")) {
+    return l("登录 Antigravity CLI", "Sign in to Antigravity");
+  }
+  if (lower.includes("api key") || lower.includes("credential") || reason.includes("密钥")) {
+    return l("选择 API Key", "Select API Key");
+  }
+  if (lower.includes("model") || reason.includes("模型")) {
+    return l("选择翻译模型", "Select model");
+  }
+  if (lower.includes("unsupported") || lower.includes("not supported") || reason.includes("暂不支持")) {
+    return l("换一个翻译服务", "Switch provider");
+  }
+  return l("参数未完成", "Incomplete setup");
 }
 /** Below these window widths the volume list folds to a strip, so the page keeps its room. */
 const RAIL_AUTO_COLLAPSE_GRID = 1000;
@@ -106,6 +117,7 @@ function useWindowWidth(): number {
 const CARD_CHROME = 62; // padding, status line and page number under the 3:4 thumbnail
 
 export const Workspace: React.FC<WorkspaceProps> = (props) => {
+  const { l, locale } = useI18n();
   const {
     backend,
     project,
@@ -346,8 +358,9 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   }, [project.id, volumes.length, volumeCountsKey]);
 
   const mapRows: MapRow[] = useMemo(() => {
+    void locale;
     if (volumes.length <= 1) {
-      return [{ volumeId: activeVolumeId ?? "only", label: "全部", kinds }];
+      return [{ volumeId: activeVolumeId ?? "only", label: l("全部", "All"), kinds }];
     }
     return volumes.map((volume, index) => ({
       volumeId: volume.id,
@@ -358,7 +371,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           : otherKinds.get(volume.id) ??
             Array.from({ length: volume.pageCount }, (_, i) => (i < volume.finishedCount ? "done" : "queue")),
     }));
-  }, [volumes, activeVolumeId, kinds, otherKinds]);
+  }, [volumes, activeVolumeId, kinds, otherKinds, l, locale]);
 
   // ---- Virtualized grid
   const gridVisible = proofIndex === null;
@@ -491,7 +504,10 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         .filter((_, i) => kinds[i] === "fail"),
     [files, fileStatuses, kinds],
   );
-  const errorSummary = useMemo(() => summarizeBatchErrors(failed.map((item) => item.status?.error)), [failed]);
+  const errorSummary = useMemo(() => {
+    void locale;
+    return summarizeBatchErrors(failed.map((item) => item.status?.error));
+  }, [failed, locale]);
 
   // ---- Header numbers
   const activeIndex = volumes.findIndex((v) => v.id === activeVolumeId);
@@ -501,7 +517,10 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const isRunningHere = jobActive && runningVolumeId === activeVolumeId;
   const selectedDone = files.reduce((n, file, i) => n + (selectedIds.has(file.id) && kinds[i] === "done" ? 1 : 0), 0);
   // What the engine is doing right now, so a run never looks like it is just waiting.
-  const live = useMemo(() => (isRunningHere ? livePages(files, fileStatuses) : []), [isRunningHere, files, fileStatuses]);
+  const live = useMemo(() => {
+    void locale;
+    return isRunningHere ? livePages(files, fileStatuses) : [];
+  }, [isRunningHere, files, fileStatuses, locale]);
   const liveStages = useMemo(() => stageCounts(live), [live]);
   const download = live.find((page) => page.download)?.download ?? null;
   // Until the first page of a run finishes, the engine is usually still loading models.
@@ -511,19 +530,19 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const warmingUp = isRunningHere && !paused && doneAtStart.current !== null && counts.done === doneAtStart.current;
   const stateText = isRunningHere
     ? taskState === "canceling"
-      ? "正在停止"
+      ? l("正在停止", "Stopping")
       : paused
-      ? "已暂停"
-      : "翻译中"
+      ? l("已暂停", "Paused")
+      : l("翻译中", "Translating")
     : taskState === "interrupted"
-    ? "上次中断"
+    ? l("上次中断", "Interrupted")
     : counts.done === files.length && files.length > 0
-    ? "已完成"
+    ? l("已完成", "Completed")
     : counts.done > 0
-    ? "未完成"
-    : "未开始";
+    ? l("未完成", "In progress")
+    : l("未开始", "Not started");
   const eta = isRunningHere && !paused ? formatEta(batchTiming?.remainingSec) : null;
-  const speed = isRunningHere && batchTiming?.speedSec != null ? `${batchTiming.speedSec.toFixed(1)} 秒/页` : null;
+  const speed = isRunningHere && batchTiming?.speedSec != null ? l("{sec} 秒/页", "{sec}s/page", { sec: batchTiming.speedSec.toFixed(1) }) : null;
 
   const commitTitle = () => {
     const next = titleDraft.trim();
@@ -535,40 +554,50 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   let runButton: React.ReactNode = null;
   if (isRunningHere && taskState === "running") {
     runButton = (
-      <Button onClick={props.onPause} title="平稳暂停，已完成的页都保留">
-        暂停
+      <Button className="whitespace-nowrap" onClick={props.onPause} title={l("平稳暂停，已完成的页都保留", "Pause gracefully — finished pages are kept")}>
+        {l("暂停", "Pause")}
       </Button>
     );
   } else if (isRunningHere && paused) {
     runButton = (
       <>
-        <Button variant="quiet" onClick={props.onCancel} title="结束本次任务。已完成的页保留，停在中途的页回到未翻译">
-          结束任务
+        <Button
+          variant="quiet"
+          className="whitespace-nowrap"
+          onClick={props.onCancel}
+          title={l("结束本次任务。已完成的页保留，停在中途的页回到未翻译", "End this run. Finished pages are kept; in-progress pages return to untranslated.")}
+        >
+          {l("结束任务", "End Run")}
         </Button>
-        <Button onClick={props.onResume} disabled={!canStartTranslation} title={startBlockedReason ?? undefined}>
-          继续
+        <Button className="whitespace-nowrap" onClick={props.onResume} disabled={!canStartTranslation} title={startBlockedReason ?? undefined}>
+          {l("继续", "Resume")}
         </Button>
       </>
     );
   } else if (isRunningHere && taskState === "canceling") {
-    runButton = <Button disabled>正在停止…</Button>;
+    runButton = (
+      <Button className="whitespace-nowrap" disabled>
+        {l("正在停止…", "Stopping…")}
+      </Button>
+    );
   } else if (jobActive) {
     runButton = (
-      <Button disabled title="另一卷正在翻译，完成或暂停后再开始这一卷">
-        另一卷翻译中
+      <Button className="whitespace-nowrap" disabled title={l("另一卷正在翻译，完成或暂停后再开始这一卷", "Another volume is translating — finish or pause it first")}>
+        {l("另一卷翻译中", "Busy elsewhere")}
       </Button>
     );
   } else if (files.length > 0) {
     const label =
       selectedIds.size > 0
-        ? `翻译已选 ${targets.length} 页`
+        ? l("翻译已选 {n} 页", targets.length === 1 ? "Translate 1 selected" : "Translate {n} selected", { n: targets.length })
         : counts.done === files.length
-        ? "全部重翻"
+        ? l("全部重翻", "Retranslate All")
         : counts.done > 0
-        ? `继续翻译 ${targets.length} 页`
-        : `开始翻译 ${targets.length} 页`;
+        ? l("继续翻译 {n} 页", targets.length === 1 ? "Resume 1 page" : "Resume {n} pages", { n: targets.length })
+        : l("开始翻译 {n} 页", targets.length === 1 ? "Translate 1 page" : "Translate {n} pages", { n: targets.length });
     runButton = (
       <Button
+        className="whitespace-nowrap"
         onClick={() => props.onStart(targets)}
         disabled={!canStartTranslation}
         title={startBlockedReason ?? undefined}
@@ -580,11 +609,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
 
   type FilterDef = { key: Filter; label: string; count: number; tone?: "accent" };
   const filterDefs: FilterDef[] = [
-    { key: "all", label: "全部", count: files.length },
-    { key: "run", label: paused ? "停在中途" : "处理中", count: counts.run + counts.pause },
-    { key: "fail", label: "失败", count: counts.fail, tone: "accent" },
-    { key: "done", label: "已完成", count: counts.done },
-    { key: "queue", label: isRunningHere ? "排队" : "未翻译", count: counts.queue },
+    { key: "all", label: l("全部", "All"), count: files.length },
+    { key: "run", label: paused ? l("停在中途", "Paused") : l("处理中", "Processing"), count: counts.run + counts.pause },
+    { key: "fail", label: l("失败", "Failed"), count: counts.fail, tone: "accent" },
+    { key: "done", label: l("已完成", "Done"), count: counts.done },
+    { key: "queue", label: isRunningHere ? l("排队", "Queued") : l("未翻译", "Untranslated"), count: counts.queue },
   ];
   const filters = filterDefs.filter((f) => f.key === "all" || f.count > 0 || f.key === filter);
 
@@ -613,18 +642,18 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         <button
           type="button"
           onClick={props.onBackToLibrary}
-          title="回到作品库"
-          className="-ml-2 flex h-9 flex-none items-center gap-1 rounded-lg px-2 text-sm text-ink2 hover:bg-sunk hover:text-ink"
+          title={l("回到作品库", "Back to Library")}
+          className="-ml-2 flex h-9 flex-none items-center gap-1 whitespace-nowrap rounded-lg px-2 text-sm text-ink2 hover:bg-sunk hover:text-ink"
         >
           <span className="text-lg leading-none">‹</span>
-          作品库
+          {l("作品库", "Library")}
         </button>
         <span className="h-8 w-px flex-none bg-line" />
         <div className="flex min-w-0 flex-col gap-0.5">
           {renaming ? (
             <input
               autoFocus
-              aria-label="作品名"
+              aria-label={l("作品名", "Work title")}
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
               onBlur={commitTitle}
@@ -641,7 +670,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             <button
               type="button"
               onClick={() => setRenaming(true)}
-              title="点击改名"
+              title={l("点击改名", "Click to rename")}
               className="truncate text-left font-serif text-[22px] font-bold hover:text-main"
             >
               {project.title}
@@ -649,7 +678,16 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           )}
           <div className="flex items-center gap-2 text-[13px] text-ink2">
             <span className="truncate">
-              {volumes.length > 1 ? `${volumes.length} 卷` : "单卷"} · {bookTotal} 页 · 导入于 {formatDate(project.createdAt)}
+              {volumes.length > 1
+                ? l("{v} 卷 · {p} 页 · 导入于 {date}", "{v} vols · {p} pages · Imported {date}", {
+                    v: volumes.length,
+                    p: bookTotal,
+                    date: formatDate(project.createdAt),
+                  })
+                : l("单卷 · {p} 页 · 导入于 {date}", bookTotal === 1 ? "1 vol · 1 page · Imported {date}" : "1 vol · {p} pages · Imported {date}", {
+                    p: bookTotal,
+                    date: formatDate(project.createdAt),
+                  })}
             </span>
             <span className="relative flex-none">
               <button
@@ -658,13 +696,13 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                 aria-expanded={addMenuOpen}
                 onClick={() => setAddMenuOpen((open) => !open)}
                 onBlur={() => window.setTimeout(() => setAddMenuOpen(false), 150)}
-                title={jobActive ? "翻译进行中，结束后再添加卷" : "把下一卷加进这部作品"}
-                className="rounded px-1 font-bold text-main hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
+                title={jobActive ? l("翻译进行中，结束后再添加卷", "Translation in progress — wait until it finishes to add volumes") : l("把下一卷加进这部作品", "Add another volume to this work")}
+                className="whitespace-nowrap rounded px-1 font-bold text-main hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
               >
-                ＋ 添加卷
+                {l("＋ 添加卷", "+ Add volume")}
               </button>
               {addMenuOpen && (
-                <span role="menu" className="absolute left-0 top-6 z-30 flex w-44 flex-col rounded-lg border border-line bg-panel py-1 text-sm text-ink shadow-lg">
+                <span role="menu" className="absolute left-0 top-6 z-30 flex w-56 flex-col rounded-lg border border-line bg-panel py-1 text-sm text-ink shadow-lg">
                   <button
                     type="button"
                     role="menuitem"
@@ -673,9 +711,9 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                       setAddMenuOpen(false);
                       appendInput.current?.click();
                     }}
-                    className="px-3 py-2 text-left hover:bg-sunk"
+                    className="whitespace-nowrap px-3 py-2 text-left hover:bg-sunk"
                   >
-                    选择 EPUB、CBZ 或图片…
+                    {l("选择 EPUB、CBZ 或图片…", "Choose EPUB, CBZ, or images…")}
                   </button>
                   <button
                     type="button"
@@ -685,11 +723,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                       setAddMenuOpen(false);
                       appendFolderInput.current?.click();
                     }}
-                    className="px-3 py-2 text-left hover:bg-sunk"
+                    className="whitespace-nowrap px-3 py-2 text-left hover:bg-sunk"
                   >
-                    选择图片文件夹…
+                    {l("选择图片文件夹…", "Choose image folder…")}
                   </button>
-                  <span className="px-3 pb-1.5 pt-1 text-xs leading-snug text-ink2">也可以直接拖进窗口。</span>
+                  <span className="px-3 pb-1.5 pt-1 text-xs leading-snug text-ink2">{l("也可以直接拖进窗口。", "Or drag files right into this window.")}</span>
                 </span>
               )}
             </span>
@@ -699,26 +737,29 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         <button
           type="button"
           onClick={props.onOpenSettings}
-          title={canStartTranslation ? "修改这部作品的翻译参数" : startBlockedReason ?? undefined}
+          title={canStartTranslation ? l("修改这部作品的翻译参数", "Edit translation settings for this work") : startBlockedReason ?? undefined}
           className={`h-[38px] min-w-0 max-w-[38%] truncate rounded-full border px-3.5 text-sm ${
             canStartTranslation ? "border-line bg-bg text-ink hover:border-ink2" : "border-warn bg-warn-soft text-ink"
           }`}
         >
-          {canStartTranslation ? settingsSummary : `需要设置：${blockedLabel(startBlockedReason)}`}
+          {canStartTranslation ? settingsSummary : l("需要设置：{reason}", "Setup needed: {reason}", { reason: blockedLabel(startBlockedReason, l) })}
         </button>
         {runButton}
         <Button
           variant="ghost"
-          title="查看这部作品历次翻译耗时、生效模型与 Token 用量"
+          className="whitespace-nowrap"
+          title={l("查看这部作品历次翻译耗时、生效模型与 Token 用量", "View past run durations, models, and token usage for this work")}
           onClick={() => setRunHistoryState({ open: true, jobId: null })}
         >
-          记录{totalRunCount > 0 ? ` ${totalRunCount}` : ""}
+          {l("记录", "History")}
+          {totalRunCount > 0 ? ` ${totalRunCount}` : ""}
         </Button>
         <Button
           variant={proofIndex !== null ? "primary" : "ghost"}
+          className="whitespace-nowrap"
           aria-pressed={proofIndex !== null}
           disabled={proofIndex === null && counts.done === 0}
-          title={counts.done === 0 ? "还没有翻译完成的页" : "逐页查看译文，点气泡直接改"}
+          title={counts.done === 0 ? l("还没有翻译完成的页", "No finished pages yet") : l("逐页查看译文，点气泡直接改", "Inspect pages and click bubbles to edit")}
           onClick={() => {
             if (proofIndex !== null) {
               setProofIndex(null);
@@ -728,16 +769,17 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             setProofIndex(first >= 0 ? first : 0);
           }}
         >
-          校对
+          {l("校对", "Proofread")}
         </Button>
         <div className="relative">
           <Button
             variant="primary"
+            className="whitespace-nowrap"
             disabled={counts.done === 0 && bookDone === 0}
             aria-expanded={exportOpen}
             onClick={() => setExportOpen((open) => !open)}
           >
-            导出
+            {l("导出", "Export")}
           </Button>
           {exportOpen && (
             <ExportDialog
@@ -837,17 +879,17 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
               </div>
               <div className="text-[26px] font-bold">
                 {counts.done}
-                <span className="text-base font-normal text-ink2"> / {files.length} 页完成</span>
+                <span className="text-base font-normal text-ink2">{l(" / {n} 页完成", " / {n} pages done", { n: files.length })}</span>
               </div>
             </div>
             <div className="flex-1" />
             <div className="text-right text-sm leading-relaxed text-ink2">
-              {eta ? `剩余${eta}` : speed ?? (isRunningHere && !paused ? "正在估算剩余时间" : "")}
+              {eta ? l("剩余{eta}", "{eta} left", { eta }) : speed ?? (isRunningHere && !paused ? l("正在估算剩余时间", "Estimating time left") : "")}
               {(eta || speed) && speed && eta ? ` · ${speed}` : ""}
               {volumes.length > 1 && (
                 <>
                   <br />
-                  全书 {bookDone} / {bookTotal}
+                  {l("全书 {done} / {total}", "Book {done} / {total}", { done: bookDone, total: bookTotal })}
                 </>
               )}
             </div>
@@ -862,18 +904,18 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                     <React.Fragment key={step.stage}>
                       {i > 0 && <span className="text-line">›</span>}
                       <span
-                        className={`rounded-md px-2 py-0.5 ${
+                        className={`whitespace-nowrap rounded-md px-2 py-0.5 ${
                           n > 0 ? "bg-main-soft font-bold text-ink" : "text-ink2/70"
                         }`}
                       >
                         {stepName(step.stage)}
-                        {n > 0 && <span className="ml-1 font-normal text-ink2">{n} 页</span>}
+                        {n > 0 && <span className="ml-1 font-normal text-ink2">{l("{n} 页", "{n}p", { n })}</span>}
                       </span>
                     </React.Fragment>
                   );
                 })}
                 <span className="flex-1" />
-                <span className="text-ink2">排队 {counts.queue} 页</span>
+                <span className="whitespace-nowrap text-ink2">{l("排队 {n} 页", "{n} queued", { n: counts.queue })}</span>
               </div>
               <div className="flex min-w-0 items-center gap-2 text-ink2">
                 <span className="h-2 w-2 flex-none animate-pulse rounded-full bg-main" />
@@ -881,14 +923,20 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                   {download
                     ? download
                     : live.length > 0
-                    ? live.slice(0, 4).map((page) => `第 ${page.index + 1} 页 ${page.step}`).join(" · ") +
-                      (live.length > 4 ? ` 等 ${live.length} 页` : "")
-                    : "正在把页面交给引擎…"}
+                    ? live
+                        .slice(0, 4)
+                        .map((page) => l("第 {n} 页 {step}", "Page {n}: {step}", { n: page.index + 1, step: page.step }))
+                        .join(" · ") +
+                      (live.length > 4 ? l(" 等 {n} 页", " (+{more} more)", { n: live.length, more: live.length - 4 }) : "")
+                    : l("正在把页面交给引擎…", "Sending pages to engine…")}
                 </span>
               </div>
               {warmingUp && !download && (
                 <div className="text-[13px] leading-relaxed text-ink2">
-                  引擎要先把检测、识别、修图模型载入内存，第一页通常要多等几十秒，之后会快很多。
+                  {l(
+                    "引擎要先把检测、识别、修图模型载入内存，第一页通常要多等几十秒，之后会快很多。",
+                    "The engine loads detection, OCR, and inpainting models into memory first — the first page takes a bit longer, then speeds up.",
+                  )}
                 </div>
               )}
             </div>
@@ -908,17 +956,22 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           {taskState === "interrupted" && !jobActive && counts.done < files.length && (
             <Banner
               tone="warn"
-              title="上次翻译中途被中断"
-              body={`已完成的 ${counts.done} 页都保存好了，可以从停下的地方接着翻。`}
+              title={l("上次翻译中途被中断", "Previous run was interrupted")}
+              body={l("已完成的 {n} 页都保存好了，可以从停下的地方接着翻。", "All {n} completed pages are saved — you can pick up right where it left off.", { n: counts.done })}
               actions={
                 <Button
                   variant="primary"
                   size="sm"
+                  className="whitespace-nowrap"
                   onClick={props.onRecoverInterrupted}
                   disabled={!canStartTranslation}
                   title={startBlockedReason ?? undefined}
                 >
-                  继续剩下的 {files.length - counts.done} 页
+                  {l(
+                    "继续剩下的 {n} 页",
+                    files.length - counts.done === 1 ? "Resume remaining page" : "Resume remaining {n} pages",
+                    { n: files.length - counts.done },
+                  )}
                 </Button>
               }
             />
@@ -927,21 +980,23 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           {counts.fail > 0 && (
             <Banner
               tone="accent"
-              title={`${counts.fail} 页翻译失败${
-                errorSummary && errorSummary.primary.category !== "unknown" ? `：${errorSummary.primary.title}` : ""
-              }`}
+              title={
+                errorSummary && errorSummary.primary.category !== "unknown"
+                  ? l("{n} 页翻译失败：{title}", "{n} failed: {title}", { n: counts.fail, title: errorSummary.primary.title })
+                  : l("{n} 页翻译失败", counts.fail === 1 ? "1 page failed" : "{n} pages failed", { n: counts.fail })
+              }
               body={
                 <>
                   {errorSummary && errorSummary.primary.category !== "unknown"
                     ? `${errorSummary.primary.message} ${errorSummary.primary.hint}`
-                    : "其他页不受影响。可以重试失败页，或展开看原始报错。"}{" "}
+                    : l("其他页不受影响。可以重试失败页，或展开看原始报错。", "Other pages are unaffected. Retry the failed pages or expand raw errors below.")}{" "}
                   <button
                     type="button"
                     onClick={() => setErrorDetailsOpen((open) => !open)}
-                    className="text-ink2 underline-offset-2 hover:underline"
+                    className="whitespace-nowrap text-ink2 underline-offset-2 hover:underline"
                     aria-expanded={errorDetailsOpen}
                   >
-                    {errorDetailsOpen ? "收起原始报错 ▴" : "原始报错 ▸"}
+                    {errorDetailsOpen ? l("收起原始报错 ▴", "Hide raw errors ▴") : l("原始报错 ▸", "Raw errors ▸")}
                   </button>
                 </>
               }
@@ -951,20 +1006,21 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                     <Button
                       size="sm"
                       variant="outline"
-                      className="!border-accent-ink !bg-transparent !text-accent-ink"
+                      className="whitespace-nowrap !border-accent-ink !bg-transparent !text-accent-ink"
                       onClick={() => props.onRemediationAction(errorSummary.primary.action!)}
                     >
-                      {errorSummary.primary.actionLabel ?? "去修复"}
+                      {errorSummary.primary.actionLabel ?? l("去修复", "Fix")}
                     </Button>
                   )}
                   <Button
                     size="sm"
                     variant="danger"
+                    className="whitespace-nowrap"
                     onClick={props.onRetryFailed}
                     disabled={jobActive || !canStartTranslation}
                     title={startBlockedReason ?? undefined}
                   >
-                    重试失败页
+                    {l("重试失败页", "Retry Failed")}
                   </Button>
                 </>
               }
@@ -978,10 +1034,10 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                         onClick={() => scrollToPage(file.id)}
                         className="shrink-0 font-bold text-ink hover:underline"
                       >
-                        第 {index + 1} 页
+                        {l("第 {n} 页", "Page {n}", { n: index + 1 })}
                       </button>
                       <span className="truncate font-mono text-ink2" title={status?.error ?? undefined}>
-                        {status?.error || "请求中断"}
+                        {status?.error || l("请求中断", "Request interrupted")}
                       </span>
                     </li>
                   ))}
@@ -995,7 +1051,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
               tone="warn"
               title={notice}
               actions={
-                <button type="button" onClick={onDismissNotice} aria-label="关闭提示" className="px-1 text-ink2 hover:text-ink">
+                <button type="button" onClick={onDismissNotice} aria-label={l("关闭提示", "Dismiss notice")} className="px-1 text-ink2 hover:text-ink">
                   ✕
                 </button>
               }
@@ -1006,21 +1062,22 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
           {files.length > 0 && (
             <div className="flex items-center gap-1.5">
               {filters.map((f) => (
-                <Chip key={f.key} active={filter === f.key} onClick={() => setFilter(f.key)} tone={f.tone}>
+                <Chip key={f.key} active={filter === f.key} onClick={() => setFilter(f.key)} tone={f.tone} className="whitespace-nowrap">
                   {f.label} {f.count}
                 </Chip>
               ))}
               <div className="flex-1" />
               {selectedIds.size > 0 ? (
                 <div className="flex items-center gap-2 text-sm">
-                  <span className="font-bold">
-                    已选 {selectedIds.size} 页
+                  <span className="whitespace-nowrap font-bold">
+                    {l("已选 {n} 页", selectedIds.size === 1 ? "1 selected" : "{n} selected", { n: selectedIds.size })}
                     {selectedDone > 0 && selectedDone < selectedIds.size && (
-                      <span className="font-normal text-ink2"> · 其中 {selectedDone} 页已完成</span>
+                      <span className="font-normal text-ink2">{l(" · 其中 {n} 页已完成", " · {n} done", { n: selectedDone })}</span>
                     )}
                   </span>
                   <Button
                     size="sm"
+                    className="whitespace-nowrap"
                     onClick={() => {
                       props.onStart(files.filter((file) => selectedIds.has(file.id)));
                       clearSelection();
@@ -1029,28 +1086,38 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                     title={
                       startBlockedReason ??
                       (selectedDone === 0
-                        ? "翻译选中的页"
+                        ? l("翻译选中的页", "Translate selected pages")
                         : selectedDone === selectedIds.size
-                        ? "重新翻译选中的页，现在的译文和改动会被替换"
-                        : `翻译选中的页；已完成的 ${selectedDone} 页会重新翻译，现在的译文和改动会被替换`)
+                        ? l("重新翻译选中的页，现在的译文和改动会被替换", "Retranslate selected pages — existing translations and edits will be replaced")
+                        : l(
+                            "翻译选中的页；已完成的 {n} 页会重新翻译，现在的译文和改动会被替换",
+                            "Translate selected pages; {n} completed page(s) will be retranslated, replacing existing edits",
+                            { n: selectedDone },
+                          ))
                     }
                   >
-                    {selectedDone === 0 ? "翻译" : selectedDone === selectedIds.size ? "重翻" : "翻译与重翻"}
+                    {selectedDone === 0
+                      ? l("翻译", "Translate")
+                      : selectedDone === selectedIds.size
+                      ? l("重翻", "Retranslate")
+                      : l("翻译与重翻", "Translate & Retranslate")}
                   </Button>
                   <Button
                     size="sm"
-                    className="!text-accent-ink"
+                    className="whitespace-nowrap !text-accent-ink"
                     disabled={jobActive}
                     onClick={() => setConfirmRemove(true)}
                   >
-                    移除
+                    {l("移除", "Remove")}
                   </Button>
-                  <Button size="sm" variant="quiet" onClick={clearSelection}>
-                    取消
+                  <Button size="sm" variant="quiet" className="whitespace-nowrap" onClick={clearSelection}>
+                    {l("取消", "Cancel")}
                   </Button>
                 </div>
               ) : (
-                <span className="text-[13px] text-ink2">按住 Shift 或 ⌘ 点页面可多选</span>
+                <span className="whitespace-nowrap text-[13px] text-ink2">
+                  {l("按住 Shift 或 ⌘ 点页面可多选", "Hold Shift or ⌘ while clicking to select multiple")}
+                </span>
               )}
             </div>
           )}
@@ -1065,23 +1132,28 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             className="min-h-0 flex-1 overflow-y-auto pb-4"
           >
             {isLoadingPages && files.length === 0 ? (
-              <div className="py-16 text-center text-ink2">正在读取页面…</div>
+              <div className="py-16 text-center text-ink2">{l("正在读取页面…", "Loading pages…")}</div>
             ) : files.length === 0 ? (
               <button
                 type="button"
                 onClick={() => appendInput.current?.click()}
                 className="flex w-full flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed border-line px-6 py-16 text-center text-ink2 hover:border-main"
               >
-                <span className="text-base font-bold text-ink">{volumes.length === 0 ? "这部作品还没有卷" : "这一卷还没有页面"}</span>
+                <span className="text-base font-bold text-ink">
+                  {volumes.length === 0 ? l("这部作品还没有卷", "No volumes in this work yet") : l("这一卷还没有页面", "No pages in this volume yet")}
+                </span>
                 <span className="text-sm">
-                  点这里选择 EPUB、CBZ 或图片，或把文件、整个文件夹拖进来，会作为新卷加入这部作品。一次拖入多卷会按卷号排好。
+                  {l(
+                    "点这里选择 EPUB、CBZ 或图片，或把文件、整个文件夹拖进来，会作为新卷加入这部作品。一次拖入多卷会按卷号排好。",
+                    "Click to choose EPUB, CBZ, or images — or drag files or folders here to add them as volumes. Multiple volumes are sorted automatically.",
+                  )}
                 </span>
               </button>
             ) : visible.length === 0 ? (
               <div className="flex flex-col items-center gap-3 py-16 text-ink2">
-                <span>这个筛选下没有页面</span>
+                <span>{l("这个筛选下没有页面", "No pages match this filter")}</span>
                 <Button size="sm" onClick={() => setFilter("all")}>
-                  显示全部
+                  {l("显示全部", "Show all")}
                 </Button>
               </div>
             ) : (
@@ -1117,7 +1189,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
       </div>
       {dropping && (
         <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-main bg-main-soft/90 text-lg font-bold text-ink">
-          松手，作为新卷加入「{project.title}」
+          {l("松手，作为新卷加入「{title}」", 'Drop to add as new volume to "{title}"', { title: project.title })}
         </div>
       )}
       {confirmRemove && (
@@ -1152,16 +1224,19 @@ const RemoveDialog: React.FC<{ count: number; onConfirm: () => void; onCancel: (
   count,
   onConfirm,
   onCancel,
-}) => (
-  <ConfirmDialog
-    title={`从这一卷移除 ${count} 页？`}
-    body="会删除这些页的原图和译图，移除后不能恢复。"
-    confirmLabel="移除"
-    danger
-    onConfirm={onConfirm}
-    onCancel={onCancel}
-  />
-);
+}) => {
+  const { l } = useI18n();
+  return (
+    <ConfirmDialog
+      title={l("从这一卷移除 {n} 页？", count === 1 ? "Remove 1 page from this volume?" : "Remove {n} pages from this volume?", { n: count })}
+      body={l("会删除这些页的原图和译图，移除后不能恢复。", "This permanently deletes the original and translated images for these pages.")}
+      confirmLabel={l("移除", "Remove")}
+      danger
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
+  );
+};
 
 const Banner: React.FC<{
   tone: "accent" | "warn";

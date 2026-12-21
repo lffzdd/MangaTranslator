@@ -2,6 +2,7 @@ import type { BackendState } from "@/utils/backend";
 import type { ComicProject, ComicProjectPage, ProjectVolume, CredentialHandle } from "@/types";
 import type { components } from "./schema";
 import { getBlobUrl } from "@/utils/blobUrlCache";
+import { L } from "@/i18n";
 
 export type ReadyBackend = Extract<BackendState, { status: "ready" }>;
 
@@ -192,7 +193,7 @@ export async function streamJobEvents(
         headers: { ...headers(backend), ...(lastEventId ? { "Last-Event-ID": String(lastEventId) } : {}) },
         signal,
       }));
-      if (!response.body) throw new Error("任务事件流不可读");
+      if (!response.body) throw new Error(L("任务事件流不可读", "Job event stream is unreadable"));
       reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -220,7 +221,7 @@ export async function streamJobEvents(
         throw error;
       }
       if (attempts >= maxAttempts) {
-        throw error instanceof Error ? error : new Error("任务事件流多次断开");
+        throw error instanceof Error ? error : new Error(L("任务事件流多次断开", "Job event stream disconnected repeatedly"));
       }
     } finally {
       if (reader) {
@@ -231,7 +232,7 @@ export async function streamJobEvents(
     }
     if (signal.aborted) return;
     attempts += 1;
-    if (attempts > maxAttempts) throw new Error("任务事件流多次断开");
+    if (attempts > maxAttempts) throw new Error(L("任务事件流多次断开", "Job event stream disconnected repeatedly"));
     const backoffMs = Math.min(4000, 250 * 2 ** (attempts - 1));
     await new Promise((resolve) => globalThis.setTimeout(resolve, backoffMs));
   }

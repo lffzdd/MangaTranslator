@@ -28,6 +28,7 @@ import { fetchSystemLoad, gb, memoryTight, releaseEngineMemory, type RunEnv, typ
 import { MAX_BENCH_RUNS, averageSteps, deleteBenchRuns, loadBenchPicture, loadBenchRuns, saveBenchPicture, saveBenchRun, shrinkPicture, type BenchPage, type BenchRun } from "@/utils/benchRuns";
 import { duration, type PageStep } from "./benchmarkTiming";
 import { ChangeList, RunCard, RunView, RunCompare, PageLightbox } from "./BenchmarkResults";
+import { L, useI18n } from "@/i18n";
 
 /** A page the run should open in 单页对比, with the run's settings. */
 export interface OpenInSingle {
@@ -70,6 +71,7 @@ interface Source {
 }
 
 export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, projects, activeProjectId, onOpenInSingle }) => {
+  const { l, locale } = useI18n();
   // Shared by both lab tabs, so switching tabs keeps the same layout.
   const column = useResizablePanel({ storageKey: "manga_studio_lab_column", defaultWidth: 340, min: 280, max: 560, edge: "right" });
   const { currentSettings, activeKeyProfileId, setMaxConcurrency, setVramProfile, cliRuntimeStatus, refreshCliRuntimeStatus } = useSettings();
@@ -126,19 +128,19 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
   }, [selectedProjectId, selectedVolumeId]);
 
   const range = useMemo(() => {
-    if (samplePreset === "all") return { start: 0, end: allPages.length, scope: selectedVolumeId ? "全卷" : "全部页" };
+    if (samplePreset === "all") return { start: 0, end: allPages.length, scope: selectedVolumeId ? l("全卷", "Full volume") : l("全部页", "All pages") };
     if (samplePreset === "custom") {
       const parts = customRange.split(/[-–~]/).map((s) => parseInt(s.trim(), 10));
       if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1]) && parts[1] >= parts[0]) {
         const start = Math.max(0, parts[0] - 1);
         const end = Math.min(allPages.length, parts[1]);
-        return { start, end, scope: `第 ${start + 1}–${end} 页` };
+        return { start, end, scope: l("第 {a}–{b} 页", "Pages {a}–{b}", { a: start + 1, b: end }) };
       }
-      return { start: 0, end: Math.min(20, allPages.length), scope: "前 20 页" };
+      return { start: 0, end: Math.min(20, allPages.length), scope: l("前 20 页", "First 20 pages") };
     }
     const count = parseInt(samplePreset, 10);
-    return { start: 0, end: Math.min(count, allPages.length), scope: `前 ${count} 页` };
-  }, [allPages.length, samplePreset, customRange, selectedVolumeId]);
+    return { start: 0, end: Math.min(count, allPages.length), scope: l("前 {n} 页", "First {n} pages", { n: count }) };
+  }, [allPages.length, samplePreset, customRange, selectedVolumeId, l]);
   const targetPages = useMemo(() => allPages.slice(range.start, range.end), [allPages, range]);
 
   // ---- Which settings ----------------------------------------------------
@@ -148,7 +150,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     window.addEventListener(USER_PRESETS_CHANGED_EVENT, reload);
     return () => window.removeEventListener(USER_PRESETS_CHANGED_EVENT, reload);
   }, []);
-  const [labVersions, setLabVersions] = useState<Source[]>([]);
+  const [labVersions, setLabVersions] = useState<Array<{ id: string; pageName?: string; version?: number; settings: TranslationSettings }>>([]);
   useEffect(() => {
     void loadLabTrials()
       .then((trials) =>
@@ -159,8 +161,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
             return [
               {
                 id: `version:${trial.id}`,
-                label: `${meta.page?.name ?? "一页"} · 第 ${meta.version ?? "?"} 版`,
-                hint: "单页对比",
+                pageName: meta.page?.name,
+                version: meta.version,
                 settings: meta.settings,
               },
             ];
@@ -178,7 +180,11 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
   );
   const sources = useMemo<Source[]>(
     () => [
-      { id: "work", label: `作品「${project?.title ?? "未选"}」现在的参数`, settings: workSettings },
+      {
+        id: "work",
+        label: l("作品「{title}」现在的参数", "Current settings for \"{title}\"", { title: project?.title ?? l("未选", "None") }),
+        settings: workSettings,
+      },
       ...[...BUILTIN_PRESETS, ...userPresets].map((preset) => {
         const merged: TranslationSettings = {
           ...workSettings,
@@ -191,16 +197,18 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
         return {
           id: `preset:${preset.id}`,
           label: preset.name,
-          hint: "预设",
+          hint: l("预设", "Preset"),
           settings: merged,
         };
       }),
       ...labVersions.map((v) => ({
-        ...v,
+        id: v.id,
+        label: l("{page} · 第 {v} 版", "{page} · v{v}", { page: v.pageName ?? l("一页", "Page"), v: v.version ?? "?" }),
+        hint: l("单页对比", "Single-Page Lab"),
         settings: { ...workSettings, ...v.settings, activeKeyProfileId: workSettings.activeKeyProfileId },
       })),
     ],
-    [project?.title, workSettings, userPresets, labVersions],
+    [project?.title, workSettings, userPresets, labVersions, l],
   );
   const [sourceId, setSourceId] = useState("work");
   const source = sources.find((s) => s.id === sourceId) ?? sources[0];
@@ -211,7 +219,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     setTrialCredential(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceId, selectedProjectId, labVersions.length]);
-  const changes = useMemo(() => describeChanges(trial, source.settings), [trial, source]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const changes = useMemo(() => describeChanges(trial, source.settings), [trial, source, locale]);
   const changed = useMemo(() => changedKeys(trial, source.settings), [trial, source]);
 
   useEffect(() => {
@@ -233,7 +242,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
   const credentialHandle = credentialFor(trialCredential, trial.translator);
   const readiness = getTranslationReadiness(trial.pipelineMode ?? "translate", trial.translator, credentialHandle, trial.llmModel ?? "", {
     requireModel: false,
-    locationLabel: "左侧参数",
+    locationLabel: l("左侧参数", "Left settings panel"),
     cliStatus: isExternalCliProvider(trial.translator) ? cliRuntimeStatus[trial.translator] ?? null : null,
   });
 
@@ -444,7 +453,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
           } else if (event.phase === "failed") {
             update((run) => ({
               ...run,
-              pages: run.pages.map((p) => (p.index === index ? { ...p, error: event.error || "这一页失败了" } : p)),
+              pages: run.pages.map((p) => (p.index === index ? { ...p, error: event.error || L("这一页失败了", "This page failed") } : p)),
             }));
           } else {
             current.started.add(index);
@@ -502,7 +511,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     const timer = window.setInterval(check, 10000);
     return () => window.clearInterval(timer);
   }, [isRunning, backend]);
-  const estimate = useMemo(() => estimateMs(runs, trial, targetPages.length, KNOB_KEYS), [runs, trial, targetPages.length]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const estimate = useMemo(() => estimateMs(runs, trial, targetPages.length, KNOB_KEYS), [runs, trial, targetPages.length, locale]);
 
   // ---- What the center shows ----------------------------------------------
   const shown: BenchRun | null =
@@ -525,7 +535,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     return { machine, work, workNow, workPatch: pick(workKeys), machinePatch: pick(machineKeys) };
     // applyNotice re-reads after applying.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shown, currentSettings, applyNotice]);
+  }, [shown, currentSettings, applyNotice, locale]);
   const applyShown = () => {
     if (!shown || !applyPlan) return;
     if (applyPlan.machine.length > 0) {
@@ -534,7 +544,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     }
     if (applyPlan.work.length > 0) saveProjectSettings(shown.projectId, { ...applyPlan.workNow, ...applyPlan.workPatch });
     setApplyOpen(false);
-    setApplyNotice(`已用第 ${shown.number} 次的设置。`);
+    setApplyNotice(l("已用第 {n} 次的设置。", "Applied settings from Run #{n}.", { n: shown.number }));
   };
   useEffect(() => setApplyNotice(null), [selectedRunId]);
 
@@ -564,7 +574,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
       const res = await fetch(`${backend.baseUrl}/v1/benchmark/diagnose`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(backend.nonce ? { "X-Manga-Translator-Nonce": backend.nonce } : {}) },
-        body: JSON.stringify({ metrics, credentialHandle: credentialHandle ?? undefined, translator: run.settings.translator }),
+        body: JSON.stringify({ metrics, credentialHandle: credentialHandle ?? undefined, translator: run.settings.translator, locale }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setDiagnosis({ open: true, loading: false, result: await res.json() });
@@ -575,7 +585,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
         result: {
           status: "error",
           provider: "heuristic",
-          report: `没拿到建议：${err instanceof Error ? err.message : String(err)}`,
+          report: L("没拿到建议：{err}", "Could not get diagnosis: {err}", { err: err instanceof Error ? err.message : String(err) }),
           recommendedPatch: {},
         },
       });
@@ -603,7 +613,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     onOpenInSingle?.({
       page: { projectId: run.projectId, volumeId: page.volumeId ?? undefined, pageId: page.pageId, name: page.name },
       settings: run.settings,
-      settingsName: `跑分第 ${run.number} 次的参数`,
+      settingsName: l("跑分第 {n} 次的参数", "Benchmark Run #{n} Settings", { n: run.number }),
     });
 
   // ---- Layout ---------------------------------------------------------------
@@ -614,34 +624,42 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
     >
       {/* Left: which pages, which settings */}
       <div className="relative row-span-3 grid min-h-0 grid-rows-subgrid overflow-hidden border-r border-line bg-panel">
-        <ResizeEdge {...column.edgeProps} inside label="调整左栏宽度" />
+        <ResizeEdge {...column.edgeProps} inside label={l("调整左栏宽度", "Resize left panel")} />
         <div className="flex min-w-0 items-baseline gap-2 border-b border-line px-4 py-2">
-          <h2 className="m-0 shrink-0 self-center text-[15px] font-bold text-ink">多页跑分</h2>
-          <p className="m-0 min-w-0 self-center truncate text-[13px] text-ink2">连续跑一批页，看多快、哪一步慢、成品好不好</p>
+          <h2 className="m-0 shrink-0 self-center text-[15px] font-bold text-ink">{l("多页跑分", "Batch Benchmark")}</h2>
+          <p className="m-0 min-w-0 self-center truncate text-[13px] text-ink2">
+            {l("连续跑一批页，看多快、哪一步慢、成品好不好", "Run a batch of pages to measure speed, bottlenecks, and quality")}
+          </p>
         </div>
 
         <div className="min-h-0 overflow-y-auto">
           <div className="space-y-2.5 border-b border-line px-4 py-3.5">
-            <div className="text-[13px] font-bold text-ink">1　跑哪些页</div>
+            <div className="text-[13px] font-bold text-ink">{l("1　跑哪些页", "1 Pages to Test")}</div>
             <div className="space-y-1.5">
               <Select
                 size="sm"
-                aria-label="作品"
+                aria-label={l("作品", "Project")}
                 value={selectedProjectId}
                 onChange={setSelectedProjectId}
                 disabled={isRunning}
-                options={projects.map((p) => ({ value: p.id, label: `${p.title}（${p.pageCount || 0} 页）` }))}
+                options={projects.map((p) => ({
+                  value: p.id,
+                  label: l("{title}（{n} 页）", "{title} ({n} pages)", { title: p.title, n: p.pageCount || 0 }),
+                }))}
               />
               {projectVolumes.length > 1 && (
                 <Select
                   size="sm"
-                  aria-label="卷"
+                  aria-label={l("卷", "Volume")}
                   value={selectedVolumeId}
                   onChange={setSelectedVolumeId}
                   disabled={isRunning}
                   options={[
-                    { value: "", label: `全部卷（${project?.pageCount || 0} 页）` },
-                    ...projectVolumes.map((vol, idx) => ({ value: vol.id, label: `${volumeLabel(vol.name, idx)}（${vol.pageCount} 页）` })),
+                    { value: "", label: l("全部卷（{n} 页）", "All Volumes ({n} pages)", { n: project?.pageCount || 0 }) },
+                    ...projectVolumes.map((vol, idx) => ({
+                      value: vol.id,
+                      label: l("{name}（{n} 页）", "{name} ({n} pages)", { name: volumeLabel(vol.name, idx), n: vol.pageCount }),
+                    })),
                   ]}
                 />
               )}
@@ -657,14 +675,20 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
                     samplePreset === preset ? "bg-main-soft font-bold text-main" : "text-ink2 hover:bg-line/60 hover:text-ink"
                   }`}
                 >
-                  {preset === "all" ? (selectedVolumeId ? "全卷" : "全部") : preset === "custom" ? "自己选" : `前 ${preset} 页`}
+                  {preset === "all"
+                    ? selectedVolumeId
+                      ? l("全卷", "Volume")
+                      : l("全部", "All")
+                    : preset === "custom"
+                      ? l("自己选", "Custom")
+                      : l("前 {n} 页", "First {n}", { n: preset })}
                 </button>
               ))}
             </div>
             {samplePreset === "custom" && (
               <input
                 type="text"
-                placeholder="例如 1-50"
+                placeholder={l("例如 1-50", "e.g. 1-50")}
                 value={customRange}
                 onChange={(e) => setCustomRange(e.target.value)}
                 disabled={isRunning}
@@ -672,26 +696,35 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
               />
             )}
             <p className="m-0 text-xs text-ink2">
-              共 {allPages.length} 页，这次跑 {targetPages.length} 页（{range.scope}）
+              {l("共 {total} 页，这次跑 {count} 页（{scope}）", "{total} pages total · running {count} ({scope})", {
+                total: allPages.length,
+                count: targetPages.length,
+                scope: range.scope,
+              })}
             </p>
           </div>
 
           <div className="space-y-2.5 border-b border-line px-4 py-3.5">
-            <div className="text-[13px] font-bold text-ink">2　用哪套参数</div>
+            <div className="text-[13px] font-bold text-ink">{l("2　用哪套参数", "2 Base Settings")}</div>
             <Select
               size="sm"
-              aria-label="用哪套参数"
+              aria-label={l("用哪套参数", "Base settings")}
               value={source.id}
               onChange={setSourceId}
               disabled={isRunning}
               options={sources.map((s) => ({ value: s.id, label: s.label, hint: s.hint }))}
             />
-            <p className="m-0 text-xs leading-relaxed text-ink2">在单页对比里调好的版本，也可以拿来这里跑一批页，看换了页还行不行。</p>
+            <p className="m-0 text-xs leading-relaxed text-ink2">
+              {l(
+                "在单页对比里调好的版本，也可以拿来这里跑一批页，看换了页还行不行。",
+                "Versions tuned in Single-Page Lab can also be tested here across a batch of pages.",
+              )}
+            </p>
           </div>
 
           <div className="space-y-3 px-4 py-3.5">
             <div className="flex items-baseline justify-between gap-2">
-              <div className="text-[13px] font-bold text-ink">3　影响速度的设置</div>
+              <div className="text-[13px] font-bold text-ink">{l("3　影响速度的设置", "3 Speed Settings")}</div>
               {changes.length > 0 && (
                 <button
                   type="button"
@@ -699,11 +732,13 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
                   onClick={() => setTrial({ ...source.settings })}
                   className="text-xs text-ink2 hover:text-ink"
                 >
-                  全部还原
+                  {l("全部还原", "Reset all")}
                 </button>
               )}
             </div>
-            <p className="m-0 -mt-1.5 text-xs text-ink2">只对这次跑分有效，不会改作品和本机的设置。</p>
+            <p className="m-0 -mt-1.5 text-xs text-ink2">
+              {l("只对这次跑分有效，不会改作品和本机的设置。", "Applies to this benchmark only; project and machine settings stay unchanged.")}
+            </p>
             {KNOB_ROWS.filter((row) => !row.visible || row.visible(trial)).map((row) => (
               <React.Fragment key={row.key}>
                 <SettingRowControl
@@ -768,7 +803,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-2.5 text-[13px] font-semibold text-white shadow-xs hover:bg-accent/90"
             >
               <Icon icon="carbon:stop-filled" className="h-4 w-4" />
-              停下第 {live?.run.number} 次
+              {l("停下第 {n} 次", "Stop Run #{n}", { n: live?.run.number ?? "" })}
             </button>
           ) : (
             <button
@@ -778,36 +813,58 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-main py-2.5 text-[13px] font-semibold text-on-main shadow-xs hover:bg-main/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Icon icon="carbon:play-filled-alt" className="h-4 w-4" />
-              跑第 {nextNumber} 次 · {targetPages.length} 页{changes.length > 0 ? ` · 改了 ${changes.length} 项` : ""}
+              {changes.length > 0
+                ? l("跑第 {n} 次 · {pages} 页 · 改了 {c} 项", "Run #{n} · {pages} pages · {c} changed", {
+                    n: nextNumber,
+                    pages: targetPages.length,
+                    c: changes.length,
+                  })
+                : l("跑第 {n} 次 · {pages} 页", "Run #{n} · {pages} pages", { n: nextNumber, pages: targetPages.length })}
             </button>
           )}
           {!isRunning && targetPages.length > 0 && (
             <div className="space-y-1.5 text-xs leading-relaxed">
               <div className="text-ink2">
                 {estimate ? (
-                  <>
-                    预计 <strong className="text-ink tabular-nums">{duration(estimate.ms)}</strong> 左右，{estimate.basis}。
-                  </>
+                  locale === "en" ? (
+                    <>
+                      Est. ~<strong className="text-ink tabular-nums">{duration(estimate.ms)}</strong> ({estimate.basis}).{" "}
+                    </>
+                  ) : (
+                    <>
+                      预计 <strong className="text-ink tabular-nums">{duration(estimate.ms)}</strong> 左右，{estimate.basis}。
+                    </>
+                  )
                 ) : (
-                  "第一次跑这组设置，跑完才知道要多久。"
+                  l("第一次跑这组设置，跑完才知道要多久。", "First run with these settings—timing will be known after completion. ")
                 )}
-                开跑前会先用 1 页预热、载入模型，这一页不算成绩。
+                {l("开跑前会先用 1 页预热、载入模型，这一页不算成绩。", "Runs 1 warm-up page first to load models (excluded from timing).")}
               </div>
               {memoryTight(idleLoad) && (
                 <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-warn">
-                  现在内存紧张（可用 {gb(idleLoad?.memoryAvailable ?? null)}，交换空间 {gb(idleLoad?.swapUsed ?? null, 0)}
-                  ），跑出来会偏慢，和别的次数比不准。建议先关掉用不着的程序。
+                  {l(
+                    "现在内存紧张（可用 {avail}，交换空间 {swap}），跑出来会偏慢，和别的次数比不准。建议先关掉用不着的程序。",
+                    "Memory is tight ({avail} free, {swap} swap). Results may be slower and less comparable—consider closing unused apps.",
+                    { avail: gb(idleLoad?.memoryAvailable ?? null), swap: gb(idleLoad?.swapUsed ?? null, 0) },
+                  )}
                 </div>
               )}
               {idleLoad?.lowPower && (
-                <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-warn">开着低电量模式，会明显变慢。</div>
+                <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-warn">
+                  {l("开着低电量模式，会明显变慢。", "Low Power Mode is enabled, which significantly slows down runs.")}
+                </div>
               )}
             </div>
           )}
           {!readiness.canStart && readiness.blockedReason && (
             <div className="rounded-lg border border-warn/30 bg-warn-soft p-2 text-xs leading-relaxed text-warn">
               {readiness.blockedReason}
-              <span className="block text-ink2">只想测本机有多快，可以把翻译服务换成「仅涂白（不翻译填字）」。</span>
+              <span className="block text-ink2">
+                {l(
+                  "只想测本机有多快，可以把翻译服务换成「仅涂白（不翻译填字）」。",
+                  "To benchmark local hardware only, switch the translator to \"Clean Only (No Translation)\".",
+                )}
+              </span>
             </div>
           )}
         </div>
@@ -818,21 +875,21 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
         <div className="relative flex min-w-0 items-center gap-2 border-b border-line bg-panel px-4 py-2 text-[13px]">
           {shown ? (
             <>
-              <strong className="shrink-0 text-ink">第 {shown.number} 次</strong>
+              <strong className="shrink-0 text-ink">{l("第 {n} 次", "Run #{n}", { n: shown.number })}</strong>
               <span className="min-w-0 truncate text-ink2">
                 {shown.projectTitle} · {shown.scope}
               </span>
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                <span className="text-ink2">和</span>
+                <span className="text-ink2">{l("和", "vs.")}</span>
                 <div className="w-[120px]">
                   <Select
                     size="sm"
-                    aria-label="和哪一次比"
+                    aria-label={l("和哪一次比", "Compare with run")}
                     value={compared?.id ?? ""}
                     onChange={(id) => setCompareRunId(id || null)}
                     options={[
-                      { value: "", label: "不比" },
-                      ...runs.filter((r) => r.id !== shown.id).map((r) => ({ value: r.id, label: `第 ${r.number} 次` })),
+                      { value: "", label: l("不比", "None") },
+                      ...runs.filter((r) => r.id !== shown.id).map((r) => ({ value: r.id, label: l("第 {n} 次", "Run #{n}", { n: r.number }) })),
                     ]}
                   />
                 </div>
@@ -842,33 +899,42 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
                     onClick={() => setApplyOpen((v) => !v)}
                     className="rounded-md px-2 py-1 font-semibold text-main hover:bg-main-soft"
                   >
-                    用这组设置
+                    {l("用这组设置", "Apply Settings")}
                   </button>
                 )}
               </div>
               {applyOpen && applyPlan && (
                 <div className="absolute right-3 top-full z-20 mt-1 w-[340px] space-y-2.5 rounded-xl border border-line bg-panel p-3.5 text-[13px] shadow-lg">
                   {applyPlan.machine.length === 0 && applyPlan.work.length === 0 ? (
-                    <p className="m-0 text-ink2">第 {shown.number} 次的设置和现在的一样，不用改。</p>
+                    <p className="m-0 text-ink2">
+                      {l("第 {n} 次的设置和现在的一样，不用改。", "Run #{n} already matches your current settings.", { n: shown.number })}
+                    </p>
                   ) : (
                     <>
-                      {applyPlan.machine.length > 0 && <ChangeList title="本机（所有作品）" changes={applyPlan.machine} />}
-                      {applyPlan.work.length > 0 && <ChangeList title={`作品「${shown.projectTitle}」`} changes={applyPlan.work} />}
-                      <p className="m-0 text-xs text-ink2">翻译服务和模型不会改。</p>
+                      {applyPlan.machine.length > 0 && (
+                        <ChangeList title={l("本机（所有作品）", "This Machine (All Projects)")} changes={applyPlan.machine} />
+                      )}
+                      {applyPlan.work.length > 0 && (
+                        <ChangeList
+                          title={l("作品「{title}」", "Project \"{title}\"", { title: shown.projectTitle })}
+                          changes={applyPlan.work}
+                        />
+                      )}
+                      <p className="m-0 text-xs text-ink2">{l("翻译服务和模型不会改。", "Translator provider and model will not be changed.")}</p>
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setApplyOpen(false)}
                           className="rounded-md px-2.5 py-1 text-ink2 hover:bg-line/60"
                         >
-                          先不改
+                          {l("先不改", "Cancel")}
                         </button>
                         <button
                           type="button"
                           onClick={applyShown}
                           className="rounded-md bg-main px-2.5 py-1 font-semibold text-on-main hover:bg-main/90"
                         >
-                          改
+                          {l("改", "Apply")}
                         </button>
                       </div>
                     </>
@@ -877,7 +943,7 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
               )}
             </>
           ) : (
-            <span className="text-ink2">还没有跑过</span>
+            <span className="text-ink2">{l("还没有跑过", "No runs yet")}</span>
           )}
         </div>
 
@@ -891,7 +957,10 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
           {!shown ? (
             <div className="mx-auto mt-16 max-w-md text-center text-[13px] leading-relaxed text-ink2">
               <Icon icon="carbon:meter-alt" className="mx-auto mb-3 h-8 w-8 text-line" />
-              选好页和参数，点左下角开始。跑完这里会显示：一共用了多久、平均每页多久、每一步各占多少、最慢的几页，以及每一页的成品。
+              {l(
+                "选好页和参数，点左下角开始。跑完这里会显示：一共用了多久、平均每页多久、每一步各占多少、最慢的几页，以及每一页的成品。",
+                "Choose pages and settings, then click Run on the bottom left. You'll see total time, time per page, step breakdown, slowest pages, and every finished page.",
+              )}
             </div>
           ) : compared ? (
             <RunCompare a={compared} b={shown} />
@@ -918,10 +987,12 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
             <>
               <span className="h-2 w-2 flex-none rounded-full bg-main" />
               <span className="min-w-0 truncate text-ink2" title={shown.sourceName}>
-                参数来自「{shown.sourceName}」
                 {shown.changes.length > 0
-                  ? ` · 改了 ${shown.changes.map((c) => `${c.label} ${c.from} → ${c.to}`).join("、")}`
-                  : " · 没有改动"}
+                  ? l("参数来自「{src}」 · 改了 {list}", "From \"{src}\" · Changed {list}", {
+                      src: shown.sourceName,
+                      list: shown.changes.map((c) => `${c.label} ${c.from} → ${c.to}`).join(l("、", ", ")),
+                    })
+                  : l("参数来自「{src}」 · 没有改动", "From \"{src}\" · Unchanged", { src: shown.sourceName })}
               </span>
             </>
           )}
@@ -932,7 +1003,8 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
       <div className="row-span-3 grid min-h-0 grid-rows-subgrid overflow-hidden border-l border-line bg-panel">
         <div className="flex items-center justify-between border-b border-line px-4 py-2">
           <div className="text-[13px] font-bold text-ink">
-            跑过的{runs.length > 0 && <span className="ml-1 font-normal text-ink2">{runs.length}</span>}
+            {l("跑过的", "Runs")}
+            {runs.length > 0 && <span className="ml-1 font-normal text-ink2">{runs.length}</span>}
           </div>
         </div>
         <div className="min-h-0 space-y-2.5 overflow-y-auto p-3">
@@ -960,10 +1032,14 @@ export const BatchBenchmarkLab: React.FC<BatchBenchmarkLabProps> = ({ backend, p
               }}
             />
           ))}
-          {runs.length === 0 && !live && <p className="px-1 text-[13px] text-ink2">每跑一次，这里多一条记录。</p>}
+          {runs.length === 0 && !live && <p className="px-1 text-[13px] text-ink2">{l("每跑一次，这里多一条记录。", "Completed runs appear here.")}</p>}
         </div>
         <div className="border-t border-line bg-sunk px-4 py-3 text-xs leading-relaxed text-ink2">
-          保留最近 {MAX_BENCH_RUNS} 次。选一次，在上方「和」里挑另一次，就能并排比。
+          {l(
+            "保留最近 {n} 次。选一次，在上方「和」里挑另一次，就能并排比。",
+            "Keeps the last {n} runs. Select one and pick another in \"vs.\" above to compare side by side.",
+            { n: MAX_BENCH_RUNS },
+          )}
         </div>
       </div>
 

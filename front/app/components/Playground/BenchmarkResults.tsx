@@ -8,6 +8,7 @@ import { suggestFor, type Suggestion } from "@/utils/benchAdvice";
 import { envDifferences, gb, NOISE_RATIO, runWasTight, type RunEnv } from "@/utils/machine";
 import { averageSteps, perPageMs, type BenchPage, type BenchRun } from "@/utils/benchRuns";
 import { duration, phaseName, remainingMs, slowestStep, stepName, SLOW_STEP_MS, type PageStep } from "./benchmarkTiming";
+import { useI18n } from "@/i18n";
 
 export const ChangeList: React.FC<{ title: string; changes: SettingChange[] }> = ({ title, changes }) => (
   <div>
@@ -35,6 +36,7 @@ export const RunCard: React.FC<{
   onStop?: () => void;
   onDelete?: () => void;
 }> = ({ run, selected, comparing, live, onSelect, onStop, onDelete }) => {
+  const { l } = useI18n();
   const done = run.pages.filter((p) => p.durationMs != null && !p.error).length;
   const failed = run.pages.filter((p) => p.error).length;
   const per = perPageMs(run);
@@ -47,17 +49,22 @@ export const RunCard: React.FC<{
     >
       <div className="flex items-center gap-2 text-[13px]">
         <span className="min-w-0 flex-1 truncate font-bold text-ink">
-          第 {run.number} 次{comparing && <span className="ml-1.5 rounded bg-line px-1 py-px text-[11px] font-medium text-ink2">对比</span>}
+          {l("第 {n} 次", "Run #{n}", { n: run.number })}
+          {comparing && (
+            <span className="ml-1.5 rounded bg-line px-1 py-px text-[11px] font-medium text-ink2">{l("对比", "Comparing")}</span>
+          )}
         </span>
         {live ? (
-          <span className="text-xs font-semibold text-main">跑分中</span>
+          <span className="text-xs font-semibold text-main">{l("跑分中", "Running")}</span>
         ) : (
-          <span className="text-xs font-semibold tabular-nums text-main">{per ? `每页 ${duration(per)}` : "—"}</span>
+          <span className="text-xs font-semibold tabular-nums text-main">
+            {per ? l("每页 {d}", "{d}/page", { d: duration(per) }) : "—"}
+          </span>
         )}
         {onDelete && !live && (
           <button
             type="button"
-            aria-label={`删掉第 ${run.number} 次`}
+            aria-label={l("删掉第 {n} 次", "Delete Run #{n}", { n: run.number })}
             onClick={(e) => {
               e.stopPropagation();
               onDelete();
@@ -70,7 +77,7 @@ export const RunCard: React.FC<{
       </div>
       <div className="text-xs text-ink2">
         {run.projectTitle} · {run.scope}
-        {!live && ` · 共 ${duration(run.wallMs)}`}
+        {!live ? l(" · 共 {d}", " · {d} total", { d: duration(run.wallMs) }) : ""}
       </div>
       {run.changes.length > 0 && (
         <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
@@ -92,10 +99,14 @@ export const RunCard: React.FC<{
           </div>
           <div className="flex items-center justify-between gap-2 text-xs text-ink2">
             <span className="tabular-nums">
-              做完 {done + failed}/{run.total} 页 · {duration(live.elapsed)}
+              {l("做完 {done}/{total} 页 · {elapsed}", "{done}/{total} pages · {elapsed}", {
+                done: done + failed,
+                total: run.total,
+                elapsed: duration(live.elapsed),
+              })}
               {(() => {
                 const left = remainingMs(live.elapsed, done + failed, run.total);
-                return left != null ? ` · 约还要 ${duration(left)}` : "";
+                return left != null ? l(" · 约还要 {d}", " · ~{d} left", { d: duration(left) }) : "";
               })()}
             </span>
             {onStop && (
@@ -107,12 +118,14 @@ export const RunCard: React.FC<{
                 }}
                 className="rounded px-1.5 py-0.5 font-semibold text-accent-ink hover:bg-accent/10"
               >
-                停下
+                {l("停下", "Stop")}
               </button>
             )}
           </div>
           {live.warming ? (
-            <div className="text-xs text-ink2">先跑 1 页预热，把模型载入，不算成绩…</div>
+            <div className="text-xs text-ink2">
+              {l("先跑 1 页预热，把模型载入，不算成绩…", "Warming up 1 page to load models (not timed)…")}
+            </div>
           ) : live.steps.size > 0 ? (
             <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
               {[...live.steps.entries()]
@@ -122,26 +135,30 @@ export const RunCard: React.FC<{
                   const slow = ms > SLOW_STEP_MS;
                   return (
                     <li key={index} className={`flex gap-1.5 tabular-nums ${slow ? "font-semibold text-warn" : "text-ink2"}`}>
-                      <span className="shrink-0 text-ink">第 {run.pages[index]?.pageNumber} 页</span>
+                      <span className="shrink-0 text-ink">{l("第 {n} 页", "Page {n}", { n: run.pages[index]?.pageNumber ?? "" })}</span>
                       <span className="min-w-0 flex-1 truncate">{stepName(step.stage)}</span>
-                      <span className="shrink-0">{slow ? `已等 ${duration(ms)}` : duration(ms)}</span>
+                      <span className="shrink-0">{slow ? l("已等 {d}", "waiting {d}", { d: duration(ms) }) : duration(ms)}</span>
                     </li>
                   );
                 })}
             </ul>
           ) : (
-            done + failed === 0 && <div className="text-xs text-ink2">正在开始…</div>
+            done + failed === 0 && <div className="text-xs text-ink2">{l("正在开始…", "Starting…")}</div>
           )}
         </div>
       ) : (
         <>
           {run.state === "stopped" && (
             <div className="text-xs font-semibold text-warn">
-              停在 {done + failed}/{run.total} 页
+              {l("停在 {done}/{total} 页", "Stopped at {done}/{total} pages", { done: done + failed, total: run.total })}
             </div>
           )}
-          {run.state === "failed" && <div className="truncate text-xs font-semibold text-accent-ink">没跑完：{run.error}</div>}
-          {failed > 0 && <div className="text-xs font-semibold text-accent-ink">{failed} 页失败</div>}
+          {run.state === "failed" && (
+            <div className="truncate text-xs font-semibold text-accent-ink">
+              {l("没跑完：{err}", "Failed: {err}", { err: run.error ?? "" })}
+            </div>
+          )}
+          {failed > 0 && <div className="text-xs font-semibold text-accent-ink">{l("{n} 页失败", "{n} failed", { n: failed })}</div>}
           <PhaseTimingBar phaseBreakdown={averageSteps(run.pages)} showLegend={false} />
         </>
       )}
@@ -160,10 +177,12 @@ export const RunView: React.FC<{
   onDiagnose?: () => void;
   onTry?: (patch: Partial<TranslationSettings>) => void;
 }> = ({ run, live, pictures, wantPicture, onOpenPage, onOpenInSingle, onDiagnose, onTry }) => {
+  const { l, locale } = useI18n();
   const finished = run.pages.filter((p) => p.durationMs != null && !p.error);
   const failed = run.pages.filter((p) => p.error);
   const wall = live ? (live.warming ? 0 : live.now - live.startedAt) : run.wallMs;
-  const advice = useMemo(() => (live ? [] : suggestFor(run)), [live, run]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const advice = useMemo(() => (live ? [] : suggestFor(run)), [live, run, locale]);
   const per = finished.length > 0 ? wall / finished.length : null;
   const avgPage = finished.length > 0 ? finished.reduce((n, p) => n + (p.durationMs ?? 0), 0) / finished.length : null;
   const avgWait =
@@ -183,41 +202,52 @@ export const RunView: React.FC<{
       {live?.warming && (
         <div className="flex items-center gap-2 rounded-xl border border-main/30 bg-main-soft/40 px-4 py-3 text-[13px] text-ink">
           <Icon icon="carbon:fire" className="h-4 w-4 shrink-0 text-main" />
-          先用第 1 页预热，把模型载入内存。这一页不算成绩，预热完才开始计时。
+          {l(
+            "先用第 1 页预热，把模型载入内存。这一页不算成绩，预热完才开始计时。",
+            "Running Page 1 as a warm-up to load models into memory. This page is excluded from timing.",
+          )}
         </div>
       )}
       {advice.length > 0 && <Conclusion advice={advice} onTry={onTry} />}
       {/* The numbers */}
       <div className="grid grid-cols-3 gap-3">
         <Stat
-          label={live ? "已经跑了" : "一共用了"}
+          label={live ? l("已经跑了", "Elapsed") : l("一共用了", "Total Time")}
           value={duration(wall)}
           note={(() => {
             const left = live ? remainingMs(wall, finished.length + failed.length, run.total) : null;
-            return left != null ? `约还要 ${duration(left)}` : `${run.total} 页`;
+            return left != null ? l("约还要 {d}", "~{d} left", { d: duration(left) }) : l("{n} 页", "{n} pages", { n: run.total });
           })()}
         />
         <Stat
-          label="平均每页"
+          label={l("平均每页", "Avg / Page")}
           value={duration(per)}
           note={
             avgPage != null
-              ? `单看一页，从开始到做完 ${duration(avgPage)}${avgWait > 0 ? `，其中排队 ${duration(avgWait)}` : ""}`
+              ? avgWait > 0
+                ? l("单看一页，从开始到做完 {dur}，其中排队 {wait}", "Per-page latency {dur} (incl. {wait} queued)", {
+                    dur: duration(avgPage),
+                    wait: duration(avgWait),
+                  })
+                : l("单看一页，从开始到做完 {dur}", "Per-page latency {dur}", { dur: duration(avgPage) })
               : live
-                ? "第一页做完后开始算"
-                : "没有做完的页"
+                ? l("第一页做完后开始算", "Available after first page finishes")
+                : l("没有做完的页", "No finished pages")
           }
           strong
         />
         <Stat
-          label="做完"
-          value={`${finished.length} / ${run.total} 页`}
+          label={l("做完", "Completed")}
+          value={l("{done} / {total} 页", "{done} / {total}", { done: finished.length, total: run.total })}
           note={
             failed.length > 0
-              ? `${failed.length} 页失败`
+              ? l("{n} 页失败", "{n} failed", { n: failed.length })
               : live
-                ? `正在做 ${live.steps.size} 页 · 排队 ${Math.max(0, run.total - finished.length - live.started.size)} 页`
-                : "没有失败"
+                ? l("正在做 {active} 页 · 排队 {queued} 页", "{active} active · {queued} queued", {
+                    active: live.steps.size,
+                    queued: Math.max(0, run.total - finished.length - live.started.size),
+                  })
+                : l("没有失败", "0 failed")
           }
           warn={failed.length > 0}
         />
@@ -225,11 +255,13 @@ export const RunView: React.FC<{
 
       {/* Where the time went */}
       <section className="space-y-2">
-        <h3 className="m-0 text-[13px] font-bold text-ink">每一步平均用时</h3>
+        <h3 className="m-0 text-[13px] font-bold text-ink">{l("每一步平均用时", "Average Time per Step")}</h3>
         {Object.keys(steps).length > 0 ? (
           <PhaseTimingBar phaseBreakdown={steps} showLegend />
         ) : (
-          <p className="m-0 text-[13px] text-ink2">{live ? "第一页做完后开始算，之后每做完一页更新一次。" : "没有做完的页。"}</p>
+          <p className="m-0 text-[13px] text-ink2">
+            {live ? l("第一页做完后开始算，之后每做完一页更新一次。", "Updates as each page finishes.") : l("没有做完的页。", "No finished pages.")}
+          </p>
         )}
       </section>
 
@@ -238,19 +270,22 @@ export const RunView: React.FC<{
       {/* Slow pages */}
       {slowest.length > 1 && (
         <section className="space-y-2">
-          <h3 className="m-0 text-[13px] font-bold text-ink">最慢的几页</h3>
+          <h3 className="m-0 text-[13px] font-bold text-ink">{l("最慢的几页", "Slowest Pages")}</h3>
           <ul className="m-0 list-none divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel p-0 text-[13px]">
             {slowest.map((page) => {
               const step = slowestStep(page);
               return (
                 <li key={page.index} className="flex items-center gap-3 px-3 py-2">
                   <button type="button" onClick={() => onOpenPage(page.index)} className="font-semibold text-ink hover:text-main">
-                    第 {page.pageNumber} 页
+                    {l("第 {n} 页", "Page {n}", { n: page.pageNumber })}
                   </button>
                   <span className="tabular-nums text-ink">{duration(page.durationMs)}</span>
                   {step && (
                     <span className="min-w-0 flex-1 truncate text-ink2">
-                      最慢的一步：{phaseName(step.phase)} {duration(step.ms)}
+                      {l("最慢的一步：{name} {dur}", "Slowest step: {name} ({dur})", {
+                        name: phaseName(step.phase),
+                        dur: duration(step.ms),
+                      })}
                     </span>
                   )}
                   {onOpenInSingle && (
@@ -259,7 +294,7 @@ export const RunView: React.FC<{
                       onClick={() => onOpenInSingle(page)}
                       className="ml-auto shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold text-main hover:bg-main-soft"
                     >
-                      在单页对比里看
+                      {l("在单页对比里看", "Inspect in Lab")}
                     </button>
                   )}
                 </li>
@@ -271,7 +306,7 @@ export const RunView: React.FC<{
 
       {/* Every page */}
       <section className="space-y-2">
-        <h3 className="m-0 text-[13px] font-bold text-ink">{live ? "每一页" : "每一页的成品"}</h3>
+        <h3 className="m-0 text-[13px] font-bold text-ink">{live ? l("每一页", "Pages") : l("每一页的成品", "Finished Pages")}</h3>
         <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(120px, 1fr))" }}>
           {run.pages.map((page) => {
             const url = pictures.get(`${run.id}:${page.index}`);
@@ -307,14 +342,16 @@ export const RunView: React.FC<{
                   ) : step ? (
                     <StepProgress stage={step.stage} since={step.since} now={live?.now} />
                   ) : pending ? (
-                    <span className="text-xs text-ink2">{live ? (live.started.has(page.index) ? "开始了" : "排队中") : "没跑到"}</span>
+                    <span className="text-xs text-ink2">
+                      {live ? (live.started.has(page.index) ? l("开始了", "Started") : l("排队中", "Queued")) : l("没跑到", "Not run")}
+                    </span>
                   ) : (
                     <span className="text-xs text-ink2">…</span>
                   )}
                 </div>
                 <span className={`flex justify-between text-xs ${page.error ? "text-accent-ink" : "text-ink2"}`}>
-                  <span>第 {page.pageNumber} 页</span>
-                  <span className="tabular-nums">{page.error ? "失败" : page.durationMs != null ? duration(page.durationMs) : ""}</span>
+                  <span>{l("第 {n} 页", "P.{n}", { n: page.pageNumber })}</span>
+                  <span className="tabular-nums">{page.error ? l("失败", "Failed") : page.durationMs != null ? duration(page.durationMs) : ""}</span>
                 </span>
               </button>
             );
@@ -329,7 +366,8 @@ export const RunView: React.FC<{
             onClick={onDiagnose}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink2 hover:bg-line/60 hover:text-ink"
           >
-            <Icon icon="carbon:ai-status" className="h-3.5 w-3.5" />让 AI 看看还能怎么提速
+            <Icon icon="carbon:ai-status" className="h-3.5 w-3.5" />
+            {l("让 AI 看看还能怎么提速", "Ask AI for Speed Tips")}
           </button>
         </div>
       )}
@@ -338,48 +376,61 @@ export const RunView: React.FC<{
 };
 
 /** What a run says, on top of its numbers: a sentence or two and what to try next. */
-const Conclusion: React.FC<{ advice: Suggestion[]; onTry?: (patch: Partial<TranslationSettings>) => void }> = ({ advice, onTry }) => (
-  <section className="space-y-2">
-    <h3 className="m-0 text-[13px] font-bold text-ink">结论</h3>
-    <ul className="m-0 list-none space-y-2 p-0">
-      {advice.map((item) => (
-        <li
-          key={item.text}
-          className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-4 py-2.5 text-[13px] leading-relaxed ${
-            item.tone === "warn"
-              ? "border-warn/30 bg-warn-soft text-warn"
-              : item.tone === "ok"
-                ? "border-ok/30 bg-ok-soft text-ok"
-                : "border-line bg-panel text-ink"
-          }`}
-        >
-          <span className="min-w-0 flex-1">{item.text}</span>
-          {item.action && onTry && (
-            <button
-              type="button"
-              onClick={() => onTry(item.action!.patch)}
-              className="shrink-0 rounded-lg border border-main/40 bg-panel px-2.5 py-1 text-xs font-semibold text-main hover:bg-main-soft"
-            >
-              {item.action.label}
-            </button>
-          )}
-        </li>
-      ))}
-    </ul>
-  </section>
-);
+const Conclusion: React.FC<{ advice: Suggestion[]; onTry?: (patch: Partial<TranslationSettings>) => void }> = ({ advice, onTry }) => {
+  const { l } = useI18n();
+  return (
+    <section className="space-y-2">
+      <h3 className="m-0 text-[13px] font-bold text-ink">{l("结论", "Summary")}</h3>
+      <ul className="m-0 list-none space-y-2 p-0">
+        {advice.map((item) => (
+          <li
+            key={item.text}
+            className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-4 py-2.5 text-[13px] leading-relaxed ${
+              item.tone === "warn"
+                ? "border-warn/30 bg-warn-soft text-warn"
+                : item.tone === "ok"
+                  ? "border-ok/30 bg-ok-soft text-ok"
+                  : "border-line bg-panel text-ink"
+            }`}
+          >
+            <span className="min-w-0 flex-1">{item.text}</span>
+            {item.action && onTry && (
+              <button
+                type="button"
+                onClick={() => onTry(item.action!.patch)}
+                className="shrink-0 rounded-lg border border-main/40 bg-panel px-2.5 py-1 text-xs font-semibold text-main hover:bg-main-soft"
+              >
+                {item.action.label}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+};
 
 /** The machine a run ran on, in one line. */
 const EnvLine: React.FC<{ env: RunEnv }> = ({ env }) => {
+  const { l } = useI18n();
   const tight = runWasTight(env);
   return (
     <p className={`m-0 text-xs leading-relaxed ${tight ? "text-warn" : "text-ink2"}`}>
-      跑的时候：可用内存 {gb(env.start.memoryAvailable)}（最少 {gb(env.minAvailable)}）/ 共 {gb(env.start.memoryTotal, 0)} · 交换空间最多{" "}
-      {gb(env.maxSwap ?? env.start.swapUsed, 0)}
-      {env.start.onPower === false ? " · 用电池" : ""}
-      {env.start.lowPower ? " · 低电量模式" : ""}
-      {env.maxEngine != null ? ` · 引擎最多占 ${gb(env.maxEngine)}` : ""}
-      {env.warmup ? " · 先预热了模型" : " · 没有预热"} · 引擎 {env.start.engineVersion}
+      {l(
+        "跑的时候：可用内存 {startAvail}（最少 {minAvail}）/ 共 {total} · 交换空间最多 {swap}{battery}{lowPower}{engine}{warmup} · 引擎 {ver}",
+        "During run: Free RAM {startAvail} (min {minAvail}) / {total} · Max swap {swap}{battery}{lowPower}{engine}{warmup} · Engine {ver}",
+        {
+          startAvail: gb(env.start.memoryAvailable),
+          minAvail: gb(env.minAvailable),
+          total: gb(env.start.memoryTotal, 0),
+          swap: gb(env.maxSwap ?? env.start.swapUsed, 0),
+          battery: env.start.onPower === false ? l(" · 用电池", " · On battery") : "",
+          lowPower: env.start.lowPower ? l(" · 低电量模式", " · Low Power Mode") : "",
+          engine: env.maxEngine != null ? l(" · 引擎最多占 {v}", " · Engine peak {v}", { v: gb(env.maxEngine) }) : "",
+          warmup: env.warmup ? l(" · 先预热了模型", " · Warmed up") : l(" · 没有预热", " · No warm-up"),
+          ver: env.start.engineVersion,
+        },
+      )}
     </p>
   );
 };
@@ -401,6 +452,7 @@ const Stat: React.FC<{ label: string; value: string; note?: string; strong?: boo
 
 /** Two runs, number by number: the one compared with on the left, the one on view on the right. */
 export const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => {
+  const { l } = useI18n();
   const stepsA = averageSteps(a.pages.filter((p) => !p.error));
   const stepsB = averageSteps(b.pages.filter((p) => !p.error));
   const phases = [...new Set([...Object.keys(stepsA), ...Object.keys(stepsB)])].sort(
@@ -419,29 +471,54 @@ export const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => 
       : envNotes.length > 0
         ? {
             tone: "warn",
-            text: `两次跑的条件不一样：${envNotes.join("；")}。差别不一定来自设置。想比得准，把两组设置连着各跑一次。`,
+            text: l(
+              "两次跑的条件不一样：{notes}。差别不一定来自设置。想比得准，把两组设置连着各跑一次。",
+              "Run conditions differed: {notes}. Speed differences may not come from settings—run both back-to-back for a fair comparison.",
+              { notes: envNotes.join(l("；", "; ")) },
+            ),
           }
         : Math.abs(change) < NOISE_RATIO
           ? {
               tone: "info",
               text:
                 settingsDiff.length > 0
-                  ? `差别在 ${Math.round(NOISE_RATIO * 100)}% 以内，属于正常波动：这几项改动对速度影响不大。`
-                  : `设置一样，差别在 ${Math.round(NOISE_RATIO * 100)}% 以内，属于正常波动。`,
+                  ? l(
+                      "差别在 {pct}% 以内，属于正常波动：这几项改动对速度影响不大。",
+                      "Within {pct}% normal variance—these changes had little effect on speed.",
+                      { pct: Math.round(NOISE_RATIO * 100) },
+                    )
+                  : l("设置一样，差别在 {pct}% 以内，属于正常波动。", "Same settings, within {pct}% normal variance.", {
+                      pct: Math.round(NOISE_RATIO * 100),
+                    }),
             }
           : settingsDiff.length > 0
             ? {
                 tone: "ok",
-                text: `第 ${b.number} 次比第 ${a.number} 次${change < 0 ? "快" : "慢"} ${Math.round(Math.abs(change) * 100)}%，两次条件一致，这个差别来自设置。`,
+                text:
+                  change < 0
+                    ? l(
+                        "第 {b} 次比第 {a} 次快 {pct}%，两次条件一致，这个差别来自设置。",
+                        "Run #{b} was {pct}% faster than Run #{a} under matching conditions—this gain comes from settings.",
+                        { a: a.number, b: b.number, pct: Math.round(Math.abs(change) * 100) },
+                      )
+                    : l(
+                        "第 {b} 次比第 {a} 次慢 {pct}%，两次条件一致，这个差别来自设置。",
+                        "Run #{b} was {pct}% slower than Run #{a} under matching conditions—this difference comes from settings.",
+                        { a: a.number, b: b.number, pct: Math.round(Math.abs(change) * 100) },
+                      ),
               }
             : {
                 tone: "warn",
-                text: `设置一样，却差了 ${Math.round(Math.abs(change) * 100)}%。记下的电脑状态看不出原因，可能是别的程序在抢资源。`,
+                text: l(
+                  "设置一样，却差了 {pct}%。记下的电脑状态看不出原因，可能是别的程序在抢资源。",
+                  "Same settings, yet speed differed by {pct}%. Recorded stats show no clear cause—background apps may have competed for resources.",
+                  { pct: Math.round(Math.abs(change) * 100) },
+                ),
               };
   const anyWarmup = !!(a.env?.warmup || b.env?.warmup);
   const rows: Array<{ label: string; a: number | null; b: number | null; main?: boolean }> = [
-    { label: "平均每页", a: perPageMs(a), b: perPageMs(b), main: true },
-    { label: "一共用了", a: a.wallMs, b: b.wallMs },
+    { label: l("平均每页", "Avg / Page"), a: perPageMs(a), b: perPageMs(b), main: true },
+    { label: l("一共用了", "Total Time"), a: a.wallMs, b: b.wallMs },
     ...phases.map((phase) => ({ label: phaseName(phase), a: stepsA[phase] ?? null, b: stepsB[phase] ?? null })),
   ];
   return (
@@ -461,22 +538,32 @@ export const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => 
       )}
       {!anyWarmup && Math.abs((stepsA.decode ?? 0) - (stepsB.decode ?? 0)) > 1000 && (
         <p className="m-0 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
-          第 {(stepsA.decode ?? 0) > (stepsB.decode ?? 0) ? a.number : b.number} 次包含了加载模型的时间（读图、准备模型{" "}
-          {duration(Math.max(stepsA.decode ?? 0, stepsB.decode ?? 0))}），所以显得慢。想比得准，可以把它再跑一次，或者看下面各步的用时。
+          {l(
+            "第 {n} 次包含了加载模型的时间（读图、准备模型 {dur}），所以显得慢。想比得准，可以把它再跑一次，或者看下面各步的用时。",
+            "Run #{n} included model loading time ({dur}), making it look slower. Rerun it or compare per-step timings below.",
+            {
+              n: (stepsA.decode ?? 0) > (stepsB.decode ?? 0) ? a.number : b.number,
+              dur: duration(Math.max(stepsA.decode ?? 0, stepsB.decode ?? 0)),
+            },
+          )}
         </p>
       )}
       {!samePages && (
         <p className="m-0 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
-          两次跑的页不一样（{a.scope} 和 {b.scope}），看「平均每页」比看总时间更准。
+          {l(
+            "两次跑的页不一样（{a} 和 {b}），看「平均每页」比看总时间更准。",
+            "Different pages were tested ({a} vs. {b}). Compare \"Avg / Page\" rather than total time.",
+            { a: a.scope, b: b.scope },
+          )}
         </p>
       )}
       <table className="w-full border-collapse overflow-hidden rounded-xl border border-line bg-panel text-[13px]">
         <thead>
           <tr className="border-b border-line text-left text-xs text-ink2">
             <th className="px-3 py-2 font-medium"></th>
-            <th className="px-3 py-2 text-right font-medium">第 {a.number} 次</th>
-            <th className="px-3 py-2 text-right font-bold text-main">第 {b.number} 次</th>
-            <th className="px-3 py-2 text-right font-medium">差别</th>
+            <th className="px-3 py-2 text-right font-medium">{l("第 {n} 次", "Run #{n}", { n: a.number })}</th>
+            <th className="px-3 py-2 text-right font-bold text-main">{l("第 {n} 次", "Run #{n}", { n: b.number })}</th>
+            <th className="px-3 py-2 text-right font-medium">{l("差别", "Diff")}</th>
           </tr>
         </thead>
         <tbody>
@@ -491,44 +578,58 @@ export const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => 
             </tr>
           ))}
           <tr>
-            <td className="px-3 py-1.5 text-ink">失败</td>
-            <td className="px-3 py-1.5 text-right tabular-nums text-ink2">{failed(a)} 页</td>
-            <td className="px-3 py-1.5 text-right tabular-nums text-ink">{failed(b)} 页</td>
+            <td className="px-3 py-1.5 text-ink">{l("失败", "Failed")}</td>
+            <td className="px-3 py-1.5 text-right tabular-nums text-ink2">{l("{n} 页", "{n}", { n: failed(a) })}</td>
+            <td className="px-3 py-1.5 text-right tabular-nums text-ink">{l("{n} 页", "{n}", { n: failed(b) })}</td>
             <td />
           </tr>
         </tbody>
       </table>
       <section className="space-y-1.5">
         <h3 className="m-0 text-[13px] font-bold text-ink">
-          第 {b.number} 次和第 {a.number} 次的设置差别
+          {l("第 {b} 次和第 {a} 次的设置差别", "Setting Changes (Run #{a} → Run #{b})", { a: a.number, b: b.number })}
         </h3>
-        {settingsDiff.length > 0 ? <ChangeList title="" changes={settingsDiff} /> : <p className="m-0 text-[13px] text-ink2">设置一样。</p>}
+        {settingsDiff.length > 0 ? (
+          <ChangeList title="" changes={settingsDiff} />
+        ) : (
+          <p className="m-0 text-[13px] text-ink2">{l("设置一样。", "Identical settings.")}</p>
+        )}
       </section>
       <section className="space-y-1.5">
-        <h3 className="m-0 text-[13px] font-bold text-ink">跑的时候的电脑</h3>
+        <h3 className="m-0 text-[13px] font-bold text-ink">{l("跑的时候的电脑", "Machine Conditions")}</h3>
         {a.env || b.env ? (
           <table className="w-full border-collapse overflow-hidden rounded-xl border border-line bg-panel text-[13px]">
             <tbody>
               {(
                 [
-                  ["可用内存（开始 / 最少）", (e: RunEnv) => `${gb(e.start.memoryAvailable)} / ${gb(e.minAvailable)}`],
-                  ["交换空间（最多）", (e: RunEnv) => gb(e.maxSwap ?? e.start.swapUsed)],
-                  ["引擎占用（开始 / 最多）", (e: RunEnv) => `${gb(e.start.engine?.total ?? null)} / ${gb(e.maxEngine ?? null)}`],
-                  ["电源", (e: RunEnv) => (e.start.onPower === false ? "电池" : "插着电") + (e.start.lowPower ? " · 低电量模式" : "")],
-                  ["先预热模型", (e: RunEnv) => (e.warmup ? "是" : "否")],
-                  ["引擎版本", (e: RunEnv) => e.start.engineVersion],
+                  [l("可用内存（开始 / 最少）", "Free RAM (Start / Min)"), (e: RunEnv) => `${gb(e.start.memoryAvailable)} / ${gb(e.minAvailable)}`],
+                  [l("交换空间（最多）", "Max Swap"), (e: RunEnv) => gb(e.maxSwap ?? e.start.swapUsed)],
+                  [
+                    l("引擎占用（开始 / 最多）", "Engine Memory (Start / Peak)"),
+                    (e: RunEnv) => `${gb(e.start.engine?.total ?? null)} / ${gb(e.maxEngine ?? null)}`,
+                  ],
+                  [
+                    l("电源", "Power"),
+                    (e: RunEnv) =>
+                      (e.start.onPower === false ? l("电池", "Battery") : l("插着电", "Plugged in")) +
+                      (e.start.lowPower ? l(" · 低电量模式", " · Low Power") : ""),
+                  ],
+                  [l("先预热模型", "Model Warm-up"), (e: RunEnv) => (e.warmup ? l("是", "Yes") : l("否", "No"))],
+                  [l("引擎版本", "Engine Version"), (e: RunEnv) => e.start.engineVersion],
                 ] as Array<[string, (e: RunEnv) => string]>
               ).map(([label, show]) => (
                 <tr key={label} className="border-b border-line/60 last:border-0">
                   <td className="px-3 py-1.5 text-ink">{label}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums text-ink2">{a.env ? show(a.env) : "没记录"}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums text-ink">{b.env ? show(b.env) : "没记录"}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums text-ink2">{a.env ? show(a.env) : l("没记录", "Not recorded")}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums text-ink">{b.env ? show(b.env) : l("没记录", "Not recorded")}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
-          <p className="m-0 text-[13px] text-ink2">这两次都是旧版本跑的，没记下当时的电脑状态。</p>
+          <p className="m-0 text-[13px] text-ink2">
+            {l("这两次都是旧版本跑的，没记下当时的电脑状态。", "Both runs were recorded on an older version without machine stats.")}
+          </p>
         )}
       </section>
     </div>
@@ -536,11 +637,16 @@ export const RunCompare: React.FC<{ a: BenchRun; b: BenchRun }> = ({ a, b }) => 
 };
 
 const Difference: React.FC<{ a: number | null; b: number | null }> = ({ a, b }) => {
+  const { l } = useI18n();
   if (a == null || b == null || a <= 0) return <span className="text-ink2">—</span>;
   const change = (b - a) / a;
-  if (Math.abs(change) < NOISE_RATIO) return <span className="text-ink2">差不多</span>;
+  if (Math.abs(change) < NOISE_RATIO) return <span className="text-ink2">{l("差不多", "Similar")}</span>;
   const pct = Math.round(Math.abs(change) * 100);
-  return change < 0 ? <span className="font-semibold text-ok">快 {pct}%</span> : <span className="font-semibold text-warn">慢 {pct}%</span>;
+  return change < 0 ? (
+    <span className="font-semibold text-ok">{l("快 {pct}%", "{pct}% faster", { pct })}</span>
+  ) : (
+    <span className="font-semibold text-warn">{l("慢 {pct}%", "{pct}% slower", { pct })}</span>
+  );
 };
 
 /** One page large: the result, the same page from the compared run, or the original. */
@@ -557,6 +663,7 @@ export const PageLightbox: React.FC<{
   onClose: () => void;
   onOpenInSingle?: (page: BenchPage) => void;
 }> = ({ run, compared, index, view, pictures, originals, wantPicture, onView, onIndex, onClose, onOpenInSingle }) => {
+  const { l } = useI18n();
   const page = run.pages[index];
   const twin = compared?.pages.find((p) => p.pageId === page?.pageId && p.durationMs != null && !p.error) ?? null;
   const viewable = run.pages.filter((p) => p.durationMs != null || p.error).map((p) => p.index);
@@ -581,15 +688,17 @@ export const PageLightbox: React.FC<{
         ? pictures.get(`${compared.id}:${twin.index}`)
         : pictures.get(`${run.id}:${page.index}`);
   const views: Array<{ value: "result" | "compare" | "original"; label: string }> = [
-    { value: "result", label: `第 ${run.number} 次` },
-    ...(compared && twin ? [{ value: "compare" as const, label: `第 ${compared.number} 次` }] : []),
-    { value: "original", label: "原图" },
+    { value: "result", label: l("第 {n} 次", "Run #{n}", { n: run.number }) },
+    ...(compared && twin ? [{ value: "compare" as const, label: l("第 {n} 次", "Run #{n}", { n: compared.number }) }] : []),
+    { value: "original", label: l("原图", "Original") },
   ];
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-black/70 backdrop-blur-xs" onClick={onClose}>
       <div className="flex items-center gap-3 bg-panel px-4 py-2 text-[13px]" onClick={(e) => e.stopPropagation()}>
-        <strong className="text-ink">第 {page.pageNumber} 页</strong>
-        <span className="tabular-nums text-ink2">{page.error ? `失败：${page.error}` : duration(page.durationMs)}</span>
+        <strong className="text-ink">{l("第 {n} 页", "Page {n}", { n: page.pageNumber })}</strong>
+        <span className="tabular-nums text-ink2">
+          {page.error ? l("失败：{err}", "Failed: {err}", { err: page.error }) : duration(page.durationMs)}
+        </span>
         <div className="flex gap-0.5">
           {views.map((v) => (
             <button
@@ -609,12 +718,12 @@ export const PageLightbox: React.FC<{
               onClick={() => onOpenInSingle(page)}
               className="rounded-md px-2 py-0.5 font-semibold text-main hover:bg-main-soft"
             >
-              在单页对比里看
+              {l("在单页对比里看", "Inspect in Lab")}
             </button>
           )}
           <button
             type="button"
-            aria-label="上一页"
+            aria-label={l("上一页", "Previous page")}
             disabled={at <= 0}
             onClick={() => onIndex(viewable[at - 1])}
             className="rounded p-1 text-ink2 hover:bg-line/60 disabled:opacity-40"
@@ -623,14 +732,14 @@ export const PageLightbox: React.FC<{
           </button>
           <button
             type="button"
-            aria-label="下一页"
+            aria-label={l("下一页", "Next page")}
             disabled={at >= viewable.length - 1}
             onClick={() => onIndex(viewable[at + 1])}
             className="rounded p-1 text-ink2 hover:bg-line/60 disabled:opacity-40"
           >
             <Icon icon="carbon:chevron-right" className="h-4 w-4" />
           </button>
-          <button type="button" aria-label="关闭" onClick={onClose} className="rounded p-1 text-ink2 hover:bg-line/60">
+          <button type="button" aria-label={l("关闭", "Close")} onClick={onClose} className="rounded p-1 text-ink2 hover:bg-line/60">
             <Icon icon="carbon:close" className="h-4 w-4" />
           </button>
         </div>
@@ -639,7 +748,9 @@ export const PageLightbox: React.FC<{
         {url ? (
           <img src={url} alt="" className="max-h-full max-w-full object-contain shadow-2xl" onClick={(e) => e.stopPropagation()} />
         ) : (
-          <span className="text-[13px] text-white/80">{page.error ? "这一页没有成品" : "正在读取…"}</span>
+          <span className="text-[13px] text-white/80">
+            {page.error ? l("这一页没有成品", "No result for this page") : l("正在读取…", "Loading…")}
+          </span>
         )}
       </div>
     </div>

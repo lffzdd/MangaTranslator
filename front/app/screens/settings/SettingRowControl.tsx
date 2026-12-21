@@ -1,7 +1,16 @@
 import React, { useState } from "react";
 import type { FontItem } from "@/config";
+import { useI18n } from "@/i18n";
 import { Select } from "@/ui/Select";
-import type { SettingRow } from "./schema";
+import {
+  localizedOptionLabel,
+  localizedPlaceholder,
+  localizedRowHelp,
+  localizedRowHint,
+  localizedRowLabel,
+  localizedUnit,
+  type SettingRow,
+} from "./schema";
 
 export interface SettingRowControlProps {
   row: SettingRow;
@@ -33,26 +42,33 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
   stacked = false,
   idPrefix = "setting",
 }) => {
+  const { locale, l } = useI18n();
   const id = `${idPrefix}-${String(row.key)}`;
   const box = stacked ? "w-full" : "w-[200px]";
   const control = row.control;
+  const label = localizedRowLabel(row, locale);
+  const hint = localizedRowHint(row, locale);
+  const help = localizedRowHelp(row, locale);
   const [helpOpen, setHelpOpen] = useState(false);
   const field = "h-[34px] rounded-lg border border-line bg-bg px-2.5 text-sm text-ink";
   let input: React.ReactNode;
   switch (control.type) {
     case "select": {
-      const options = control.options === "fonts" ? fonts.map((f) => ({ value: f.path, label: f.name })) : control.options;
+      const options =
+        control.options === "fonts"
+          ? fonts.map((f) => ({ value: f.path, label: f.name }))
+          : control.options.map((o) => ({ value: String(o.value), label: localizedOptionLabel(o, locale) }));
       const current = value === undefined || value === null ? "" : String(value);
       input = (
         <div className={box}>
           <Select
             id={id}
             size="sm"
-            aria-label={row.label}
+            aria-label={label}
             value={current}
-            placeholder="（未设置）"
+            placeholder={l("（未设置）", "(Not set)")}
             onChange={(next) => onChange(control.numeric ? Number(next) : next)}
-            options={options.map((o) => ({ value: String(o.value), label: o.label }))}
+            options={options}
             className="bg-bg"
           />
         </div>
@@ -72,7 +88,8 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
         </button>
       );
       break;
-    case "number":
+    case "number": {
+      const unit = localizedUnit(control, locale);
       input = (
         <span className={`flex items-center gap-2 ${stacked ? "w-full" : ""}`}>
           <input
@@ -100,16 +117,17 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
             }}
             className={`${field} w-[78px] text-right tabular-nums`}
           />
-          {control.unit && <span className="text-xs text-ink2">{control.unit}</span>}
+          {unit && <span className="text-xs text-ink2">{unit}</span>}
         </span>
       );
       break;
+    }
     case "text":
       input = (
         <input
           id={id}
           value={String(value ?? "")}
-          placeholder={control.placeholder}
+          placeholder={localizedPlaceholder(control, locale)}
           onChange={(e) => onChange(e.target.value)}
           className={`${field} ${box} placeholder:text-ink2/70`}
         />
@@ -125,18 +143,24 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
           <Select
             id={id}
             size="sm"
-            aria-label="模型名"
+            aria-label={l("模型名", "Model name")}
             value={current}
-            placeholder="还没有模型"
+            placeholder={l("还没有模型", "No models yet")}
             allowCustom
             onChange={(next) => onChange(next)}
             options={[
-              ...(current && !list.includes(current) ? [{ value: current, label: current, hint: "不在取到的列表里" }] : []),
+              ...(current && !list.includes(current)
+                ? [{ value: current, label: current, hint: l("不在取到的列表里", "Not in fetched list") }]
+                : []),
               ...list.map((m) => ({ value: m, label: m })),
             ]}
           />
           <button onClick={onRefreshModels} disabled={models?.busy} className="text-xs font-bold text-main hover:underline">
-            {models?.busy ? "正在获取…" : models && models.models.length > 0 ? `刷新列表（${models.models.length} 个）` : "获取模型列表"}
+            {models?.busy
+              ? l("正在获取…", "Fetching…")
+              : models && models.models.length > 0
+                ? l("刷新列表（{count} 个）", "Refresh list ({count})", { count: models.models.length })
+                : l("获取模型列表", "Fetch model list")}
           </button>
           {models?.error && <span className="select-text text-right text-xs text-accent-ink">{models.error}</span>}
         </span>
@@ -148,7 +172,7 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
         <textarea
           id={id}
           value={String(value ?? "")}
-          placeholder={control.placeholder}
+          placeholder={localizedPlaceholder(control, locale)}
           onChange={(e) => onChange(e.target.value)}
           rows={3}
           className="w-full rounded-lg border border-line bg-bg px-2.5 py-2 text-sm text-ink placeholder:text-ink2/70"
@@ -165,16 +189,16 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
         <div className="flex min-w-0 flex-col">
           <span className="flex items-center gap-1.5">
             <label htmlFor={id} className="text-sm">
-              {row.label}
-              {changed && <span className="sr-only">（已改）</span>}
+              {label}
+              {changed && <span className="sr-only">{l("（已改）", " (modified)")}</span>}
             </label>
-            {row.help && (
+            {help && (
               <button
                 type="button"
                 onClick={() => setHelpOpen((open) => !open)}
                 aria-expanded={helpOpen}
-                aria-label={`${row.label}是什么`}
-                title="这个参数是什么、什么时候调"
+                aria-label={l("{label}是什么", "What is {label}?", { label })}
+                title={l("这个参数是什么、什么时候调", "What this setting does and when to adjust it")}
                 className={`flex h-[18px] w-[18px] items-center justify-center rounded-full border text-[11px] leading-none ${
                   helpOpen ? "border-main bg-main text-on-main" : "border-line text-ink2 hover:border-main hover:text-main"
                 }`}
@@ -183,19 +207,19 @@ export const SettingRowControl: React.FC<SettingRowControlProps> = ({
               </button>
             )}
           </span>
-          {row.hint && !helpOpen && <span className="text-xs text-ink2">{row.hint}</span>}
-          {helpOpen && row.help && (
-            <span className="mt-1 rounded-md bg-sunk px-2.5 py-1.5 text-xs leading-relaxed text-ink">{row.help}</span>
+          {hint && !helpOpen && <span className="text-xs text-ink2">{hint}</span>}
+          {helpOpen && help && (
+            <span className="mt-1 rounded-md bg-sunk px-2.5 py-1.5 text-xs leading-relaxed text-ink">{help}</span>
           )}
           <span className="flex gap-3">
             {changed && (
               <button onClick={onReset} className="text-xs font-bold text-main hover:underline">
-                还原
+                {l("还原", "Reset")}
               </button>
             )}
             {onManageKeys && (
               <button onClick={onManageKeys} className="text-xs font-bold text-main hover:underline">
-                管理 Key
+                {l("管理 Key", "Manage keys")}
               </button>
             )}
           </span>

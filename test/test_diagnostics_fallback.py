@@ -53,6 +53,18 @@ class DiagnosticFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["provider"], "heuristic")
         self.assertIn("offline", data["fallbackReason"])
 
+    async def test_english_locale_returns_english_heuristic_report(self) -> None:
+        data = await generate_ai_diagnosis(
+            dict(METRICS),
+            credential_vault=self.vault,
+            credential_handle=None,
+            translator_key="deepseek",
+            locale="en",
+        )
+        self.assertEqual(data["provider"], "heuristic")
+        self.assertNotIn("启发式", data["report"])
+        self.assertRegex(data["report"], r"[A-Za-z]{4,}")
+
 
 if __name__ == "__main__":
     unittest.main()

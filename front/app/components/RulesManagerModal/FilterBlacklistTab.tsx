@@ -1,12 +1,13 @@
 import React, { useState } from "react";
 import { Icon } from "@iconify/react";
+import { useI18n } from "@/i18n";
 
 interface FilterBlacklistTabProps {
   filterText: string;
   onChange: (filterText: string) => void;
 }
 
-const PRESET_TAGS = [
+const PRESET_TAGS_ZH = [
   "(SFX)",
   "SFX",
   "招募",
@@ -17,11 +18,23 @@ const PRESET_TAGS = [
   "TO BE CONTINUED",
 ];
 
+const PRESET_TAGS_EN = [
+  "(SFX)",
+  "SFX",
+  "TO BE CONTINUED",
+  "PREVIEW",
+  "SAMPLE",
+  "招募",
+  "禁转",
+];
+
 export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
   filterText,
   onChange,
 }) => {
+  const { isEn, l } = useI18n();
   const [newTag, setNewTag] = useState("");
+  const presetTags = isEn ? PRESET_TAGS_EN : PRESET_TAGS_ZH;
 
   const tags = filterText
     .split(",")
@@ -50,10 +63,13 @@ export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
     <div className="space-y-4">
       <div className="text-xs text-ink bg-accent-soft/70 p-3 rounded-xl border border-accent/30">
         <span className="font-bold text-accent-ink block mb-0.5">
-          水印与拟声词过滤黑名单 (Filter Blacklist)
+          {l("水印与拟声词过滤黑名单 (Filter Blacklist)", "Watermark & SFX Filter Blacklist")}
         </span>
         <span>
-          匹配到此名单中关键词的文本气泡将被直接跳过（不予抹除，亦不予翻译），专门用于保留漫画拟声手写字或避开汉化组招募水印。
+          {l(
+            "匹配到此名单中关键词的文本气泡将被直接跳过（不予抹除，亦不予翻译），专门用于保留漫画拟声手写字或避开汉化组招募水印。",
+            "Text regions matching any keyword below are skipped (neither erased nor translated) — useful for preserving hand-lettered SFX or ignoring credit watermarks.",
+          )}
         </span>
       </div>
 
@@ -67,7 +83,10 @@ export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
       >
         <input
           type="text"
-          placeholder="输入要屏蔽过滤的关键词或拟声词 (如: SFX 或 招募)..."
+          placeholder={l(
+            "输入要屏蔽过滤的关键词或拟声词 (如: SFX 或 招募)...",
+            "Enter a keyword or SFX to skip (e.g. SFX, PREVIEW)...",
+          )}
           value={newTag}
           onChange={(e) => setNewTag(e.target.value)}
           className="flex-1 bg-panel border border-line rounded-lg px-3 py-1.5 text-xs text-ink focus:outline-hidden focus:ring-2 focus:ring-accent"
@@ -78,17 +97,17 @@ export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
           className="px-3 py-1.5 rounded-lg bg-accent text-white font-semibold text-xs hover:bg-accent disabled:opacity-50 transition flex items-center gap-1 shrink-0"
         >
           <Icon icon="carbon:add" className="w-3.5 h-3.5" />
-          添加标签
+          {l("添加标签", "Add tag")}
         </button>
       </form>
 
       {/* Quick suggestions */}
       <div>
         <span className="text-xs text-ink2 font-medium block mb-1.5">
-          快捷点击添加常用过滤词：
+          {l("快捷点击添加常用过滤词：", "Quick-add common filters:")}
         </span>
         <div className="flex flex-wrap gap-1.5">
-          {PRESET_TAGS.map((tag) => {
+          {presetTags.map((tag) => {
             const isAdded = tags.includes(tag);
             return (
               <button
@@ -117,14 +136,14 @@ export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
       {/* Active Tags list */}
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs text-ink2">
-          <span>当前激活的过滤词 ({tags.length} 个)</span>
+          <span>{l("当前激活的过滤词 ({count} 个)", "Active filters ({count})", { count: tags.length })}</span>
           {tags.length > 0 && (
             <button
               type="button"
               onClick={handleClearAll}
               className="text-ink2 hover:text-accent-ink text-xs transition"
             >
-              清空全部
+              {l("清空全部", "Clear all")}
             </button>
           )}
         </div>
@@ -132,7 +151,10 @@ export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
         <div className="min-h-[120px] max-h-56 overflow-y-auto p-3 bg-panel border border-line rounded-xl flex flex-wrap content-start gap-2">
           {tags.length === 0 ? (
             <div className="w-full py-8 text-center text-xs text-ink2">
-              当前未设置任何过滤词，所有检测到的文字都会正常处理。
+              {l(
+                "当前未设置任何过滤词，所有检测到的文字都会正常处理。",
+                "No filter keywords set. All detected text will be processed normally.",
+              )}
             </div>
           ) : (
             tags.map((tag) => (
@@ -144,7 +166,7 @@ export const FilterBlacklistTab: React.FC<FilterBlacklistTabProps> = ({
                 <button
                   type="button"
                   onClick={() => handleRemoveTag(tag)}
-                  title={`移除 ${tag}`}
+                  title={l("移除 {tag}", "Remove {tag}", { tag })}
                   className="p-0.5 hover:bg-accent/30 rounded text-accent-ink hover:text-accent-ink transition"
                 >
                   <Icon icon="carbon:close" className="w-3 h-3" />

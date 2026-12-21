@@ -42,18 +42,19 @@ export const Chip: React.FC<{
   onClick: () => void;
   children: React.ReactNode;
   tone?: "main" | "accent";
-}> = ({ active, onClick, children, tone = "main" }) => (
+  className?: string;
+}> = ({ active, onClick, children, tone = "main", className = "" }) => (
   <button
     type="button"
     aria-pressed={active}
     onClick={onClick}
-    className={`h-[34px] shrink-0 rounded-full px-3.5 text-sm transition ${
+    className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-sm transition ${
       active
         ? tone === "accent"
           ? "bg-accent font-bold text-white"
           : "bg-main font-bold text-on-main"
         : "border border-line bg-panel text-ink hover:border-ink2"
-    }`}
+    } ${className}`}
   >
     {children}
   </button>

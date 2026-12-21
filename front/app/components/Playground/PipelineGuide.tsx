@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from "react";
-import { STAGES, STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { getStage, getStages, type StageId } from "@/pipeline/stages";
 import { SETTING_GROUPS } from "@/screens/settings/schema";
 import { PipelineSample } from "./PipelineSample";
+import { useI18n } from "@/i18n";
 
 interface PipelineGuideProps {
   /** The step to show; the page scrolls to it when it changes. */
@@ -15,8 +16,10 @@ interface PipelineGuideProps {
 
 /** 「翻译是怎么做的」: the pipeline as a flow, each step with its models, settings and fixes. */
 export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChange, onOpenSettings, onTryInLab }) => {
+  const { l, locale } = useI18n();
   const detailRef = useRef<HTMLDivElement>(null);
-  const current = STAGE_BY_ID[stage];
+  const stages = getStages(locale);
+  const current = getStage(stage, locale);
   const group = SETTING_GROUPS.find((g) => g.stage === stage);
 
   useEffect(() => {
@@ -27,12 +30,15 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
       {/* The flow */}
       <div className="flex-none border-b border-line bg-panel px-6 py-4">
-        <h2 className="m-0 text-[17px] font-bold text-ink">翻译是怎么做的</h2>
+        <h2 className="m-0 text-[17px] font-bold text-ink">{l("翻译是怎么做的", "How Translation Works")}</h2>
         <p className="m-0 mt-1 text-[13px] text-ink2">
-          每一页都按这个顺序处理。点一步看它做什么、用什么模型、哪些参数管它。
+          {l(
+            "每一页都按这个顺序处理。点一步看它做什么、用什么模型、哪些参数管它。",
+            "Every page runs through these steps in order. Select a step to see what it does, its models, and which settings control it.",
+          )}
         </p>
-        <ol className="m-0 mt-3 flex list-none flex-wrap items-stretch gap-1 p-0" aria-label="处理步骤">
-          {STAGES.map((s, i) => {
+        <ol className="m-0 mt-3 flex list-none flex-wrap items-stretch gap-1 p-0" aria-label={l("处理步骤", "Pipeline steps")}>
+          {stages.map((s, i) => {
             const active = s.id === stage;
             return (
               <li key={s.id} className="flex items-center gap-1">
@@ -48,7 +54,7 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
                       ? "border-line bg-panel text-ink hover:border-main"
                       : "border-dashed border-line bg-panel text-ink2 hover:border-main"
                   }`}
-                  title={s.always ? s.does : `可选 · ${s.does}`}
+                  title={s.always ? s.does : l("可选 · {does}", "Optional · {does}", { does: s.does })}
                 >
                   <span className="text-[13px] font-bold">
                     {s.n} {s.name}
@@ -67,7 +73,9 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
         <div className="flex min-w-0 flex-col gap-5">
           <header className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[13px] text-ink2">{current.always ? `第 ${current.n} 步` : "可选步骤"}</div>
+              <div className="text-[13px] text-ink2">
+                {current.always ? l("第 {n} 步", "Step {n}", { n: current.n }) : l("可选步骤", "Optional Step")}
+              </div>
               <h3 className="m-0 text-xl font-bold text-ink">{current.name}</h3>
               <p className="m-0 mt-1.5 text-[15px] leading-relaxed text-ink">{current.does}</p>
             </div>
@@ -78,7 +86,7 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
                   onClick={() => onTryInLab(current.id, false)}
                   className="h-9 rounded-lg border border-line bg-panel px-3 text-sm text-ink hover:border-main"
                 >
-                  用自己的图试
+                  {l("用自己的图试", "Try with My Image")}
                 </button>
               )}
               {group && (
@@ -87,20 +95,20 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
                   onClick={() => onOpenSettings(group.id)}
                   className="h-9 rounded-lg bg-main px-3 text-sm font-bold text-on-main hover:bg-main/90"
                 >
-                  调这一步的参数
+                  {l("调这一步的参数", "Open Settings")}
                 </button>
               )}
             </div>
           </header>
 
           <section className="grid gap-3 sm:grid-cols-2">
-            <Card title="产出">{current.output}</Card>
-            <Card title="为什么重要">{current.detail}</Card>
+            <Card title={l("产出", "Output")}>{current.output}</Card>
+            <Card title={l("为什么重要", "Why It Matters")}>{current.detail}</Card>
           </section>
 
           {current.models && (
             <section>
-              <SectionTitle>可选的{current.models.label}</SectionTitle>
+              <SectionTitle>{l("可选的{label}", "{label} Options", { label: current.models.label })}</SectionTitle>
               <div className="overflow-hidden rounded-xl border border-line bg-panel">
                 {current.models.options.map((model, i) => (
                   <div key={model.value} className={`flex gap-4 px-4 py-2.5 text-sm ${i > 0 ? "border-t border-sunk" : ""}`}>
@@ -114,7 +122,7 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
 
           {group && (
             <section>
-              <SectionTitle>管这一步的参数</SectionTitle>
+              <SectionTitle>{l("管这一步的参数", "Settings for This Step")}</SectionTitle>
               <div className="overflow-hidden rounded-xl border border-line bg-panel">
                 {group.rows.map((row, i) => (
                   <div key={row.key} className={`flex gap-4 px-4 py-2.5 text-sm ${i > 0 ? "border-t border-sunk" : ""}`}>
@@ -126,12 +134,12 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
             </section>
           )}
           {!group && current.id === "merge" && (
-            <p className="m-0 text-sm text-ink2">这一步没有可调的参数。</p>
+            <p className="m-0 text-sm text-ink2">{l("这一步没有可调的参数。", "This step has no configurable settings.")}</p>
           )}
 
           {current.symptoms.length > 0 && (
             <section>
-              <SectionTitle>看到这些，就调这里</SectionTitle>
+              <SectionTitle>{l("看到这些，就调这里", "Troubleshooting")}</SectionTitle>
               <div className="grid gap-2 sm:grid-cols-2">
                 {current.symptoms.map((symptom) => (
                   <div key={symptom.see} className="rounded-xl border border-line bg-panel px-4 py-3 text-sm leading-relaxed">
@@ -145,15 +153,15 @@ export const PipelineGuide: React.FC<PipelineGuideProps> = ({ stage, onStageChan
 
           <nav className="flex justify-between border-t border-line pt-4 text-sm">
             {current.n > 0 ? (
-              <button type="button" className="text-main hover:underline" onClick={() => onStageChange(STAGES[current.n - 1].id)}>
-                ‹ {STAGES[current.n - 1].n} {STAGES[current.n - 1].name}
+              <button type="button" className="text-main hover:underline" onClick={() => onStageChange(stages[current.n - 1].id)}>
+                ‹ {stages[current.n - 1].n} {stages[current.n - 1].name}
               </button>
             ) : (
               <span />
             )}
-            {current.n < STAGES.length - 1 && (
-              <button type="button" className="text-main hover:underline" onClick={() => onStageChange(STAGES[current.n + 1].id)}>
-                {STAGES[current.n + 1].n} {STAGES[current.n + 1].name} ›
+            {current.n < stages.length - 1 && (
+              <button type="button" className="text-main hover:underline" onClick={() => onStageChange(stages[current.n + 1].id)}>
+                {stages[current.n + 1].n} {stages[current.n + 1].name} ›
               </button>
             )}
           </nav>

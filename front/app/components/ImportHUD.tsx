@@ -1,12 +1,14 @@
 import React from "react";
 import { Icon } from "@iconify/react";
 import type { ImportProgress } from "@/utils/comicArchive";
+import { useI18n } from "@/i18n";
 
 interface ImportHUDProps {
   progress: ImportProgress | null;
 }
 
 export const ImportHUD: React.FC<ImportHUDProps> = ({ progress }) => {
+  const { l } = useI18n();
   if (!progress) return null;
 
   const hasPercentage =
@@ -22,7 +24,7 @@ export const ImportHUD: React.FC<ImportHUDProps> = ({ progress }) => {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="正在导入漫画包"
+      aria-label={l("正在导入漫画包", "Importing manga")}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs p-4 select-none animate-fade-in"
     >
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200/90 p-6 max-w-md w-full flex flex-col items-center text-center">
@@ -37,7 +39,7 @@ export const ImportHUD: React.FC<ImportHUDProps> = ({ progress }) => {
 
         {/* Title */}
         <h3 className="text-base font-bold text-slate-900">
-          正在解析与载入漫画文件
+          {l("正在解析与载入漫画文件", "Reading and loading manga files")}
         </h3>
 
         {/* Dynamic Progress Message */}
@@ -48,9 +50,9 @@ export const ImportHUD: React.FC<ImportHUDProps> = ({ progress }) => {
         {/* Progress Bar */}
         <div className="w-full mt-4">
           <div className="flex items-center justify-between text-xs text-slate-500 font-mono mb-1.5">
-            <span>处理进度</span>
+            <span>{l("处理进度", "Progress")}</span>
             <span className="font-semibold text-slate-800">
-              {percent !== null ? `${percent}%` : "解析中…"}
+              {percent !== null ? `${percent}%` : l("解析中…", "Parsing…")}
             </span>
           </div>
           <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
@@ -68,7 +70,7 @@ export const ImportHUD: React.FC<ImportHUDProps> = ({ progress }) => {
         {/* Safety note */}
         <p className="text-[11px] text-slate-400 mt-4 flex items-center gap-1.5">
           <Icon icon="carbon:security" className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          <span>原图正在安全存入本地高速 IndexedDB 数据库</span>
+          <span>{l("原图正在安全存入本地高速 IndexedDB 数据库", "Original pages are saved securely to local storage")}</span>
         </p>
       </div>
     </div>

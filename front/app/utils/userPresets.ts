@@ -1,3 +1,4 @@
+import { L } from "@/i18n";
 import type { PresetProfile, TranslationSettings } from "@/types";
 
 const STORAGE_KEY = "manga_translator_user_presets";
@@ -28,7 +29,7 @@ export function saveUserPresets(presets: PresetProfile[]): void {
 export function addUserPreset(
   name: string,
   settings: Partial<TranslationSettings>,
-  description = "用户自定义方案"
+  description = L("用户自定义方案", "Custom preset")
 ): PresetProfile {
   const preset: PresetProfile = {
     id: `user-preset-${Date.now()}`,

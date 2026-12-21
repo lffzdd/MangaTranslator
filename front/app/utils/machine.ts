@@ -3,6 +3,7 @@
  * whether two runs met the same conditions.
  */
 import type { ReadyBackend } from "@/api/client";
+import { L } from "@/i18n";
 import { backendHeaders } from "@/utils/backend";
 import { recommendSettings, type MachineMemory } from "./recommend";
 
@@ -139,35 +140,101 @@ export function machineFit(
  * that a difference in speed may come from the machine rather than the settings.
  */
 export function envDifferences(a: RunEnv | undefined, b: RunEnv | undefined): string[] {
-  if (!a || !b) return ["有一次是旧版本跑的，没记下当时的电脑状态"];
+  if (!a || !b) {
+    return [
+      L(
+        "有一次是旧版本跑的，没记下当时的电脑状态",
+        "One run was recorded by an older version without machine telemetry",
+      ),
+    ];
+  }
   const notes: string[] = [];
-  if (a.warmup !== b.warmup) notes.push("只有一次先预热了模型");
-  if (a.start.engineVersion !== b.start.engineVersion) notes.push(`引擎版本不同（${a.start.engineVersion} / ${b.start.engineVersion}）`);
-  if (a.start.onPower != null && b.start.onPower != null && a.start.onPower !== b.start.onPower) notes.push("一次插着电源、一次用电池");
-  if (a.start.lowPower !== b.start.lowPower && (a.start.lowPower || b.start.lowPower)) notes.push("有一次开着低电量模式");
+  if (a.warmup !== b.warmup) {
+    notes.push(L("只有一次先预热了模型", "Only one run warmed up models beforehand"));
+  }
+  if (a.start.engineVersion !== b.start.engineVersion) {
+    notes.push(
+      L("引擎版本不同（{a} / {b}）", "Different engine versions ({a} / {b})", {
+        a: a.start.engineVersion,
+        b: b.start.engineVersion,
+      }),
+    );
+  }
+  if (a.start.onPower != null && b.start.onPower != null && a.start.onPower !== b.start.onPower) {
+    notes.push(L("一次插着电源、一次用电池", "One run was on AC power and the other on battery"));
+  }
+  if (a.start.lowPower !== b.start.lowPower && (a.start.lowPower || b.start.lowPower)) {
+    notes.push(L("有一次开着低电量模式", "Low Power Mode was enabled during one run"));
+  }
   const engineA = a.start.engine?.total;
   const engineB = b.start.engine?.total;
   if (engineA != null && engineB != null && Math.abs(engineA - engineB) > 3 * GB) {
-    notes.push(`开始时引擎占的内存差了 ${gb(Math.abs(engineA - engineB), 0)}（${gb(engineA, 0)} / ${gb(engineB, 0)}）`);
+    notes.push(
+      L(
+        "开始时引擎占的内存差了 {diff}（{a} / {b}）",
+        "Starting engine memory differed by {diff} ({a} / {b})",
+        { diff: gb(Math.abs(engineA - engineB), 0), a: gb(engineA, 0), b: gb(engineB, 0) },
+      ),
+    );
   }
   const peakA = a.maxEngine;
   const peakB = b.maxEngine;
   if (peakA != null && peakB != null && Math.abs(peakA - peakB) > 2 * GB) {
-    notes.push(`跑的时候引擎最多占了 ${gb(peakA)} / ${gb(peakB)}，${peakA > peakB ? "前" : "后"}一次把内存挤满了`);
+    notes.push(
+      L(
+        "跑的时候引擎最多占了 {a} / {b}，{whichZh}一次把内存挤满了",
+        "Peak engine memory was {a} vs. {b}; the {whichEn} run filled memory",
+        {
+          a: gb(peakA),
+          b: gb(peakB),
+          whichZh: peakA > peakB ? "前" : "后",
+          whichEn: peakA > peakB ? "first" : "second",
+        },
+      ),
+    );
   }
   const tightA = runWasTight(a);
   const tightB = runWasTight(b);
   const lowA = a.minAvailable ?? a.start.memoryAvailable;
   const lowB = b.minAvailable ?? b.start.memoryAvailable;
-  if (tightA !== tightB) notes.push(`${tightA ? "前" : "后"}一次跑的时候内存紧张`);
-  else if (tightA && lowA != null && lowB != null && Math.abs(lowA - lowB) > GB && Math.min(lowA, lowB) < Math.max(lowA, lowB) / 2) {
+  if (tightA !== tightB) {
+    notes.push(
+      L("{whichZh}一次跑的时候内存紧张", "Memory was tight during the {whichEn} run", {
+        whichZh: tightA ? "前" : "后",
+        whichEn: tightA ? "first" : "second",
+      }),
+    );
+  } else if (
+    tightA &&
+    lowA != null &&
+    lowB != null &&
+    Math.abs(lowA - lowB) > GB &&
+    Math.min(lowA, lowB) < Math.max(lowA, lowB) / 2
+  ) {
     // Both were short; say which was much shorter.
-    notes.push(`两次内存都紧，${lowA < lowB ? "前" : "后"}一次更紧：可用内存最少 ${gb(lowA)} / ${gb(lowB)}`);
+    notes.push(
+      L(
+        "两次内存都紧，{whichZh}一次更紧：可用内存最少 {a} / {b}",
+        "Memory was tight in both runs, tighter in the {whichEn}: min free {a} vs. {b}",
+        {
+          whichZh: lowA < lowB ? "前" : "后",
+          whichEn: lowA < lowB ? "first" : "second",
+          a: gb(lowA),
+          b: gb(lowB),
+        },
+      ),
+    );
   }
   const swapA = a.maxSwap ?? a.start.swapUsed;
   const swapB = b.maxSwap ?? b.start.swapUsed;
   if (swapA != null && swapB != null && Math.abs(swapA - swapB) > 2 * GB) {
-    notes.push(`跑的时候交换空间差了 ${gb(Math.abs(swapA - swapB), 0)}（${gb(swapA, 0)} / ${gb(swapB, 0)}）`);
+    notes.push(
+      L(
+        "跑的时候交换空间差了 {diff}（{a} / {b}）",
+        "Swap usage differed by {diff} ({a} / {b})",
+        { diff: gb(Math.abs(swapA - swapB), 0), a: gb(swapA, 0), b: gb(swapB, 0) },
+      ),
+    );
   }
   return notes;
 }

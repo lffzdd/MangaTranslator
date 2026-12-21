@@ -1,3 +1,5 @@
+import { L } from "@/i18n";
+
 /**
  * Volumes are usually imported from files named like "Title 6 - Release.epub"
  * or "第6卷". When a project lacks the first volumes, numbering by position
@@ -25,8 +27,8 @@ export function parseVolumeNumber(name: string): number | null {
   return candidates.length > 0 ? candidates[candidates.length - 1] : null;
 }
 
-/** Short label for a volume: "第 6 卷" from its name, else "第 3 本" by position. */
+/** Short label for a volume: "第 6 卷" / "Vol. 6" from its name, else "第 3 本" / "Book 3" by position. */
 export function volumeLabel(name: string, index: number): string {
   const parsed = parseVolumeNumber(name);
-  return parsed !== null ? `第 ${parsed} 卷` : `第 ${index + 1} 本`;
+  return parsed !== null ? L("第 {n} 卷", "Vol. {n}", { n: parsed }) : L("第 {n} 本", "Book {n}", { n: index + 1 });
 }

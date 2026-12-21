@@ -25,9 +25,15 @@ import {
   refreshProviderModels,
   resolveModelForProvider,
 } from "@/utils/modelService";
-import { getTranslatorLabel, isExternalCliProvider, needsManagedKey, unsupportedCredentialReason } from "@/config";
+import { isExternalCliProvider, needsManagedKey, unsupportedCredentialReason } from "@/config";
 import type { ReadyBackend, TranslatorRuntimeStatus } from "@/api/client";
-import { DEFAULT_PRE_DICT_EXAMPLES, DEFAULT_POST_DICT_EXAMPLES } from "@/components/RulesManagerModal/types";
+import { getLocale, L, useI18n } from "@/i18n";
+import { localizedTranslatorLabel } from "@/screens/settings/schema";
+import {
+  DEFAULT_PRE_DICT_EXAMPLES,
+  getDefaultFilterText,
+  getDefaultPostDictExamples,
+} from "@/components/RulesManagerModal/types";
 
 export interface TranslationReadiness {
   canStart: boolean;
@@ -61,26 +67,43 @@ export function getTranslationReadiness(
   }
   const unsupported = unsupportedCredentialReason(translator);
   if (unsupported) {
-    return { canStart: false, blockedReason: unsupported };
+    const blockedReason =
+      getLocale() === "en" && /[\u4e00-\u9fff]/.test(unsupported)
+        ? "Managed API keys are not supported for this engine in the desktop app yet. Please use DeepSeek, Gemini, or a Custom OpenAI-compatible API."
+        : unsupported;
+    return { canStart: false, blockedReason };
   }
   if (isExternalCliProvider(translator)) {
     const cliStatus = options.cliStatus;
     if (cliStatus && !cliStatus.available) {
       return {
         canStart: false,
-        blockedReason: cliStatus.hint || "未在本机检测到 Antigravity CLI（agy），请先安装并运行 `agy login`",
+        blockedReason:
+          cliStatus.hint ||
+          L(
+            "未在本机检测到 Antigravity CLI（agy），请先安装并运行 `agy login`",
+            "Antigravity CLI (agy) was not found on this machine. Install it and run `agy login` first.",
+          ),
       };
     }
     if (cliStatus && !cliStatus.loggedIn) {
       return {
         canStart: false,
-        blockedReason: cliStatus.hint || "本机 Antigravity CLI 尚未登录，请先在终端运行 `agy login`",
+        blockedReason:
+          cliStatus.hint ||
+          L(
+            "本机 Antigravity CLI 尚未登录，请先在终端运行 `agy login`",
+            "Local Antigravity CLI is not signed in. Run `agy login` in your terminal first.",
+          ),
       };
     }
     if ((options.requireModel ?? true) && !model.trim()) {
       return {
         canStart: false,
-        blockedReason: "请先在「翻译参数」检测本机 Antigravity CLI 并选择一个可用模型",
+        blockedReason: L(
+          "请先在「翻译参数」检测本机 Antigravity CLI 并选择一个可用模型",
+          "Open Settings to detect local Antigravity CLI and select an available model.",
+        ),
       };
     }
     return { canStart: true, blockedReason: null };
@@ -89,16 +112,23 @@ export function getTranslationReadiness(
     return { canStart: true, blockedReason: null };
   }
   if (!credential) {
-    const locationLabel = options.locationLabel ?? "「翻译参数」";
+    const locationLabel = options.locationLabel ?? L("「翻译参数」", "Settings");
     return {
       canStart: false,
-      blockedReason: `请先在${locationLabel}中为「${getTranslatorLabel(translator)}」选择一个 API Key`,
+      blockedReason: L(
+        "请先在{location}中为「{provider}」选择一个 API Key",
+        "Select an API key for {provider} in {location} first.",
+        { location: locationLabel, provider: localizedTranslatorLabel(translator) },
+      ),
     };
   }
   if ((options.requireModel ?? true) && !model.trim()) {
     return {
       canStart: false,
-      blockedReason: "请先从云端获取并选择一个可用模型",
+      blockedReason: L(
+        "请先从云端获取并选择一个可用模型",
+        "Fetch and select an available model first.",
+      ),
     };
   }
   return { canStart: true, blockedReason: null };
@@ -250,6 +280,7 @@ export const SettingsProvider: React.FC<{
   backendSessionKey?: string | null;
   backend?: ReadyBackend | null;
 }> = ({ children, backendSessionKey = null, backend = null }) => {
+  const { locale } = useI18n();
   const [initialSettings] = useState<Partial<TranslationSettings>>(() => loadSettings());
 
   // Pipeline Mode
@@ -273,7 +304,9 @@ export const SettingsProvider: React.FC<{
 
   // Translation
   const [translator, setTranslator] = useState<TranslatorKey>(initialSettings.translator || "deepseek");
-  const [targetLanguage, setTargetLanguage] = useState(initialSettings.targetLanguage || "CHS");
+  const [targetLanguage, setTargetLanguage] = useState(
+    () => initialSettings.targetLanguage || (getLocale() === "en" ? "ENG" : "CHS"),
+  );
   const [activeCredential, setActiveCredential] = useState<CredentialBinding | null>(null);
   const [cliRuntimeStatus, setCliRuntimeStatus] = useState<Record<string, TranslatorRuntimeStatus | null>>(() =>
     loadAllCachedCliRuntimeStatus()
@@ -316,8 +349,12 @@ export const SettingsProvider: React.FC<{
 
   // Rules & Dictionaries
   const [preDict, setPreDict] = useState<DictionaryEntry[]>(initialSettings.preDict || DEFAULT_PRE_DICT_EXAMPLES);
-  const [postDict, setPostDict] = useState<DictionaryEntry[]>(initialSettings.postDict || DEFAULT_POST_DICT_EXAMPLES);
-  const [filterText, setFilterText] = useState<string>(initialSettings.filterText ?? "SFX, 招募, 禁转");
+  const [postDict, setPostDict] = useState<DictionaryEntry[]>(
+    () => initialSettings.postDict || getDefaultPostDictExamples(),
+  );
+  const [filterText, setFilterText] = useState<string>(
+    () => initialSettings.filterText ?? getDefaultFilterText(),
+  );
   const [skipLang, setSkipLang] = useState<string>(initialSettings.skipLang || "");
 
   // Prompt Engineering
@@ -749,13 +786,12 @@ export const SettingsProvider: React.FC<{
     [currentSettings]
   );
 
-  const translationReadiness = useMemo(
-    () =>
-      getTranslationReadiness(pipelineMode, translator, activeBinding?.handle ?? null, llmModel, {
-        cliStatus: isExternalCliProvider(translator) ? cliRuntimeStatus[translator] ?? null : null,
-      }),
-    [pipelineMode, translator, activeBinding, llmModel, cliRuntimeStatus]
-  );
+  const translationReadiness = useMemo(() => {
+    void locale;
+    return getTranslationReadiness(pipelineMode, translator, activeBinding?.handle ?? null, llmModel, {
+      cliStatus: isExternalCliProvider(translator) ? cliRuntimeStatus[translator] ?? null : null,
+    });
+  }, [pipelineMode, translator, activeBinding, llmModel, cliRuntimeStatus, locale]);
 
   const value = useMemo<SettingsContextType>(
     () => ({

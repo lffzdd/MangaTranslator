@@ -4,6 +4,7 @@ import type { ImportPlan } from "@/hooks/useProjectManager";
 import type { ImportResult } from "@/utils/comicArchive";
 import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 import { Button } from "@/ui/Button";
+import { useI18n } from "@/i18n";
 
 export interface LibraryProps {
   /** Scroll to this work's card and flash it (「在作品库中显示」 in the side nav). */
@@ -35,15 +36,23 @@ function tintFor(id: string): string {
   return COVER_TINTS[Math.abs(hash) % COVER_TINTS.length];
 }
 
-function describe(project: ComicProject, runningState: LibraryProps["runningState"]): { text: string; tone: string; bar: string } {
+function describe(
+  project: ComicProject,
+  runningState: LibraryProps["runningState"],
+  l: (zh: string, en: string, vars?: Record<string, string | number>) => string,
+): { text: string; tone: string; bar: string } {
   const { pageCount, finishedCount } = project;
   // The bar always shows finished pages, in the same green as the progress map.
-  if (runningState === "running") return { text: `翻译中 · ${finishedCount} / ${pageCount}`, tone: "text-main", bar: "bg-ok animate-pulse" };
-  if (runningState === "paused") return { text: `已暂停 · ${finishedCount} / ${pageCount}`, tone: "text-warn", bar: "bg-ok" };
-  if (pageCount === 0) return { text: "还没有页面", tone: "text-ink2", bar: "bg-ok" };
-  if (finishedCount >= pageCount) return { text: "已完成", tone: "text-ok", bar: "bg-ok" };
-  if (finishedCount === 0) return { text: "已导入，等待开始", tone: "text-ink2", bar: "bg-ok" };
-  return { text: `进行到一半 · ${finishedCount} / ${pageCount}`, tone: "text-warn", bar: "bg-ok" };
+  if (runningState === "running") {
+    return { text: l("翻译中 · {done} / {total}", "Translating · {done} / {total}", { done: finishedCount, total: pageCount }), tone: "text-main", bar: "bg-ok animate-pulse" };
+  }
+  if (runningState === "paused") {
+    return { text: l("已暂停 · {done} / {total}", "Paused · {done} / {total}", { done: finishedCount, total: pageCount }), tone: "text-warn", bar: "bg-ok" };
+  }
+  if (pageCount === 0) return { text: l("还没有页面", "No pages yet"), tone: "text-ink2", bar: "bg-ok" };
+  if (finishedCount >= pageCount) return { text: l("已完成", "Completed"), tone: "text-ok", bar: "bg-ok" };
+  if (finishedCount === 0) return { text: l("已导入，等待开始", "Imported, ready to start"), tone: "text-ink2", bar: "bg-ok" };
+  return { text: l("进行到一半 · {done} / {total}", "In progress · {done} / {total}", { done: finishedCount, total: pageCount }), tone: "text-warn", bar: "bg-ok" };
 }
 
 const ProjectCard: React.FC<{
@@ -56,11 +65,12 @@ const ProjectCard: React.FC<{
   onDropVolumes: (files: File[]) => void;
   flash?: boolean;
 }> = ({ project, runningState, onOpen, onRename, onDelete, onPickVolumes, onDropVolumes, flash }) => {
+  const { l } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(project.title);
-  const status = describe(project, runningState);
+  const status = describe(project, runningState, l);
   const pct = project.pageCount > 0 ? Math.round((project.finishedCount / project.pageCount) * 100) : 0;
   const volumes = project.volumeCount ?? 0;
 
@@ -96,10 +106,10 @@ const ProjectCard: React.FC<{
     >
       {dropTarget && (
         <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex aspect-[3/4] items-center justify-center rounded-lg bg-main/85 px-3 text-center text-sm font-bold text-on-main">
-          松手加入「{project.title}」作为新卷
+          {l("松手加入「{title}」作为新卷", 'Drop to add as new volume to "{title}"', { title: project.title })}
         </div>
       )}
-      <button type="button" onClick={onOpen} className="flex flex-col gap-2.5 text-left" aria-label={`打开 ${project.title}`}>
+      <button type="button" onClick={onOpen} className="flex flex-col gap-2.5 text-left" aria-label={l("打开 {title}", "Open {title}", { title: project.title })}>
         <div
           className="flex aspect-[3/4] items-center justify-center overflow-hidden rounded-lg text-[#F6F3EC]"
           style={{ background: tintFor(project.id) }}
@@ -115,7 +125,7 @@ const ProjectCard: React.FC<{
         <input
           autoFocus
           value={title}
-          aria-label="作品名"
+          aria-label={l("作品名", "Work title")}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={commitRename}
           onKeyDown={(e) => {
@@ -133,7 +143,9 @@ const ProjectCard: React.FC<{
         </div>
       )}
       <div className="text-[13px] text-ink2">
-        {volumes > 1 ? `${volumes} 卷` : "单卷"} · {project.pageCount} 页
+        {volumes > 1
+          ? l("{v} 卷 · {p} 页", "{v} vols · {p} pages", { v: volumes, p: project.pageCount })
+          : l("单卷 · {p} 页", project.pageCount === 1 ? "1 vol · 1 page" : "1 vol · {p} pages", { p: project.pageCount })}
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-sunk">
         <div className={`h-full rounded-full ${status.bar}`} style={{ width: `${pct}%` }} />
@@ -142,7 +154,7 @@ const ProjectCard: React.FC<{
 
       <button
         type="button"
-        aria-label="更多操作"
+        aria-label={l("更多操作", "More actions")}
         aria-expanded={menuOpen}
         onClick={() => setMenuOpen((open) => !open)}
         onBlur={() => window.setTimeout(() => setMenuOpen(false), 150)}
@@ -151,7 +163,7 @@ const ProjectCard: React.FC<{
         ⋯
       </button>
       {menuOpen && (
-        <div role="menu" className="absolute right-5 top-14 z-10 flex w-40 flex-col rounded-lg border border-line bg-panel py-1 shadow-lg">
+        <div role="menu" className="absolute right-5 top-14 z-10 flex min-w-[176px] flex-col rounded-lg border border-line bg-panel py-1 shadow-lg">
           <button
             type="button"
             role="menuitem"
@@ -160,9 +172,9 @@ const ProjectCard: React.FC<{
               setMenuOpen(false);
               onPickVolumes("files");
             }}
-            className="px-3 py-2 text-left text-sm hover:bg-sunk"
+            className="whitespace-nowrap px-3 py-2 text-left text-sm hover:bg-sunk"
           >
-            添加卷（文件）…
+            {l("添加卷（文件）…", "Add volumes (files)…")}
           </button>
           <button
             type="button"
@@ -172,9 +184,9 @@ const ProjectCard: React.FC<{
               setMenuOpen(false);
               onPickVolumes("folder");
             }}
-            className="px-3 py-2 text-left text-sm hover:bg-sunk"
+            className="whitespace-nowrap px-3 py-2 text-left text-sm hover:bg-sunk"
           >
-            添加卷（文件夹）…
+            {l("添加卷（文件夹）…", "Add volumes (folder)…")}
           </button>
           <div className="my-1 h-px bg-line" />
           <button
@@ -186,9 +198,9 @@ const ProjectCard: React.FC<{
               setTitle(project.title);
               setRenaming(true);
             }}
-            className="px-3 py-2 text-left text-sm hover:bg-sunk"
+            className="whitespace-nowrap px-3 py-2 text-left text-sm hover:bg-sunk"
           >
-            重命名
+            {l("重命名", "Rename")}
           </button>
           <button
             type="button"
@@ -198,9 +210,9 @@ const ProjectCard: React.FC<{
               setMenuOpen(false);
               onDelete();
             }}
-            className="px-3 py-2 text-left text-sm text-accent-ink hover:bg-sunk"
+            className="whitespace-nowrap px-3 py-2 text-left text-sm text-accent-ink hover:bg-sunk"
           >
-            删除作品
+            {l("删除作品", "Delete work")}
           </button>
         </div>
       )}
@@ -227,6 +239,7 @@ export const Library: React.FC<LibraryProps> = ({
   onRenameProject,
   onDeleteProject,
 }) => {
+  const { l } = useI18n();
   const [query, setQuery] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -302,24 +315,26 @@ export const Library: React.FC<LibraryProps> = ({
       }}
     >
       <div className="flex items-center gap-3">
-        <h1 className="m-0 font-serif text-[26px] font-bold">作品库</h1>
-        <span className="text-sm text-ink2">{projects.length} 部作品</span>
+        <h1 className="m-0 font-serif text-[26px] font-bold">{l("作品库", "Library")}</h1>
+        <span className="whitespace-nowrap text-sm text-ink2">
+          {l("{n} 部作品", projects.length === 1 ? "1 work" : "{n} works", { n: projects.length })}
+        </span>
         <div className="flex-1" />
         <input
-          aria-label="搜索作品"
-          placeholder="搜索作品"
+          aria-label={l("搜索作品", "Search library")}
+          placeholder={l("搜索作品", "Search library")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="h-10 w-[220px] rounded-[10px] border border-line bg-panel px-3.5 text-sm text-ink outline-none focus:border-main"
         />
-        <Button variant="quiet" onClick={() => setNaming(true)} title="先起名，之后再往里加卷">
-          新建空作品
+        <Button variant="quiet" className="whitespace-nowrap" onClick={() => setNaming(true)} title={l("先起名，之后再往里加卷", "Create a work first and add volumes later")}>
+          {l("新建空作品", "New Work")}
         </Button>
-        <Button variant="outline" onClick={() => folderInput.current?.click()}>
-          选择文件夹
+        <Button variant="outline" className="whitespace-nowrap" onClick={() => folderInput.current?.click()}>
+          {l("选择文件夹", "Add Folder")}
         </Button>
-        <Button variant="primary" size="lg" onClick={() => fileInput.current?.click()}>
-          导入作品
+        <Button variant="primary" size="lg" className="whitespace-nowrap" onClick={() => fileInput.current?.click()}>
+          {l("导入作品", "Import")}
         </Button>
         <input
           ref={fileInput}
@@ -370,7 +385,7 @@ export const Library: React.FC<LibraryProps> = ({
       {notice && (
         <div role="status" className="flex items-start gap-3 rounded-xl bg-warn-soft px-4 py-3 text-sm text-ink">
           <span className="flex-1 leading-relaxed">{notice}</span>
-          <button type="button" onClick={onDismissNotice} aria-label="关闭提示" className="text-ink2 hover:text-ink">
+          <button type="button" onClick={onDismissNotice} aria-label={l("关闭提示", "Dismiss notice")} className="text-ink2 hover:text-ink">
             ✕
           </button>
         </div>
@@ -382,24 +397,24 @@ export const Library: React.FC<LibraryProps> = ({
         }`}
       >
         {dragging
-          ? "松手导入。和已有作品同名的，会问你要不要加进去。"
-          : "把 EPUB、CBZ 或图片文件夹拖到这里新建作品；拖到某部作品上，就作为新卷加入它。"}
+          ? l("松手导入。和已有作品同名的，会问你要不要加进去。", "Drop to import. Matching titles will prompt to merge as new volumes.")
+          : l("把 EPUB、CBZ 或图片文件夹拖到这里新建作品；拖到某部作品上，就作为新卷加入它。", "Drop EPUB, CBZ, or image folders here to create a new work — or drop onto a card to add volumes.")}
       </div>
 
       {isLoading && projects.length === 0 ? (
-        <div className="py-16 text-center text-ink2">正在读取作品库…</div>
+        <div className="py-16 text-center text-ink2">{l("正在读取作品库…", "Loading library…")}</div>
       ) : projects.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-16 text-center">
-          <div className="font-serif text-xl font-bold">还没有作品</div>
+          <div className="font-serif text-xl font-bold">{l("还没有作品", "Your library is empty")}</div>
           <div className="max-w-md text-sm leading-relaxed text-ink2">
-            导入一本漫画开始。支持 EPUB、CBZ、ZIP 和图片文件夹，导入后图片会保存在本机。
+            {l("导入一本漫画开始。支持 EPUB、CBZ、ZIP 和图片文件夹，导入后图片会保存在本机。", "Import a manga to get started. Supports EPUB, CBZ, ZIP, and image folders — all files stay on your device.")}
           </div>
           <Button variant="primary" size="lg" onClick={() => fileInput.current?.click()}>
-            导入第一本漫画
+            {l("导入第一本漫画", "Import First Manga")}
           </Button>
         </div>
       ) : shown.length === 0 ? (
-        <div className="py-16 text-center text-ink2">没有找到「{query}」</div>
+        <div className="py-16 text-center text-ink2">{l("没有找到「{query}」", 'No works matching "{query}"', { query })}</div>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-5">
           {shown.map((project) => (
@@ -455,6 +470,7 @@ const MergeDialog: React.FC<{
   onCreate: () => void;
   onCancel: () => void;
 }> = ({ plan, onAdd, onCreate, onCancel }) => {
+  const { l } = useI18n();
   const addRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     addRef.current?.focus();
@@ -474,12 +490,20 @@ const MergeDialog: React.FC<{
         className="flex w-[460px] flex-col gap-3 rounded-2xl border border-line bg-panel p-6 text-ink shadow-2xl"
       >
         <h2 id="merge-title" className="m-0 text-lg font-bold">
-          加入「{match?.title}」？
+          {l("加入「{title}」？", 'Add to "{title}"?', { title: match?.title ?? "" })}
         </h2>
         <div className="text-sm leading-relaxed text-ink2">
-          作品库里已经有「{match?.title}」。这次导入的
-          {names.length === 1 ? `「${names[0]}」` : ` ${names.length} 卷`}（共 {result.files.length} 页）看起来是同一部作品，
-          可以作为新卷加进去，会按卷号自动排好。
+          {names.length === 1
+            ? l(
+                "作品库里已经有「{title}」。这次导入的「{vol}」（共 {pages} 页）看起来是同一部作品，可以作为新卷加进去，会按卷号自动排好。",
+                '"{title}" is already in your library. "{vol}" ({pages} pages) looks like part of the same series — add it as a new volume and it will be sorted automatically.',
+                { title: match?.title ?? "", vol: names[0], pages: result.files.length },
+              )
+            : l(
+                "作品库里已经有「{title}」。这次导入的 {count} 卷（共 {pages} 页）看起来是同一部作品，可以作为新卷加进去，会按卷号自动排好。",
+                '"{title}" is already in your library. These {count} volumes ({pages} pages) look like part of the same series — add them as new volumes and they will be sorted automatically.',
+                { title: match?.title ?? "", count: names.length, pages: result.files.length },
+              )}
         </div>
         {names.length > 1 && (
           <ul className="m-0 max-h-32 list-none overflow-y-auto rounded-lg bg-sunk px-3 py-2 text-[13px] text-ink2">
@@ -491,12 +515,12 @@ const MergeDialog: React.FC<{
           </ul>
         )}
         <div className="mt-2 flex justify-end gap-2">
-          <Button onClick={onCancel}>取消</Button>
+          <Button onClick={onCancel}>{l("取消", "Cancel")}</Button>
           <Button variant="outline" onClick={onCreate}>
-            新建一部作品
+            {l("新建一部作品", "Create New Work")}
           </Button>
           <Button ref={addRef} variant="primary" onClick={onAdd}>
-            加入已有作品
+            {l("加入已有作品", "Add to Existing")}
           </Button>
         </div>
       </div>
@@ -509,6 +533,7 @@ const NameDialog: React.FC<{
   onCreate: (title: string) => void;
   onCancel: () => void;
 }> = ({ taken, onCreate, onCancel }) => {
+  const { l } = useI18n();
   const [title, setTitle] = useState("");
   const name = title.trim();
   const duplicate = taken.some((existing) => existing.trim() === name);
@@ -531,27 +556,33 @@ const NameDialog: React.FC<{
         className="flex w-[420px] flex-col gap-3 rounded-2xl border border-line bg-panel p-6 text-ink shadow-2xl"
       >
         <h2 id="name-title" className="m-0 text-lg font-bold">
-          新建空作品
+          {l("新建空作品", "New Empty Work")}
         </h2>
         <input
           autoFocus
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          placeholder="作品名，比如「海边的灯塔」"
-          aria-label="作品名"
+          placeholder={l("作品名，比如「海边的灯塔」", 'Work title, e.g. "Lighthouse by the Sea"')}
+          aria-label={l("作品名", "Work title")}
           className="h-10 rounded-[10px] border border-line bg-bg px-3 text-[15px] text-ink outline-none focus:border-main"
         />
         <div className="text-sm leading-relaxed text-ink2">
           {duplicate
-            ? "作品库里已经有同名作品，仍然可以新建，但之后导入同名的卷时会先问你加到哪一部。"
-            : "建好后会打开这部作品，再用「＋ 添加卷」或把文件拖进来。之后导入同名的卷，会问你要不要加进来。"}
+            ? l(
+                "作品库里已经有同名作品，仍然可以新建，但之后导入同名的卷时会先问你加到哪一部。",
+                "A work with this title already exists. You can still create it, and future imports with the same name will ask where to add them.",
+              )
+            : l(
+                "建好后会打开这部作品，再用「＋ 添加卷」或把文件拖进来。之后导入同名的卷，会问你要不要加进来。",
+                'The work will open once created. Use "+ Add volume" or drag files in, and matching future imports will offer to merge automatically.',
+              )}
         </div>
         <div className="mt-2 flex justify-end gap-2">
           <Button type="button" onClick={onCancel}>
-            取消
+            {l("取消", "Cancel")}
           </Button>
           <Button type="submit" variant="primary" disabled={!name}>
-            新建
+            {l("新建", "Create")}
           </Button>
         </div>
       </form>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { useI18n } from "@/i18n";
 
 /**
  * A side panel whose width the user sets by dragging its edge, and which can be
@@ -110,16 +111,19 @@ export interface ResizeEdgeProps {
 }
 
 /** Thin grab strip on a panel's edge. The panel needs `position: relative`. */
-export const ResizeEdge: React.FC<ResizeEdgeProps> = ({ edge, active, onPointerDown, onDoubleClick, label = "调整宽度", inside = false }) => (
-  <div
-    role="separator"
-    aria-orientation="vertical"
-    aria-label={label}
-    title="拖动调整宽度，双击恢复默认"
-    onPointerDown={onPointerDown}
-    onDoubleClick={onDoubleClick}
-    className={`absolute top-0 z-30 h-full w-[6px] cursor-col-resize transition-colors hover:bg-main/30 ${
-      edge === "right" ? (inside ? "right-0" : "-right-[3px]") : inside ? "left-0" : "-left-[3px]"
-    } ${active ? "bg-main/40" : ""}`}
-  />
-);
+export const ResizeEdge: React.FC<ResizeEdgeProps> = ({ edge, active, onPointerDown, onDoubleClick, label, inside = false }) => {
+  const { l } = useI18n();
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label ?? l("调整宽度", "Resize panel")}
+      title={l("拖动调整宽度，双击恢复默认", "Drag to resize, double-click to reset")}
+      onPointerDown={onPointerDown}
+      onDoubleClick={onDoubleClick}
+      className={`absolute top-0 z-30 h-full w-[6px] cursor-col-resize transition-colors hover:bg-main/30 ${
+        edge === "right" ? (inside ? "right-0" : "-right-[3px]") : inside ? "left-0" : "-left-[3px]"
+      } ${active ? "bg-main/40" : ""}`}
+    />
+  );
+};

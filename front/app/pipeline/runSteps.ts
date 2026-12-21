@@ -1,4 +1,5 @@
 import type { StatusKey } from "@/types";
+import { getLocale, L, type Locale } from "@/i18n";
 import { STAGE_BY_ID, type StageId } from "./stages";
 
 /**
@@ -40,10 +41,22 @@ export const stageOfStatus = (status: StatusKey | undefined): StageId | null =>
 /** 0-based position of a step in RUN_STEPS. */
 export const stepIndex = (stage: StageId): number => RUN_STEPS.findIndex((step) => step.stage === stage);
 
+const STAGE_NAME_EN: Record<StageId, string> = {
+  prepare: "Load & Prepare",
+  detect: "Text Detection",
+  ocr: "OCR",
+  merge: "Merge Lines",
+  translate: "Translation",
+  mask: "Masking",
+  inpaint: "Inpainting",
+  render: "Rendering",
+};
+
 /** A step's name for a page while it runs. */
-export function stepName(stage: StageId): string {
-  if (stage === "prepare") return "读图、准备模型";
-  return STAGE_BY_ID[stage].name;
+export function stepName(stage: StageId, locale: Locale = getLocale()): string {
+  if (stage === "prepare") return L("读图、准备模型", STAGE_NAME_EN.prepare, undefined, locale);
+  const st = STAGE_BY_ID[stage] as { name: string; nameEn?: string };
+  return L(st.name, st.nameEn ?? STAGE_NAME_EN[stage], undefined, locale);
 }
 
 /** A step this long is called out: the page may be stuck rather than slow. */

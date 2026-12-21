@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { Button } from "./Button";
+import { useI18n } from "@/i18n";
 
 export interface ConfirmDialogProps {
   title: string;
@@ -11,6 +12,7 @@ export interface ConfirmDialogProps {
 }
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, body, confirmLabel, danger, onConfirm, onCancel }) => {
+  const { l } = useI18n();
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
@@ -34,7 +36,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, body, confi
         <div className="text-sm leading-relaxed text-ink2">{body}</div>
         <div className="mt-2 flex justify-end gap-2">
           <Button ref={cancelRef} onClick={onCancel}>
-            取消
+            {l("取消", "Cancel")}
           </Button>
           <Button variant={danger ? "danger" : "primary"} onClick={onConfirm}>
             {confirmLabel}

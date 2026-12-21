@@ -1,5 +1,6 @@
 import React from "react";
 import { Icon } from "@iconify/react";
+import { useI18n } from "@/i18n";
 
 export interface AIDiagnosisResult {
   status: "success" | "error";
@@ -30,6 +31,7 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
   isLoading,
   onApplyPatch,
 }) => {
+  const { l } = useI18n();
   if (!isOpen) return null;
 
   const patch = result?.recommendedPatch || {};
@@ -49,7 +51,7 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-ink flex items-center gap-2">
-                AI 性能与调优诊断
+                {l("AI 性能与调优诊断", "AI Performance Diagnosis")}
                 {result && (
                   <span
                     className={`text-xs font-mono px-2 py-0.5 rounded-full font-semibold border ${
@@ -58,18 +60,25 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
                         : "bg-sunk text-ink border-line"
                     }`}
                   >
-                    {result.provider === "ai" ? "云端大模型深度分析" : "⚡ 内置启发式专家分析"}
+                    {result.provider === "ai"
+                      ? l("云端大模型深度分析", "Cloud LLM Analysis")
+                      : l("⚡ 内置启发式专家分析", "⚡ Built-in Heuristic Analysis")}
                   </span>
                 )}
               </h3>
-              <p className="text-[13px] text-ink">基于多阶段流水线耗时与硬件指标生成的优化策略</p>
+              <p className="text-[13px] text-ink">
+                {l("基于多阶段流水线耗时与硬件指标生成的优化策略", "Optimization strategy from pipeline timings and hardware metrics")}
+              </p>
               {result?.fallbackReason ? (
-                <p className="text-xs text-warn mt-0.5">未使用云端模型：{result.fallbackReason}</p>
+                <p className="text-xs text-warn mt-0.5">
+                  {l("未使用云端模型：{reason}", "Cloud LLM unavailable: {reason}", { reason: result.fallbackReason })}
+                </p>
               ) : null}
             </div>
           </div>
           <button
             type="button"
+            aria-label={l("关闭", "Close")}
             onClick={onClose}
             className="text-ink2 hover:text-ink transition p-1.5 rounded-lg hover:bg-line/60"
           >
@@ -82,10 +91,12 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
           {isLoading ? (
             <div className="py-16 flex flex-col items-center justify-center gap-3 text-ink2">
               <Icon icon="carbon:progress-bar-round" className="w-8 h-8 animate-spin text-main" />
-              <p className="text-sm font-medium">正在汇总流水线指标并呼叫诊断专家…</p>
+              <p className="text-sm font-medium">
+                {l("正在汇总流水线指标并呼叫诊断专家…", "Analyzing pipeline metrics and running diagnosis…")}
+              </p>
             </div>
           ) : !result ? (
-            <div className="py-12 text-center text-ink2">暂无诊断报告数据</div>
+            <div className="py-12 text-center text-ink2">{l("暂无诊断报告数据", "No diagnosis report available")}</div>
           ) : (
             <>
               {/* Recommended Quick Patch Callout */}
@@ -94,10 +105,10 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Icon icon="carbon:checkmark-filled" className="w-5 h-5 text-ok shrink-0" />
                     <div>
-                      <div className="text-[13px] font-bold text-ok">推荐调优参数项：</div>
+                      <div className="text-[13px] font-bold text-ok">{l("推荐调优参数项：", "Recommended adjustments:")}</div>
                       <div className="text-[13px] text-ok font-mono mt-0.5">
-                        {patch.maxConcurrency !== undefined && `• 并发数: ${patch.maxConcurrency} `}
-                        {patch.vramProfile !== undefined && `• 显存配置: ${patch.vramProfile} `}
+                        {patch.maxConcurrency !== undefined && l("• 并发数: {n} ", "• Concurrency: {n} ", { n: patch.maxConcurrency })}
+                        {patch.vramProfile !== undefined && l("• 显存配置: {v} ", "• VRAM Profile: {v} ", { v: patch.vramProfile })}
                       </div>
                     </div>
                   </div>
@@ -108,7 +119,7 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
                       className="px-3 py-1.5 bg-ok hover:bg-ok/90 active:scale-95 text-white text-[13px] font-semibold rounded-lg shadow-xs transition flex items-center gap-1 shrink-0"
                     >
                       <Icon icon="carbon:flash" className="w-3.5 h-3.5" />
-                      一键采纳建议
+                      {l("一键采纳建议", "Apply Recommendations")}
                     </button>
                   )}
                 </div>
@@ -125,14 +136,17 @@ export const AIDiagnosisModal: React.FC<AIDiagnosisModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-3 border-t border-line/80 bg-sunk flex items-center justify-between shrink-0">
           <span className="text-xs text-ink font-mono">
-            提示：并发与显存模式是本机全局设置，应用后对所有作品生效
+            {l(
+              "提示：并发与显存模式是本机全局设置，应用后对所有作品生效",
+              "Note: Concurrency and VRAM profile are machine-wide settings affecting all projects.",
+            )}
           </span>
           <button
             type="button"
             onClick={onClose}
             className="px-4 py-1.5 rounded-lg border border-line text-ink hover:bg-sunk font-medium text-[13px] transition"
           >
-            完成
+            {l("完成", "Done")}
           </button>
         </div>
       </div>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { RUN_STEPS, SLOW_STEP_MS, stepIndex, stepName } from "@/pipeline/runSteps";
 import type { StageId } from "@/pipeline/stages";
 import { duration } from "./format";
+import { useI18n } from "@/i18n";
 
 /** The current time, updated every second while mounted. */
 function useNow(): number {
@@ -25,6 +26,7 @@ export const StepProgress: React.FC<{
   /** Caller's clock, for views that already tick; otherwise this ticks itself. */
   now?: number;
 }> = ({ stage, since, now }) => {
+  const { l } = useI18n();
   const ticking = useNow();
   const ms = since == null ? null : Math.max(0, (now ?? ticking) - since);
   const slow = ms != null && ms > SLOW_STEP_MS;
@@ -32,7 +34,7 @@ export const StepProgress: React.FC<{
   return (
     <div className="flex w-full flex-col items-center gap-1.5 px-2.5 text-center">
       <span className={`text-[11px] tabular-nums ${slow ? "text-warn" : "text-ink2"}`}>
-        第 {at + 1} 步 / 共 {RUN_STEPS.length} 步
+        {l("第 {at} 步 / 共 {total} 步", "Step {at} of {total}", { at: at + 1, total: RUN_STEPS.length })}
       </span>
       <span className={`text-[13px] font-semibold leading-tight ${slow ? "text-warn" : "text-main"}`}>{stepName(stage)}</span>
       <div className="flex w-full gap-0.5">
@@ -45,7 +47,7 @@ export const StepProgress: React.FC<{
       </div>
       {ms != null && (
         <span className={`text-xs tabular-nums ${slow ? "font-semibold text-warn" : "text-ink2"}`}>
-          {slow ? `已等 ${duration(ms)}` : duration(ms)}
+          {slow ? l("已等 {time}", "Waiting {time}", { time: duration(ms) }) : duration(ms)}
         </span>
       )}
     </div>

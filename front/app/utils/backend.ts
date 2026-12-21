@@ -1,5 +1,6 @@
 import type { CredentialHandle, KeyProfileId } from "@/types";
 import { asKeyProfileId } from "@/types";
+import { L } from "@/i18n";
 
 export type BackendState =
   | { status: "checking"; message: string }
@@ -64,7 +65,7 @@ export async function connectBackend(): Promise<BackendState> {
   const baseUrl = desktop?.baseUrl || LOCAL_FALLBACK;
   const nonce = desktop?.nonce;
 
-  let lastError = "无法连接本地后端";
+  let lastError = L("无法连接本地后端", "Unable to reach local backend");
   const intervals = [300, 400, 500, 600, 800, 1000, 1000, 1200, 1500, 1500, 1500];
 
   for (let attempt = 0; attempt <= intervals.length; attempt += 1) {
@@ -74,18 +75,18 @@ export async function connectBackend(): Promise<BackendState> {
         signal: AbortSignal.timeout(3_000),
       });
       if (!response.ok) {
-        throw new Error(`健康检查返回 HTTP ${response.status}`);
+        throw new Error(L("健康检查返回 HTTP {status}", "Health check returned HTTP {status}", { status: response.status }));
       }
       const payload = (await response.json()) as { status?: string; service?: string };
       if (payload.status !== "ok" || payload.service !== "manga-translator") {
-        throw new Error("后端服务标识不匹配（未检测到有效的漫画翻译引擎）");
+        throw new Error(L("后端服务标识不匹配（未检测到有效的漫画翻译引擎）", "Backend identity mismatch (valid manga translation engine not detected)"));
       }
       return { status: "ready", baseUrl, nonce };
     } catch (error) {
       if (error instanceof Error) {
         const msg = error.message;
         if (msg.includes("Load failed") || msg.includes("Failed to fetch")) {
-          lastError = "引擎冷启动中或连接不可达（正在重试）";
+          lastError = L("引擎冷启动中或连接不可达（正在重试）", "Engine is starting up or unreachable (retrying)");
         } else {
           lastError = msg;
         }
@@ -95,7 +96,7 @@ export async function connectBackend(): Promise<BackendState> {
       }
     }
   }
-  return { status: "error", message: `本地引擎未就绪：${lastError}` };
+  return { status: "error", message: L("本地引擎未就绪：{error}", "Local engine not ready: {error}", { error: lastError }) };
 }
 
 /**
@@ -120,7 +121,7 @@ export async function quickCheckBackend(
     }
     return backend;
   } catch {
-    return { status: "error", message: "本地引擎无响应，请稍候再试或重启应用" };
+    return { status: "error", message: L("本地引擎无响应，请稍候再试或重启应用", "Local engine is not responding. Try again shortly or restart the app.") };
   }
 }
 
@@ -159,7 +160,7 @@ export async function fetchLocalModelStatus(
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
-    throw new Error(`读取本地模型状态失败（HTTP ${response.status}）`);
+    throw new Error(L("读取本地模型状态失败（HTTP {status}）", "Failed to load local model status (HTTP {status})", { status: response.status }));
   }
   const payload = (await response.json()) as { models?: LocalModelStatus[] };
   return payload.models || [];
@@ -177,7 +178,7 @@ export async function downloadLocalModel(
     body: JSON.stringify({ component, key }),
   });
   if (!response.ok || !response.body) {
-    throw new Error(`下载本地模型失败（HTTP ${response.status}）`);
+    throw new Error(L("下载本地模型失败（HTTP {status}）", "Failed to download local model (HTTP {status})", { status: response.status }));
   }
 
   const reader = response.body.getReader();
@@ -192,7 +193,7 @@ export async function downloadLocalModel(
       if (!line.trim()) continue;
       const event = JSON.parse(line) as { type?: string; progress?: string; status?: LocalModelStatus; message?: string };
       if (event.type === "progress") onProgress?.(event.progress || "");
-      if (event.type === "error") throw new Error(event.message || "模型下载失败");
+      if (event.type === "error") throw new Error(event.message || L("模型下载失败", "Model download failed"));
       if (event.type === "done") result = event.status || null;
     }
   };
@@ -203,7 +204,7 @@ export async function downloadLocalModel(
     if (done) break;
   }
   consume(decoder.decode());
-  if (!result) throw new Error("模型下载未返回完成状态");
+  if (!result) throw new Error(L("模型下载未返回完成状态", "Model download ended without completion status"));
   return result;
 }
 
@@ -214,7 +215,7 @@ export async function testCredential(
 ): Promise<{ ok: boolean; message: string }> {
   const secret = apiKey?.trim();
   if (!secret) {
-    return { ok: false, message: "请选择或输入要测试的 API Key" };
+    return { ok: false, message: L("请选择或输入要测试的 API Key", "Select or enter an API key to test") };
   }
 
   // 1. Desktop mode: Invoke Tauri native command (no Python engine required, direct connectivity test)
@@ -228,15 +229,28 @@ export async function testCredential(
     // 2. Web fallback: If running in pure web browser mode and local backend is connected
     if (backend && backend.status === "ready") {
       try {
-        return { ok: false, message: "浏览器开发模式不接收 API Key 明文，请在桌面应用中测试" };
+        return {
+          ok: false,
+          message: L(
+            "浏览器开发模式不接收 API Key 明文，请在桌面应用中测试",
+            "Browser dev mode does not accept raw API keys. Please test in the desktop app.",
+          ),
+        };
       } catch (err) {
-        return { ok: false, message: `测试请求失败: ${err instanceof Error ? err.message : "请检查网络"}` };
+        return {
+          ok: false,
+          message: L("测试请求失败: {error}", "Test request failed: {error}", {
+            error: err instanceof Error ? err.message : L("请检查网络", "check network"),
+          }),
+        };
       }
     }
 
     return {
       ok: false,
-      message: `无法完成测试: ${tauriError instanceof Error ? tauriError.message : String(tauriError)}`,
+      message: L("无法完成测试: {error}", "Unable to complete test: {error}", {
+        error: tauriError instanceof Error ? tauriError.message : String(tauriError),
+      }),
     };
   }
 }

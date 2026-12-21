@@ -1,6 +1,7 @@
 import { buildArchive, type ExportPage } from "./comicArchive";
 import type { OutputFormat } from "@/types";
 import type { BackendState } from "./backend";
+import { L } from "@/i18n";
 
 export interface DirectExportResult {
   status: "ok" | "cancelled" | "error";
@@ -37,13 +38,13 @@ export async function promptSavePath(defaultFilename: string, format: OutputForm
     const ext = format.toLowerCase();
     const filterMap: Record<OutputFormat, { name: string; extensions: string[] }> = {
       cbz: { name: "Comic Book ZIP (*.cbz)", extensions: ["cbz"] },
-      zip: { name: "ZIP 压缩包 (*.zip)", extensions: ["zip"] },
-      epub: { name: "EPUB 电子书 (*.epub)", extensions: ["epub"] },
+      zip: { name: L("ZIP 压缩包 (*.zip)", "ZIP Archive (*.zip)"), extensions: ["zip"] },
+      epub: { name: L("EPUB 电子书 (*.epub)", "EPUB E-book (*.epub)"), extensions: ["epub"] },
     };
-    const filter = filterMap[format] || { name: `${format.toUpperCase()} 文件`, extensions: [ext] };
+    const filter = filterMap[format] || { name: L("{fmt} 文件", "{fmt} File", { fmt: format.toUpperCase() }), extensions: [ext] };
     const result = await save({
       defaultPath: defaultFilename,
-      filters: [filter, { name: "所有文件 (*.*)", extensions: ["*"] }],
+      filters: [filter, { name: L("所有文件 (*.*)", "All Files (*.*)"), extensions: ["*"] }],
     });
     if (!result) return { status: "cancelled" };
     return { status: "selected", path: result };
@@ -59,7 +60,7 @@ export type ExportScope = "finished_only" | "all";
 export async function pickExportFolder(): Promise<string | null | "unavailable"> {
   try {
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const result = await open({ directory: true, multiple: false, title: "选择导出到哪个文件夹" });
+    const result = await open({ directory: true, multiple: false, title: L("选择导出到哪个文件夹", "Choose export folder") });
     return typeof result === "string" ? result : null;
   } catch {
     return "unavailable";
@@ -217,7 +218,7 @@ export async function exportProjectDirectly(
     }
   }
 
-  return { status: "error", message: "本地引擎未连接" };
+  return { status: "error", message: L("本地引擎未连接", "Local engine is not connected") };
 }
 
 export async function exportAsCbz(

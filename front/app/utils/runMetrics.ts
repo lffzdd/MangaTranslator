@@ -7,6 +7,7 @@ import type {
   TranslationUsage,
 } from "@/api/client";
 import { getTranslatorLabel, isExternalCliProvider } from "@/config";
+import { getLocale, L } from "@/i18n";
 import { SETTING_GROUPS, sameValue, type SettingKey } from "@/screens/settings/schema";
 import {
   validTranslators,
@@ -30,13 +31,19 @@ export function formatRunDuration(ms: number | null | undefined): string {
   if (ms == null || ms <= 0) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   const totalSec = ms / 1000;
-  if (totalSec < 60) return `${totalSec.toFixed(1)} 秒`;
+  if (totalSec < 60) return L("{s} 秒", "{s}s", { s: totalSec.toFixed(1) });
   const mins = Math.floor(totalSec / 60);
   const secs = Math.round(totalSec % 60);
-  if (mins < 60) return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`;
+  if (mins < 60) {
+    return secs > 0
+      ? L("{m} 分 {s} 秒", "{m}m {s}s", { m: mins, s: secs })
+      : L("{m} 分钟", "{m}m", { m: mins });
+  }
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours} 小时 ${remMins} 分` : `${hours} 小时`;
+  return remMins > 0
+    ? L("{h} 小时 {m} 分", "{h}h {m}m", { h: hours, m: remMins })
+    : L("{h} 小时", "{h}h", { h: hours });
 }
 
 export function formatDateTime(ts: number | null | undefined): string {
@@ -49,7 +56,7 @@ export function formatDateTime(ts: number | null | undefined): string {
     d.getDate() === now.getDate();
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
-  if (sameDay) return `今天 ${hh}:${mm}`;
+  if (sameDay) return L("今天 {hh}:{mm}", "Today {hh}:{mm}", { hh, mm });
   const sameYear = d.getFullYear() === now.getFullYear();
   const month = d.getMonth() + 1;
   const day = d.getDate();
@@ -59,9 +66,9 @@ export function formatDateTime(ts: number | null | undefined): string {
 export function formatRelativeTime(ts: number | null | undefined): string {
   if (!ts) return "";
   const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 45) return "刚刚";
-  if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))} 分钟前`;
-  if (diffSec < 86_400) return `${Math.round(diffSec / 3600)} 小时前`;
+  if (diffSec < 45) return L("刚刚", "Just now");
+  if (diffSec < 3600) return L("{m} 分钟前", "{m}m ago", { m: Math.max(1, Math.round(diffSec / 60)) });
+  if (diffSec < 86_400) return L("{h} 小时前", "{h}h ago", { h: Math.round(diffSec / 3600) });
   return formatDateTime(ts);
 }
 
@@ -109,61 +116,78 @@ export function formatResetCountdown(isoTime: string | null | undefined): string
   const target = Date.parse(isoTime);
   if (!Number.isFinite(target)) return null;
   const diffMs = target - Date.now();
-  if (diffMs <= 60_000) return "即将重置";
+  if (diffMs <= 60_000) return L("即将重置", "Resets soon");
   const totalMins = Math.round(diffMs / 60_000);
-  if (totalMins < 60) return `${totalMins} 分钟后重置`;
+  if (totalMins < 60) return L("{m} 分钟后重置", "Resets in {m}m", { m: totalMins });
   const hours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
-  if (hours < 24) return mins > 0 ? `${hours} 小时 ${mins} 分后重置` : `${hours} 小时后重置`;
+  if (hours < 24) {
+    return mins > 0
+      ? L("{h} 小时 {m} 分后重置", "Resets in {h}h {m}m", { h: hours, m: mins })
+      : L("{h} 小时后重置", "Resets in {h}h", { h: hours });
+  }
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
-  return remHours > 0 ? `${days} 天 ${remHours} 小时后重置` : `${days} 天后重置`;
+  return remHours > 0
+    ? L("{d} 天 {h} 小时后重置", "Resets in {d}d {h}h", { d: days, h: remHours })
+    : L("{d} 天后重置", "Resets in {d}d", { d: days });
 }
 
 export function formatQuotaDeltaChip(win: QuotaWindowDelta | null | undefined, label: string): string | null {
   if (!win) return null;
   if (win.resetOccurred) {
-    return `${label} 期间重置${win.afterRemainingPct != null ? `（剩 ${formatQuotaPct(win.afterRemainingPct)}）` : ""}`;
+    const rem =
+      win.afterRemainingPct != null
+        ? L("（剩 {pct}）", " ({pct} left)", { pct: formatQuotaPct(win.afterRemainingPct) })
+        : "";
+    return L("{label} 期间重置{rem}", "{label} reset{rem}", { label, rem });
   }
   if (win.usedPct != null) {
     const usedText = win.usedPct === 0 ? "≈0%" : `-${formatQuotaPct(win.usedPct)}`;
-    return `${label} ${usedText}${win.afterRemainingPct != null ? `（剩 ${formatQuotaPct(win.afterRemainingPct)}）` : ""}`;
+    const rem =
+      win.afterRemainingPct != null
+        ? L("（剩 {pct}）", " ({pct} left)", { pct: formatQuotaPct(win.afterRemainingPct) })
+        : "";
+    return `${label} ${usedText}${rem}`;
   }
   if (win.afterRemainingPct != null) {
-    return `${label} 剩 ${formatQuotaPct(win.afterRemainingPct)}`;
+    return L("{label} 剩 {pct}", "{label} {pct} left", {
+      label,
+      pct: formatQuotaPct(win.afterRemainingPct),
+    });
   }
   return null;
 }
 
 export function formatKindLabel(kind: JobKind | string | undefined): string {
-  if (kind === "retry") return "重试失败页";
-  if (kind === "single") return "单页重翻";
-  return "批量翻译";
+  if (kind === "retry") return L("重试失败页", "Retry Failed");
+  if (kind === "single") return L("单页重翻", "Single Page");
+  return L("批量翻译", "Batch");
 }
 
 export function formatPipelineModeLabel(mode: string | null | undefined): string {
-  if (mode === "raw") return "只去字";
-  if (mode === "upscale") return "放大画质";
-  if (mode === "colorize") return "黑白上色";
-  return "完整翻译";
+  if (mode === "raw") return L("只去字", "Erase Only");
+  if (mode === "upscale") return L("放大画质", "Upscale");
+  if (mode === "colorize") return L("黑白上色", "Colorize");
+  return L("完整翻译", "Full Translate");
 }
 
 export function formatRunState(state: JobState | string, failedPages = 0): { label: string; tone: "ok" | "warn" | "accent" | "plain" } {
   switch (state) {
     case "completed":
-      return { label: "已完成", tone: "ok" };
+      return { label: L("已完成", "Completed"), tone: "ok" };
     case "failed":
-      return { label: failedPages > 0 ? "部分失败" : "失败", tone: "accent" };
+      return { label: failedPages > 0 ? L("部分失败", "Partial Fail") : L("失败", "Failed"), tone: "accent" };
     case "canceled":
-      return { label: "已取消", tone: "plain" };
+      return { label: L("已取消", "Canceled"), tone: "plain" };
     case "interrupted":
-      return { label: "已中断", tone: "warn" };
+      return { label: L("已中断", "Interrupted"), tone: "warn" };
     case "paused":
     case "pausing":
-      return { label: "已暂停", tone: "warn" };
+      return { label: L("已暂停", "Paused"), tone: "warn" };
     case "running":
     case "queued":
-      return { label: "进行中", tone: "plain" };
+      return { label: L("进行中", "Running"), tone: "plain" };
     default:
       return { label: String(state), tone: "plain" };
   }
@@ -237,14 +261,26 @@ export function estimateUsageCost(
 ): CostEstimate {
   const t = (translator || "").trim().toLowerCase();
   if (!t || t === "none" || t === "offline" || t === "sugoi" || t === "nllb" || t === "m2m100") {
-    return { kind: "local", label: "本地运行", note: "在本机执行，不产生云端调用费用" };
+    return {
+      kind: "local",
+      label: L("本地运行", "Local"),
+      note: L("在本机执行，不产生云端调用费用", "Runs locally with no cloud API cost"),
+    };
   }
   if (isExternalCliProvider(t)) {
-    return { kind: "subscription", label: "订阅额度", note: "复用本机 Antigravity 订阅，不按量单独计费" };
+    return {
+      kind: "subscription",
+      label: L("订阅额度", "Subscription"),
+      note: L("复用本机 Antigravity 订阅，不按量单独计费", "Uses local Antigravity subscription; not billed per token"),
+    };
   }
   const price = lookupReferencePrice(t, model);
   if (!price) {
-    return { kind: "unknown", label: "按服务商计费", note: "自定义或第三方接口单价未知，仅统计 Token" };
+    return {
+      kind: "unknown",
+      label: L("按服务商计费", "Provider billed"),
+      note: L("自定义或第三方接口单价未知，仅统计 Token", "Unit pricing unknown for custom/third-party endpoints; only tokens are counted"),
+    };
   }
   const input = Math.max(0, usage?.inputTokens ?? 0);
   const hit = Math.max(0, Math.min(usage?.cacheReadTokens ?? 0, input));
@@ -255,8 +291,8 @@ export function estimateUsageCost(
     kind: "estimated",
     currency: price.currency,
     amount,
-    formatted: `参考约 ${formatMoney(price.currency, amount)}`,
-    note: "按官方公开参考单价估算（实际账单以服务商为准）",
+    formatted: L("参考约 {money}", "est. {money}", { money: formatMoney(price.currency, amount) }),
+    note: L("按官方公开参考单价估算（实际账单以服务商为准）", "Estimated from public list pricing; actual provider billing may vary"),
   };
 }
 
@@ -294,7 +330,7 @@ export function summarizeModelBucketsCost(buckets: ModelUsageBucket[]): Aggregat
 
 export function formatTranslatorAndModel(translator: string | null | undefined, model: string | null | undefined): string {
   const t = (translator || "").trim();
-  if (!t || t === "none") return "无翻译（仅图像处理）";
+  if (!t || t === "none") return L("无翻译（仅图像处理）", "No translation (image processing only)");
   const label = getTranslatorLabel(t);
   const m = (model || "").trim();
   return m ? `${label} · ${m}` : label;
@@ -437,25 +473,79 @@ export interface SettingDiffItem {
   runText: string;
 }
 
-const ROW_LABEL_BY_KEY: Partial<Record<SettingKey, string>> = (() => {
-  const map: Partial<Record<SettingKey, string>> = {
-    pipelineMode: "任务类型",
-    targetLanguage: "目标语言",
-  };
+const ROW_BY_KEY: Partial<Record<SettingKey, (typeof SETTING_GROUPS)[number]["rows"][number]>> = (() => {
+  const map: Partial<Record<SettingKey, (typeof SETTING_GROUPS)[number]["rows"][number]>> = {};
   for (const group of SETTING_GROUPS) {
     for (const row of group.rows) {
-      map[row.key] = row.label;
+      map[row.key] = row;
     }
   }
   return map;
 })();
 
+const SETTING_LABEL_EN: Partial<Record<SettingKey, string>> = {
+  pipelineMode: "Task Mode",
+  targetLanguage: "Target Language",
+  enableUpscale: "Upscale Before Processing",
+  upscaler: "Upscaler",
+  upscaleRatio: "Upscale Ratio",
+  revertUpscaling: "Revert Upscaling",
+  enableColorize: "Colorize",
+  colorizationSize: "Colorization Size",
+  denoiseSigma: "Colorize Denoise",
+  textDetector: "Text Detector",
+  detectionResolution: "Detection Resolution",
+  customBoxThreshold: "Box Threshold",
+  customTextThreshold: "Text Pixel Threshold",
+  customUnclipRatio: "Box Unclip Ratio",
+  detInvert: "Invert Detection",
+  ocrModel: "OCR Model",
+  ignoreBubble: "Ignore Non-Bubble Text",
+  translator: "Translator",
+  llmModel: "Model",
+  temperature: "Temperature",
+  systemPrompt: "Extra Prompt",
+  skipLang: "Skip Languages",
+  maskDilationOffset: "Mask Dilation",
+  maskMethod: "Mask Shape",
+  inpainter: "Inpainter",
+  inpaintingSize: "Inpainting Size",
+  inpaintingPrecision: "Inpainting Precision",
+  renderTextDirection: "Text Direction",
+  fontPath: "Font",
+  fontSizeOffset: "Font Size Offset",
+  fontSizeMinimum: "Minimum Font Size",
+  alignment: "Alignment",
+  lineSpacing: "Line Spacing",
+  fontColor: "Text Color",
+  disableFontBorder: "Disable Text Outline",
+  uppercase: "Uppercase English",
+  vramProfile: "VRAM Profile",
+  maxConcurrency: "Max Concurrent Requests",
+  batchSize: "GPU Batch Size",
+  preDict: "Pre-Translation Glossary",
+  postDict: "Post-Translation Glossary",
+  filterText: "Filter Text",
+  colorizer: "Colorizer",
+};
+
+function getSettingRowLabel(key: SettingKey): string {
+  const row = ROW_BY_KEY[key] as { label: string; labelEn?: string } | undefined;
+  if (getLocale() === "en") {
+    if (row?.labelEn) return row.labelEn;
+    return SETTING_LABEL_EN[key] ?? key;
+  }
+  if (key === "pipelineMode") return "任务类型";
+  if (key === "targetLanguage") return row?.label ?? "目标语言";
+  return row?.label ?? key;
+}
+
 function formatSettingVal(key: SettingKey, val: unknown): string {
-  if (val === undefined || val === null || val === "") return "默认";
-  if (typeof val === "boolean") return val ? "开" : "关";
+  if (val === undefined || val === null || val === "") return L("默认", "Default");
+  if (typeof val === "boolean") return val ? L("开", "On") : L("关", "Off");
   if (key === "translator") return getTranslatorLabel(String(val));
   if (key === "pipelineMode") return formatPipelineModeLabel(String(val));
-  if (Array.isArray(val)) return `${val.length} 条`;
+  if (Array.isArray(val)) return L("{n} 条", "{n} items", { n: val.length });
   return String(val);
 }
 
@@ -472,7 +562,7 @@ export function diffRunSettingsAgainstCurrent(
     if (!sameValue(nextVal, curVal)) {
       diffs.push({
         key: rawKey,
-        label: ROW_LABEL_BY_KEY[rawKey] ?? rawKey,
+        label: getSettingRowLabel(rawKey),
         currentText: formatSettingVal(rawKey, curVal),
         runText: formatSettingVal(rawKey, nextVal),
       });
@@ -484,18 +574,18 @@ export function diffRunSettingsAgainstCurrent(
 export function describeConfigSnapshot(config: Record<string, unknown>, summary?: JobSummary | null): Array<{ label: string; value: string }> {
   const items: Array<{ label: string; value: string }> = [];
   const parsed = parseJobConfigToSettings(config, summary?.model);
-  items.push({ label: "模式", value: formatPipelineModeLabel(summary?.pipelineMode ?? parsed.pipelineMode) });
+  items.push({ label: L("模式", "Mode"), value: formatPipelineModeLabel(summary?.pipelineMode ?? parsed.pipelineMode) });
   if ((summary?.pipelineMode ?? parsed.pipelineMode) === "translate") {
-    items.push({ label: "翻译", value: formatTranslatorAndModel(summary?.translator ?? parsed.translator, summary?.model ?? parsed.llmModel) });
+    items.push({ label: L("翻译", "Translator"), value: formatTranslatorAndModel(summary?.translator ?? parsed.translator, summary?.model ?? parsed.llmModel) });
     if (summary?.targetLanguage ?? parsed.targetLanguage) {
-      items.push({ label: "目标语", value: String(summary?.targetLanguage ?? parsed.targetLanguage) });
+      items.push({ label: L("目标语", "Target"), value: String(summary?.targetLanguage ?? parsed.targetLanguage) });
     }
   }
-  if (parsed.textDetector) items.push({ label: "检测", value: `${parsed.textDetector}${parsed.detectionResolution ? ` · ${parsed.detectionResolution}` : ""}` });
-  if (parsed.ocrModel) items.push({ label: "识别", value: parsed.ocrModel });
-  if (parsed.inpainter) items.push({ label: "修图", value: `${parsed.inpainter}${parsed.inpaintingSize ? ` · ${parsed.inpaintingSize}` : ""}` });
-  if (parsed.enableUpscale) items.push({ label: "放大", value: `${parsed.upscaler ?? "esrgan"} ×${parsed.upscaleRatio ?? 2}` });
-  if (parsed.enableColorize) items.push({ label: "上色", value: parsed.colorizer ?? "mc2" });
-  if (parsed.maxConcurrency) items.push({ label: "并发", value: `${parsed.maxConcurrency}` });
+  if (parsed.textDetector) items.push({ label: L("检测", "Detector"), value: `${parsed.textDetector}${parsed.detectionResolution ? ` · ${parsed.detectionResolution}` : ""}` });
+  if (parsed.ocrModel) items.push({ label: L("识别", "OCR"), value: parsed.ocrModel });
+  if (parsed.inpainter) items.push({ label: L("修图", "Inpainter"), value: `${parsed.inpainter}${parsed.inpaintingSize ? ` · ${parsed.inpaintingSize}` : ""}` });
+  if (parsed.enableUpscale) items.push({ label: L("放大", "Upscale"), value: `${parsed.upscaler ?? "esrgan"} ×${parsed.upscaleRatio ?? 2}` });
+  if (parsed.enableColorize) items.push({ label: L("上色", "Colorize"), value: parsed.colorizer ?? "mc2" });
+  if (parsed.maxConcurrency) items.push({ label: L("并发", "Concurrency"), value: `${parsed.maxConcurrency}` });
   return items;
 }

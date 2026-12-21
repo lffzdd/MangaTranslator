@@ -599,11 +599,13 @@ def create_app(
         metrics = payload.get("metrics") or {}
         credential_handle = payload.get("credentialHandle")
         translator_key = payload.get("translator")
+        locale = payload.get("locale")
         return await generate_ai_diagnosis(
             metrics=metrics,
             credential_vault=vault,
             credential_handle=credential_handle,
             translator_key=translator_key,
+            locale=locale if isinstance(locale, str) else None,
         )
 
     @app.get("/v1/logs")

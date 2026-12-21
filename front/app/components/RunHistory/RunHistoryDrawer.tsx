@@ -10,6 +10,7 @@ import {
   type ReadyBackend,
 } from "@/api/client";
 import { useSettings } from "@/context/SettingsContext";
+import { useI18n } from "@/i18n";
 import { ResizeEdge, useResizablePanel } from "@/ui/resizable";
 import { Button } from "@/ui/Button";
 import {
@@ -51,6 +52,7 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
   onRetriedJob,
   onClose,
 }) => {
+  const { l } = useI18n();
   const panel = useResizablePanel({
     storageKey: "manga_studio_runs_drawer_width",
     defaultWidth: 680,
@@ -191,24 +193,27 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
         style={{ width: panel.width }}
         className="relative flex h-full max-w-full flex-col bg-panel text-ink shadow-[-10px_0_40px_rgba(0,0,0,.2)] outline-none"
       >
-        <ResizeEdge {...panel.edgeProps} label="调整运行记录栏宽度" />
+        <ResizeEdge {...panel.edgeProps} label={l("调整运行记录栏宽度", "Resize run history panel")} />
         <header className="flex items-center gap-3 border-b border-line px-6 py-4">
           <div className="flex min-w-0 flex-col">
             <h2 id="run-history-title" className="text-lg font-bold">
-              运行记录
+              {l("运行记录", "Run History")}
             </h2>
             <span className="truncate text-[13px] text-ink2">
-              《{projectTitle}》 · 共 {total} 次运行
+              {l("《{title}》 · 共 {total} 次运行", total === 1 ? "{title} · 1 run" : "{title} · {total} runs", {
+                title: projectTitle,
+                total,
+              })}
             </span>
           </div>
           <div className="flex-1" />
           <Button size="sm" variant="ghost" onClick={() => void loadList()} disabled={loadingList}>
-            {loadingList ? "刷新中…" : "刷新"}
+            {loadingList ? l("刷新中…", "Refreshing…") : l("刷新", "Refresh")}
           </Button>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={l("关闭", "Close")}
             className="flex h-9 w-9 items-center justify-center rounded-lg bg-sunk text-ink hover:bg-line"
           >
             ✕
@@ -218,14 +223,14 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
         <div className="flex min-h-0 flex-1 flex-col overflow-auto px-6 py-5">
           {selectedJobId ? (
             loadingDetail ? (
-              <div className="py-12 text-center text-sm text-ink2">正在读取本次运行详情…</div>
+              <div className="py-12 text-center text-sm text-ink2">{l("正在读取本次运行详情…", "Loading run details…")}</div>
             ) : detailError ? (
               <div className="flex flex-col gap-3">
                 <Button size="sm" variant="ghost" className="self-start" onClick={() => setSelectedJobId(null)}>
-                  ← 返回列表
+                  {l("← 返回列表", "← Back to list")}
                 </Button>
                 <div role="alert" className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent-ink">
-                  读取运行详情失败：{detailError}
+                  {l("读取运行详情失败：{error}", "Failed to load run details: {error}", { error: detailError })}
                 </div>
               </div>
             ) : detail ? (
@@ -251,10 +256,10 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { key: "all", label: "全部" },
-                    { key: "batch", label: "批量翻译" },
-                    { key: "retry", label: "重试失败页" },
-                    { key: "single", label: "单页重翻" },
+                    { key: "all", label: l("全部", "All") },
+                    { key: "batch", label: l("批量翻译", "Batch") },
+                    { key: "retry", label: l("重试失败页", "Retry Failed") },
+                    { key: "single", label: l("单页重翻", "Single Page") },
                   ] as Array<{ key: KindFilter; label: string }>
                 ).map((item) => (
                   <button
@@ -280,7 +285,7 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                         onChange={(e) => setHideSingles(e.target.checked)}
                         className="accent-main"
                       />
-                      隐藏单页重翻 ({singleCount})
+                      {l("隐藏单页重翻 ({n})", "Hide single-page runs ({n})", { n: singleCount })}
                     </label>
                   </>
                 )}
@@ -293,10 +298,12 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
               )}
 
               {loadingList && runs.length === 0 ? (
-                <div className="py-12 text-center text-sm text-ink2">正在读取运行记录…</div>
+                <div className="py-12 text-center text-sm text-ink2">{l("正在读取运行记录…", "Loading run history…")}</div>
               ) : filteredRuns.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-line py-12 text-center text-sm text-ink2">
-                  {runs.length === 0 ? "这部作品还没有运行记录，翻译一次后会自动留在这里。" : "当前筛选条件下没有记录。"}
+                  {runs.length === 0
+                    ? l("这部作品还没有运行记录，翻译一次后会自动留在这里。", "No runs recorded for this work yet. Translate once and it will appear here.")
+                    : l("当前筛选条件下没有记录。", "No runs match the current filter.")}
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -310,7 +317,7 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                     const q = s.quota;
                     const qChips =
                       q && !q.pending
-                        ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, "周")].filter(Boolean)
+                        ? [formatQuotaDeltaChip(q.fiveHour, "5h"), formatQuotaDeltaChip(q.weekly, l("周", "Weekly"))].filter(Boolean)
                         : [];
                     return (
                       <button
@@ -343,12 +350,16 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink2 tabular-nums">
                           <span className="whitespace-nowrap">
-                            <strong className="text-ink">{s.completedPages}</strong>/{s.totalPages} 页
-                            {s.failedPages > 0 && <span className="ml-1 font-bold text-accent-ink">· {s.failedPages} 失败</span>}
+                            <strong className="text-ink">{s.completedPages}</strong>/{s.totalPages} {l("页", "pages")}
+                            {s.failedPages > 0 && (
+                              <span className="ml-1 font-bold text-accent-ink">{l("· {n} 失败", "· {n} failed", { n: s.failedPages })}</span>
+                            )}
                           </span>
                           <span className="whitespace-nowrap">{formatRunDuration(s.activeDurationMs)}</span>
                           {throughputMs != null && throughputMs > 0 && (
-                            <span className="whitespace-nowrap text-xs">均 {(throughputMs / 1000).toFixed(1)} 秒/页</span>
+                            <span className="whitespace-nowrap text-xs">
+                              {l("均 {s} 秒/页", "avg {s}s/page", { s: (throughputMs / 1000).toFixed(1) })}
+                            </span>
                           )}
                           <span>{formatTranslatorAndModel(s.translator, s.model)}</span>
                         </div>
@@ -357,13 +368,15 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink2 tabular-nums">
                             {hasTokens && (
                               <span>
-                                输入 {formatTokens(s.usage.inputTokens)}
-                                {hitPct != null && hitPct > 0 && <span className="text-ok"> ({hitPct}% 缓存)</span>}
-                                {" · "}输出 {formatTokens(s.usage.outputTokens)}
+                                {l("输入", "In")} {formatTokens(s.usage.inputTokens)}
+                                {hitPct != null && hitPct > 0 && (
+                                  <span className="text-ok">{l(" ({pct}% 缓存)", " ({pct}% cached)", { pct: hitPct })}</span>
+                                )}
+                                {" · "}{l("输出", "Out")} {formatTokens(s.usage.outputTokens)}
                               </span>
                             )}
                             {q?.pending ? (
-                              <span className="whitespace-nowrap text-main">同步额度中…</span>
+                              <span className="whitespace-nowrap text-main">{l("同步额度中…", "Syncing quota…")}</span>
                             ) : qChips.length > 0 ? (
                               <span className="whitespace-nowrap font-medium text-main">{qChips.join(" · ")}</span>
                             ) : cost.kind === "estimated" && hasTokens ? (
@@ -372,7 +385,9 @@ export const RunHistoryDrawer: React.FC<RunHistoryDrawerProps> = ({
                               <span className="whitespace-nowrap text-main">{cost.label}</span>
                             ) : null}
                             {s.usage.retries > 0 && (
-                              <span className="whitespace-nowrap text-accent-ink">重试 {s.usage.retries} 次</span>
+                              <span className="whitespace-nowrap text-accent-ink">
+                                {l("重试 {n} 次", s.usage.retries === 1 ? "1 retry" : "{n} retries", { n: s.usage.retries })}
+                              </span>
                             )}
                           </div>
                         )}

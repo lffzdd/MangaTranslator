@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { LanguageIcon } from "@heroicons/react/20/solid";
 import { useSettings } from "@/context/SettingsContext";
 import { isExternalCliProvider, needsManagedKey } from "@/config";
+import { localePreferenceLabel, nextLocalePreference, useI18n, type LocalizedText } from "@/i18n";
 import type { TranslatorKey } from "@/types";
 import {
   activateKeyProfile,
@@ -34,40 +36,74 @@ interface SystemInfo {
   mpsAvailable?: boolean;
 }
 
-const PROVIDERS: Array<{ key: TranslatorKey; name: string; note: string }> = [
-  { key: "deepseek", name: "DeepSeek", note: "中文质量好，价格低" },
-  { key: "custom_openai", name: "OpenAI 兼容", note: "自己的地址或中转服务" },
-  { key: "gemini", name: "Gemini", note: "Google 的模型，有免费额度" },
-  { key: "antigravity", name: "Antigravity CLI", note: "复用本机 agy 订阅，不用填 Key" },
-  { key: "offline", name: "离线引擎", note: "不需要 Key，质量较低" },
+const PROVIDERS: Array<{ key: TranslatorKey; name: LocalizedText; note: LocalizedText }> = [
+  {
+    key: "deepseek",
+    name: { "zh-CN": "DeepSeek", en: "DeepSeek" },
+    note: { "zh-CN": "中文质量好，价格低", en: "High quality, very affordable" },
+  },
+  {
+    key: "custom_openai",
+    name: { "zh-CN": "OpenAI 兼容", en: "OpenAI-Compatible" },
+    note: { "zh-CN": "自己的地址或中转服务", en: "Custom endpoint or proxy" },
+  },
+  {
+    key: "gemini",
+    name: { "zh-CN": "Gemini", en: "Gemini" },
+    note: { "zh-CN": "Google 的模型，有免费额度", en: "Google's models with free tier" },
+  },
+  {
+    key: "antigravity",
+    name: { "zh-CN": "Antigravity CLI", en: "Antigravity CLI" },
+    note: { "zh-CN": "复用本机 agy 订阅，不用填 Key", en: "Local agy subscription, no key needed" },
+  },
+  {
+    key: "offline",
+    name: { "zh-CN": "离线引擎", en: "Offline Engine" },
+    note: { "zh-CN": "不需要 Key，质量较低", en: "No key needed; lower quality" },
+  },
 ];
 
-const STEPS: Array<{ n: Step; title: string; sub: string }> = [
-  { n: 1, title: "准备翻译引擎", sub: "检查本地模型和显卡" },
-  { n: 2, title: "选一个翻译服务", sub: "在线服务要 API Key，离线引擎不用" },
-  { n: 3, title: "试翻一页", sub: "用一张图走通整条流程" },
+const STEPS: Array<{ n: Step; title: LocalizedText; sub: LocalizedText }> = [
+  {
+    n: 1,
+    title: { "zh-CN": "准备翻译引擎", en: "Prepare Local Engine" },
+    sub: { "zh-CN": "检查本地模型和显卡", en: "Check local models and GPU" },
+  },
+  {
+    n: 2,
+    title: { "zh-CN": "选一个翻译服务", en: "Choose a Translator" },
+    sub: { "zh-CN": "在线服务要 API Key，离线引擎不用", en: "Online services need a key; offline works locally" },
+  },
+  {
+    n: 3,
+    title: { "zh-CN": "试翻一页", en: "Test One Page" },
+    sub: { "zh-CN": "用一张图走通整条流程", en: "Verify the full pipeline on a sample page" },
+  },
 ];
 
 /** Groups engine phases into the four steps a reader cares about. */
-const PHASE_GROUPS: Array<{ label: string; phases: string[] }> = [
-  { label: "找字", phases: ["preprocessing", "detection", "ocr", "text_merge"] },
-  { label: "翻译", phases: ["translation"] },
-  { label: "去字", phases: ["mask", "inpainting"] },
-  { label: "排版", phases: ["rendering"] },
+const PHASE_GROUPS: Array<{ label: LocalizedText; phases: string[] }> = [
+  { label: { "zh-CN": "找字", en: "Detect" }, phases: ["preprocessing", "detection", "ocr", "text_merge"] },
+  { label: { "zh-CN": "翻译", en: "Translate" }, phases: ["translation"] },
+  { label: { "zh-CN": "去字", en: "Inpaint" }, phases: ["mask", "inpainting"] },
+  { label: { "zh-CN": "排版", en: "Typeset" }, phases: ["rendering"] },
 ];
 
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`;
-
 export const Onboarding: React.FC<OnboardingProps> = ({ backend, initialStep = 1, onDone }) => {
+  const { locale, preference, setPreference, l, pick } = useI18n();
   const [step, setStep] = useState<Step>(initialStep);
   const ready = backend.status === "ready" ? backend : null;
+  const currentLocaleText = localePreferenceLabel(preference, locale);
 
   return (
     <div className="flex min-h-0 flex-1">
       <aside className="flex w-[340px] shrink-0 flex-col gap-7 border-r border-line bg-side px-8 py-10">
         <div>
-          <div className="font-serif text-[26px] font-bold text-main">漫译</div>
-          <p className="mt-1.5 text-[15px] leading-relaxed text-ink2">三步跑通第一页，大约需要 3 分钟。</p>
+          <div className="font-serif text-[26px] font-bold text-main">{l("漫译", "MangaStudio")}</div>
+          <p className="mt-1.5 text-[15px] leading-relaxed text-ink2">
+            {l("三步跑通第一页，大约需要 3 分钟。", "Translate your first page in 3 steps — about 3 minutes.")}
+          </p>
         </div>
         <ol className="flex flex-col gap-5">
           {STEPS.map((s) => {
@@ -87,8 +123,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ backend, initialStep = 1
                     {state === "done" ? "✓" : s.n}
                   </span>
                   <span className="flex flex-col gap-1">
-                    <span className={`text-base font-bold ${state === "todo" ? "text-ink2" : "text-ink"}`}>{s.title}</span>
-                    <span className="text-sm leading-relaxed text-ink2">{s.sub}</span>
+                    <span className={`text-base font-bold ${state === "todo" ? "text-ink2" : "text-ink"}`}>{pick(s.title)}</span>
+                    <span className="text-sm leading-relaxed text-ink2">{pick(s.sub)}</span>
                   </span>
                 </button>
               </li>
@@ -96,14 +132,29 @@ export const Onboarding: React.FC<OnboardingProps> = ({ backend, initialStep = 1
           })}
         </ol>
         <div className="mt-auto flex flex-col gap-3 text-[13px] leading-relaxed text-ink2">
-          <span>以后可以在「翻译参数」里随时更改。</span>
+          <span>{l("以后可以在「翻译参数」里随时更改。", "You can change any of these anytime in Settings.")}</span>
           <button onClick={() => onDone(false)} className="self-start font-bold text-main hover:underline">
-            跳过引导
+            {l("跳过引导", "Skip setup")}
           </button>
         </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col gap-6 overflow-auto px-14 py-12">
+        <div className="-mt-4 flex justify-end">
+          <button
+            type="button"
+            onClick={() => setPreference(nextLocalePreference(preference))}
+            title={l(
+              "切换界面语言（跟随系统 / 简体中文 / English）",
+              "Switch UI language (System / 简体中文 / English)",
+            )}
+            aria-label={l("切换界面语言", "Switch UI language")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-panel px-3 py-1.5 text-[13px] text-ink2 transition hover:border-main hover:text-ink"
+          >
+            <LanguageIcon className="h-4 w-4 shrink-0" />
+            <span>{l("语言：{label}", "Language: {label}", { label: currentLocaleText })}</span>
+          </button>
+        </div>
         {step === 1 && <EngineStep backend={backend} ready={ready} onNext={() => setStep(2)} />}
         {step === 2 && <ProviderStep ready={ready} onNext={() => setStep(3)} />}
         {step === 3 && <TrialStep ready={ready} onImport={() => onDone(true)} onBack={() => setStep(2)} />}
@@ -128,9 +179,16 @@ const Heading: React.FC<{ title: string; children: React.ReactNode }> = ({ title
 /** Set once settings were sized to this machine; never applied twice. */
 const MACHINE_FIT_KEY = "mt.machineFit.v1";
 
+interface FitRecord {
+  memoryTotal: number | null;
+  vramTotal: number | null;
+  inpainter: string;
+}
+
 const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; onNext: () => void }> = ({ backend, ready, onNext }) => {
+  const { l } = useI18n();
   const { textDetector, ocrModel, inpainter, setDetectionResolution, setInpaintingSize } = useSettings();
-  const [fit, setFit] = useState<{ text: string; why: string } | null>(null);
+  const [fitRecord, setFitRecord] = useState<FitRecord | null>(null);
   // Once per machine: settings sized to it, so a first run neither crawls nor runs out of memory.
   useEffect(() => {
     if (!ready || localStorage.getItem(MACHINE_FIT_KEY)) return;
@@ -140,9 +198,10 @@ const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; 
       setDetectionResolution(chosen.detectionResolution);
       setInpaintingSize(chosen.inpaintingSize);
       localStorage.setItem(MACHINE_FIT_KEY, JSON.stringify({ at: Date.now(), memoryTotal: load.memoryTotal, chosen }));
-      setFit({
-        text: `${load.vramTotal ? `显存 ${gb(load.vramTotal, 0)}` : `内存 ${gb(load.memoryTotal, 0)}`} · 检测 ${chosen.detectionResolution} · 修图 ${chosen.inpaintingSize} px`,
-        why: `${chosen.why}。之后可以在「设置 › 运行速度」里看这台电脑的推荐和现在的设置要多少内存。`,
+      setFitRecord({
+        memoryTotal: load.memoryTotal,
+        vramTotal: load.vramTotal ?? null,
+        inpainter,
       });
     });
     // Setters are stable; run once when the engine is ready.
@@ -190,25 +249,51 @@ const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; 
     }
   };
 
+  const fit = fitRecord
+    ? (() => {
+        const chosen = machineFit(fitRecord.memoryTotal, fitRecord.vramTotal, fitRecord.inpainter);
+        const memLabel = fitRecord.vramTotal
+          ? l("显存 {mem}", "VRAM {mem}", { mem: gb(fitRecord.vramTotal, 0) })
+          : l("内存 {mem}", "RAM {mem}", { mem: gb(fitRecord.memoryTotal, 0) });
+        return {
+          text: l(
+            "{mem} · 检测 {det} · 修图 {inp} px",
+            "{mem} · detect {det} · inpaint {inp} px",
+            { mem: memLabel, det: chosen.detectionResolution, inp: chosen.inpaintingSize },
+          ),
+          why: l(
+            "{why}。之后可以在「设置 › 运行速度」里看这台电脑的推荐和现在的设置要多少内存。",
+            "{why}. You can inspect machine recommendations and memory estimates anytime in Settings -> Performance.",
+            { why: chosen.why },
+          ),
+        };
+      })()
+    : null;
+
   const readyCount = models?.filter((m) => m.downloaded).length ?? 0;
   const total = models?.length ?? 0;
   const gpu = !system
-    ? "正在检查…"
+    ? l("正在检查…", "Checking…")
     : system.cudaAvailable
-      ? `${system.cudaDeviceName ?? "NVIDIA 显卡"}${system.vramTotalFormatted ? ` · ${system.vramTotalFormatted}` : ""}`
+      ? `${system.cudaDeviceName ?? l("NVIDIA 显卡", "NVIDIA GPU")}${system.vramTotalFormatted ? ` · ${system.vramTotalFormatted}` : ""}`
       : system.mpsAvailable
-        ? "Apple 芯片（Metal 加速）"
-        : "没有可用的显卡，会用 CPU 处理，慢一些";
+        ? l("Apple 芯片（Metal 加速）", "Apple Silicon (Metal acceleration)")
+        : l("没有可用的显卡，会用 CPU 处理，慢一些", "No GPU detected — will run on CPU (slower)");
 
   return (
     <>
-      <Heading title="准备翻译引擎">本地引擎负责找字、去字和排版。模型下载一次，之后离线也能用；原图不会离开这台电脑。</Heading>
+      <Heading title={l("准备翻译引擎", "Prepare Local Engine")}>
+        {l(
+          "本地引擎负责找字、去字和排版。模型下载一次，之后离线也能用；原图不会离开这台电脑。",
+          "The local engine handles text detection, inpainting, and typesetting. Models download once and run offline; your images never leave your computer.",
+        )}
+      </Heading>
       <Card className="max-w-[640px]">
-        <Row label="本地引擎">
+        <Row label={l("本地引擎", "Local engine")}>
           {backend.status === "ready" ? (
-            <span className="font-bold text-ok">已连上</span>
+            <span className="font-bold text-ok">{l("已连上", "Connected")}</span>
           ) : backend.status === "checking" ? (
-            <span className="text-ink2">正在启动…</span>
+            <span className="text-ink2">{l("正在启动…", "Starting…")}</span>
           ) : (
             <span className="font-bold text-accent-ink">{backend.message}</span>
           )}
@@ -216,26 +301,26 @@ const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; 
         {models?.map((m) => (
           <Row key={`${m.component}-${m.key}`} label={m.label}>
             {m.downloaded ? (
-              <span className="font-bold text-ok">已就绪</span>
+              <span className="font-bold text-ok">{l("已就绪", "Ready")}</span>
             ) : downloading === m.key ? (
-              <span className="text-ink2">{progress || "正在下载…"}</span>
+              <span className="text-ink2">{progress || l("正在下载…", "Downloading…")}</span>
             ) : (
               <span className="flex items-center gap-3">
-                <span className="text-warn">还没下载</span>
+                <span className="text-warn">{l("还没下载", "Not downloaded")}</span>
                 <Button size="sm" variant="outline" onClick={() => void download(m)} disabled={downloading !== null}>
-                  下载
+                  {l("下载", "Download")}
                 </Button>
               </span>
             )}
           </Row>
         ))}
         {modelError && <p className="select-text text-sm text-accent-ink">{modelError}</p>}
-        <Row label="显卡">
+        <Row label={l("显卡", "GPU")}>
           <span>{gpu}</span>
         </Row>
         {fit && (
           <>
-            <Row label="按这台电脑设好了">
+            <Row label={l("按这台电脑设好了", "Auto-tuned for this machine")}>
               <span className="text-right">{fit.text}</span>
             </Row>
             <p className="text-sm text-ink2">{fit.why}</p>
@@ -248,17 +333,22 @@ const EngineStep: React.FC<{ backend: BackendState; ready: ReadyBackend | null; 
             aria-valuemin={0}
             aria-valuemax={total}
             aria-valuenow={readyCount}
-            aria-label="模型准备进度"
+            aria-label={l("模型准备进度", "Model readiness progress")}
           >
             <div className="h-2 rounded-full bg-ok transition-all" style={{ width: `${(readyCount / total) * 100}%` }} />
           </div>
         )}
         {total > 0 && readyCount < total && (
-          <p className="text-sm text-ink2">不下载也可以继续：第一次翻译时会自动下载，只是那一次会慢一些。</p>
+          <p className="text-sm text-ink2">
+            {l(
+              "不下载也可以继续：第一次翻译时会自动下载，只是那一次会慢一些。",
+              "You can continue without downloading now — missing models download automatically on your first run.",
+            )}
+          </p>
         )}
       </Card>
       <Button variant="primary" size="lg" className="self-start" onClick={onNext}>
-        下一步：选翻译服务
+        {l("下一步：选翻译服务", "Next: Choose Translator")}
       </Button>
     </>
   );
@@ -279,15 +369,23 @@ interface CheckResult {
 }
 
 const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }> = ({ ready, onNext }) => {
+  const { l, pick } = useI18n();
   const { translator, setTranslator, activeBinding, onUseKey, buildTranslationConfig, cliRuntimeStatus, refreshCliRuntimeStatus } = useSettings();
   const [secret, setSecret] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyState, setBusyState] = useState<"saving" | "testing" | null>(null);
   const [check, setCheck] = useState<CheckResult | null>(null);
   const provider = PROVIDERS.find((p) => p.key === translator) ?? null;
   const managed = needsManagedKey(translator);
   const externalCli = isExternalCliProvider(translator);
   const cliStatus = externalCli ? cliRuntimeStatus[translator] ?? null : null;
   const connected = managed && activeBinding?.provider === translator ? activeBinding : null;
+
+  const busyLabel =
+    busyState === "saving"
+      ? l("正在保存…", "Saving…")
+      : busyState === "testing"
+        ? l("正在测试…", "Testing…")
+        : null;
 
   useEffect(() => {
     setCheck(null);
@@ -299,10 +397,10 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
 
   const runCheck = async (handle: string | null) => {
     if (!ready) {
-      setCheck({ ok: false, text: "本地引擎还没连上。" });
+      setCheck({ ok: false, text: l("本地引擎还没连上。", "Local engine is not connected yet.") });
       return;
     }
-    setBusy("正在测试…");
+    setBusyState("testing");
     try {
       const config = JSON.parse(buildTranslationConfig({ translator }));
       const res = await fetch(`${ready.baseUrl}/v1/translators/check`, {
@@ -316,36 +414,46 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
       } else if (data.ok) {
         setCheck({
           ok: true,
-          text: `连接成功 · 响应 ${data.latencyMs} 毫秒 · 试译「${data.sample.source}」→「${data.sample.translation}」`,
+          text: l(
+            "连接成功 · 响应 {ms} 毫秒 · 试译「{src}」→「{dst}」",
+            'Connected · {ms} ms · Sample "{src}" -> "{dst}"',
+            { ms: data.latencyMs, src: data.sample.source, dst: data.sample.translation },
+          ),
         });
       } else {
-        setCheck({ ok: false, text: friendlyTranslationError(String(data.error ?? "连接失败")) });
+        setCheck({
+          ok: false,
+          text: friendlyTranslationError(String(data.error ?? l("连接失败", "Connection failed"))),
+        });
       }
     } catch (error) {
       setCheck({ ok: false, text: error instanceof Error ? error.message : String(error) });
     } finally {
-      setBusy(null);
+      setBusyState(null);
     }
   };
 
   const saveAndCheck = async () => {
     if (!provider || !secret.trim()) return;
-    setBusy("正在保存…");
+    setBusyState("saving");
     setCheck(null);
     let handle: string;
     try {
-      const saved = await saveKeyProfile({ provider: translator, label: `${provider.name} Key`, secret: secret.trim() });
+      const saved = await saveKeyProfile({ provider: translator, label: `${pick(provider.name)} Key`, secret: secret.trim() });
       handle = await activateKeyProfile(saved.id);
       onUseKey({ profileId: saved.id, provider: saved.provider, label: saved.label, handle: handle as never });
       setSecret("");
     } catch (error) {
-      setBusy(null);
+      setBusyState(null);
       const message = error instanceof Error ? error.message : String(error);
       setCheck({
         ok: false,
         text: /invoke|tauri|__TAURI/i.test(message)
-          ? "Key 只能在桌面应用里保存（会放进系统钥匙串）。现在是浏览器预览，可以先用离线引擎。"
-          : `保存 Key 失败：${message}`,
+          ? l(
+              "Key 只能在桌面应用里保存（会放进系统钥匙串）。现在是浏览器预览，可以先用离线引擎。",
+              "API keys can only be saved in the desktop app (stored in OS Keychain). In browser preview, try the offline engine first.",
+            )
+          : l("保存 Key 失败：{msg}", "Failed to save key: {msg}", { msg: message }),
       });
       return;
     }
@@ -354,7 +462,12 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
 
   return (
     <>
-      <Heading title="选一个翻译服务">在线服务翻得更好，需要 API Key；本机已登录 Antigravity CLI 或离线引擎可免填 Key。</Heading>
+      <Heading title={l("选一个翻译服务", "Choose a Translator")}>
+        {l(
+          "在线服务翻得更好，需要 API Key；本机已登录 Antigravity CLI 或离线引擎可免填 Key。",
+          "Online LLMs give the best translations and require an API key; signed-in Antigravity CLI and the offline engine require no key.",
+        )}
+      </Heading>
       <div className="grid max-w-[760px] grid-cols-2 gap-3 sm:grid-cols-3">
         {PROVIDERS.map((p) => {
           const active = translator === p.key;
@@ -367,8 +480,8 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
                 active ? "border-2 border-main bg-main-soft" : "border border-line bg-panel hover:border-main"
               }`}
             >
-              <span className="text-base font-bold">{p.name}</span>
-              <span className="text-[13px] leading-relaxed text-ink2">{p.note}</span>
+              <span className="text-base font-bold">{pick(p.name)}</span>
+              <span className="text-[13px] leading-relaxed text-ink2">{pick(p.note)}</span>
             </button>
           );
         })}
@@ -379,16 +492,17 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
           {connected ? (
             <div className="flex items-center gap-3 text-[15px]">
               <span className="flex-1">
-                已连接 <b>{connected.label}</b>
+                {l("已连接 ", "Connected ")}
+                <b>{connected.label}</b>
               </span>
-              <Button variant="outline" onClick={() => void runCheck(connected.handle)} disabled={!!busy}>
-                {busy ?? "测试连接"}
+              <Button variant="outline" onClick={() => void runCheck(connected.handle)} disabled={!!busyState}>
+                {busyLabel ?? l("测试连接", "Test connection")}
               </Button>
             </div>
           ) : (
             <>
               <label htmlFor="ob-key" className="text-[15px] font-bold">
-                {provider.name} API Key
+                {pick(provider.name)} API Key
               </label>
               <div className="flex gap-2.5">
                 <input
@@ -401,8 +515,8 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
                   placeholder="sk-…"
                   className="h-11 min-w-0 flex-1 rounded-[10px] border border-line bg-bg px-3.5 text-[15px] text-ink"
                 />
-                <Button variant="outline" size="lg" onClick={() => void saveAndCheck()} disabled={!secret.trim() || !!busy}>
-                  {busy ?? "保存并测试"}
+                <Button variant="outline" size="lg" onClick={() => void saveAndCheck()} disabled={!secret.trim() || !!busyState}>
+                  {busyLabel ?? l("保存并测试", "Save & test")}
                 </Button>
               </div>
             </>
@@ -417,31 +531,40 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
               {check.text}
             </div>
           )}
-          <p className="text-sm leading-relaxed text-ink2">Key 保存在系统钥匙串里，只在本机使用。</p>
+          <p className="text-sm leading-relaxed text-ink2">
+            {l("Key 保存在系统钥匙串里，只在本机使用。", "Keys are encrypted in your OS Keychain and stay local.")}
+          </p>
         </Card>
       ) : externalCli ? (
         <Card className="max-w-[760px]">
           <div className="flex flex-wrap items-center gap-3 text-[15px]">
             <span className="min-w-0 flex-1">
               {cliStatus === null
-                ? "正在检测本机 Antigravity CLI（agy）…"
+                ? l("正在检测本机 Antigravity CLI（agy）…", "Detecting local Antigravity CLI (agy)…")
                 : cliStatus.loggedIn
-                  ? `已检测到本机 agy CLI（${cliStatus.models.length} 个模型，默认 ${cliStatus.defaultModel ?? cliStatus.models[0] ?? "gemini-helium-low"}）`
-                  : cliStatus.hint ?? "本机 Antigravity CLI 尚未就绪"}
+                  ? l(
+                      "已检测到本机 agy CLI（{count} 个模型，默认 {model}）",
+                      "Detected local agy CLI ({count} models, default {model})",
+                      {
+                        count: cliStatus.models.length,
+                        model: cliStatus.defaultModel ?? cliStatus.models[0] ?? "gemini-helium-low",
+                      },
+                    )
+                  : cliStatus.hint ?? l("本机 Antigravity CLI 尚未就绪", "Local Antigravity CLI is not ready yet")}
             </span>
             <Button
               variant="outline"
               onClick={() => void refreshCliRuntimeStatus(translator, true).catch(() => undefined)}
-              disabled={!ready || !!busy}
+              disabled={!ready || !!busyState}
             >
-              刷新检测
+              {l("刷新检测", "Re-check")}
             </Button>
             <Button
               variant="outline"
               onClick={() => void runCheck(null)}
-              disabled={!ready || !!busy || (cliStatus ? !cliStatus.loggedIn : false)}
+              disabled={!ready || !!busyState || (cliStatus ? !cliStatus.loggedIn : false)}
             >
-              {busy ?? "测试连接"}
+              {busyLabel ?? l("测试连接", "Test connection")}
             </Button>
           </div>
           {check && (
@@ -455,18 +578,26 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
             </div>
           )}
           <p className="text-sm leading-relaxed text-ink2">
-            复用你本机已登录的 <code>agy</code> 订阅会话，不会读取明文密钥或修改 CLI 配置。
+            {l(
+              "复用你本机已登录的 agy 订阅会话，不会读取明文密钥或修改 CLI 配置。",
+              "Reuses your signed-in local agy session without reading plaintext secrets or changing CLI config.",
+            )}
           </p>
         </Card>
       ) : translator === "offline" ? (
         <Card className="max-w-[760px]">
-          <p className="text-[15px]">离线引擎在本机翻译，不需要 Key。第一次用时会下载翻译模型（约 1–2 GB）。</p>
+          <p className="text-[15px]">
+            {l(
+              "离线引擎在本机翻译，不需要 Key。第一次用时会下载翻译模型（约 1–2 GB）。",
+              "The offline engine runs locally with no key required. The first run downloads translation weights (~1–2 GB).",
+            )}
+          </p>
         </Card>
       ) : null}
 
       <div className="flex items-center gap-4">
         <Button variant="primary" size="lg" onClick={onNext}>
-          下一步：试翻一页
+          {l("下一步：试翻一页", "Next: Test One Page")}
         </Button>
         {translator !== "offline" && (
           <button
@@ -476,7 +607,7 @@ const ProviderStep: React.FC<{ ready: ReadyBackend | null; onNext: () => void }>
             }}
             className="text-[15px] text-ink2 underline hover:text-ink"
           >
-            没有 Key，先用离线引擎跑通
+            {l("没有 Key，先用离线引擎跑通", "No key? Try the offline engine first")}
           </button>
         )}
       </div>
@@ -493,15 +624,30 @@ interface TrialResult {
   phases: Record<string, number>;
 }
 
+type TrialPhaseState = "uploading" | "preparing" | "detecting" | "translating" | "inpainting" | "rendering";
+
+const TRIAL_PHASE_LABELS: Record<TrialPhaseState, LocalizedText> = {
+  uploading: { "zh-CN": "正在上传…", en: "Uploading…" },
+  preparing: { "zh-CN": "正在准备模型…", en: "Preparing models…" },
+  detecting: { "zh-CN": "正在找字…", en: "Detecting text…" },
+  translating: { "zh-CN": "正在翻译…", en: "Translating…" },
+  inpainting: { "zh-CN": "正在去字…", en: "Inpainting…" },
+  rendering: { "zh-CN": "正在排版…", en: "Typesetting…" },
+};
+
 const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; onBack: () => void }> = ({ ready, onImport, onBack }) => {
+  const { l, pick } = useI18n();
   const { buildTranslationConfig, translationReadiness, credentialFor, translator } = useSettings();
   const [original, setOriginal] = useState<string | null>(null);
   const [trial, setTrial] = useState<TrialResult | null>(null);
-  const [running, setRunning] = useState<string | null>(null);
+  const [runningPhase, setRunningPhase] = useState<TrialPhaseState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const urls = useRef<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+
+  const runningText = runningPhase ? pick(TRIAL_PHASE_LABELS[runningPhase]) : null;
+  const formatSeconds = (ms: number) => l("{sec} 秒", "{sec}s", { sec: (ms / 1000).toFixed(1) });
 
   useEffect(
     () => () => {
@@ -523,11 +669,11 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
     const originalUrl = track(file);
     setOriginal(originalUrl);
     if (!ready) {
-      setError("本地引擎还没连上。");
+      setError(l("本地引擎还没连上。", "Local engine is not connected yet."));
       return;
     }
     if (!translationReadiness.canStart) {
-      setError(translationReadiness.blockedReason ?? "翻译服务还没准备好。");
+      setError(translationReadiness.blockedReason ?? l("翻译服务还没准备好。", "Translator is not ready yet."));
       return;
     }
     const pageId = `trial-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -535,7 +681,7 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
     const controller = new AbortController();
     abortRef.current = controller;
     let uploaded = false;
-    setRunning("正在上传…");
+    setRunningPhase("uploading");
     try {
       await uploadPage(ready, { id: pageId, projectId: null, volumeId: null, pageIndex: 0, name: file.name }, file);
       uploaded = true;
@@ -552,16 +698,18 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
         ready,
         job.id,
         (event) => {
-          if (event.phase === "translation") setRunning("正在翻译…");
-          else if (event.phase === "inpainting" || event.phase === "mask") setRunning("正在去字…");
-          else if (event.phase === "rendering") setRunning("正在排版…");
-          else if (event.phase === "detection" || event.phase === "ocr") setRunning("正在找字…");
-          else if (event.phase === "queued" || event.phase === "preprocessing") setRunning("正在准备模型…");
+          if (event.phase === "translation") setRunningPhase("translating");
+          else if (event.phase === "inpainting" || event.phase === "mask") setRunningPhase("inpainting");
+          else if (event.phase === "rendering") setRunningPhase("rendering");
+          else if (event.phase === "detection" || event.phase === "ocr") setRunningPhase("detecting");
+          else if (event.phase === "queued" || event.phase === "preprocessing") setRunningPhase("preparing");
           if (event.phase === "completed" || event.phase === "failed") {
             if (event.durationMs) durationMs = event.durationMs;
             if (event.phaseBreakdown) phases = event.phaseBreakdown;
           }
-          if (["failed", "canceled", "interrupted"].includes(event.phase)) failure = event.error || "试翻没有完成";
+          if (["failed", "canceled", "interrupted"].includes(event.phase)) {
+            failure = event.error || l("试翻没有完成", "Trial translation did not finish");
+          }
         },
         controller.signal,
       );
@@ -572,66 +720,82 @@ const TrialStep: React.FC<{ ready: ReadyBackend | null; onImport: () => void; on
     } catch (err) {
       if (!controller.signal.aborted) setError(friendlyTranslationError(err instanceof Error ? err.message : String(err)));
     } finally {
-      setRunning(null);
+      setRunningPhase(null);
       // The trial page is never part of the library.
       if (uploaded) void removePage(ready, pageId).catch(() => undefined);
     }
   };
 
   const breakdown = trial
-    ? PHASE_GROUPS.map((g) => ({ label: g.label, ms: g.phases.reduce((n, p) => n + (trial.phases[p] ?? 0), 0) })).filter((g) => g.ms > 0)
+    ? PHASE_GROUPS.map((g) => ({ label: pick(g.label), ms: g.phases.reduce((n, p) => n + (trial.phases[p] ?? 0), 0) })).filter((g) => g.ms > 0)
     : [];
 
   return (
     <>
-      <Heading title="试翻一页">选一张漫画页，确认整条流程能走通。这一页不会存进作品库。</Heading>
+      <Heading title={l("试翻一页", "Test One Page")}>
+        {l(
+          "选一张漫画页，确认整条流程能走通。这一页不会存进作品库。",
+          "Pick a sample manga page to confirm the full pipeline works. It won't be saved to your library.",
+        )}
+      </Heading>
       <div className="flex flex-wrap items-start gap-6">
-        <Frame label="原图">
+        <Frame label={l("原图", "Original")}>
           {original ? (
-            <img src={original} alt="原图" className="h-full w-full object-contain" />
+            <img src={original} alt={l("原图", "Original")} className="h-full w-full object-contain" />
           ) : (
-            <span className="text-sm text-ink2">还没有选图</span>
+            <span className="text-sm text-ink2">{l("还没有选图", "No image selected")}</span>
           )}
         </Frame>
-        <Frame label="成品">
+        <Frame label={l("成品", "Result")}>
           {trial?.resultUrl ? (
-            <img src={trial.resultUrl} alt="译后" className="h-full w-full object-contain" />
+            <img src={trial.resultUrl} alt={l("译后", "Translated")} className="h-full w-full object-contain" />
           ) : (
-            <span className="px-4 text-center text-sm text-ink2">{running ?? "成品会出现在这里"}</span>
+            <span className="px-4 text-center text-sm text-ink2">
+              {runningText ?? l("成品会出现在这里", "Translated page appears here")}
+            </span>
           )}
         </Frame>
         <div className="flex min-w-[240px] flex-1 flex-col gap-3">
           {trial ? (
             <>
-              <div className="text-lg font-bold text-ok">跑通了，用时 {seconds(trial.totalMs)}</div>
+              <div className="text-lg font-bold text-ok">
+                {l("跑通了，用时 {time}", "Done in {time}", { time: formatSeconds(trial.totalMs) })}
+              </div>
               {breakdown.length > 0 && (
-                <div className="text-sm leading-loose text-ink2">{breakdown.map((g) => `${g.label} ${seconds(g.ms)}`).join(" · ")}</div>
+                <div className="text-sm leading-loose text-ink2">
+                  {breakdown.map((g) => `${g.label} ${formatSeconds(g.ms)}`).join(" · ")}
+                </div>
               )}
-              <p className="text-sm leading-relaxed text-ink2">第一次会慢一些，因为要加载模型；之后每页会快很多。</p>
+              <p className="text-sm leading-relaxed text-ink2">
+                {l(
+                  "第一次会慢一些，因为要加载模型；之后每页会快很多。",
+                  "The first page is slower while models load into memory; subsequent pages are much faster.",
+                )}
+              </p>
               <Button variant="primary" size="lg" className="self-start" onClick={onImport}>
-                导入第一部作品
+                {l("导入第一部作品", "Import Your First Work")}
               </Button>
               <button onClick={() => inputRef.current?.click()} className="self-start text-sm text-ink2 underline">
-                再试一张
+                {l("再试一张", "Try another page")}
               </button>
             </>
           ) : (
             <>
-              <Button variant="primary" size="lg" className="self-start" onClick={() => inputRef.current?.click()} disabled={!!running}>
-                {running ?? "选一张图试翻…"}
+              <Button variant="primary" size="lg" className="self-start" onClick={() => inputRef.current?.click()} disabled={!!runningPhase}>
+                {runningText ?? l("选一张图试翻…", "Pick an image to test…")}
               </Button>
               {error && (
                 <div role="alert" className="select-text rounded-[10px] bg-accent-soft px-3.5 py-3 text-sm leading-relaxed text-accent-ink">
                   {error}
                   <div className="mt-2 flex gap-4">
                     <button onClick={onBack} className="font-bold underline">
-                      换个翻译服务
+                      {l("换个翻译服务", "Switch translator")}
                     </button>
                   </div>
                 </div>
               )}
               <button onClick={onImport} className="self-start text-sm text-ink2 underline">
-                跳过试翻，直接导入作品
+                {l("跳过试翻，直接导入作品", "Skip test and import a work")}
               </button>
             </>
           )}

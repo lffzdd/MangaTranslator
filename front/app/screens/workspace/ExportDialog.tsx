@@ -11,14 +11,15 @@ import {
 } from "@/utils/exportUtils";
 import { volumeLabel } from "@/utils/volumeLabel";
 import { Button } from "@/ui/Button";
+import { useI18n, type LocalizedText } from "@/i18n";
 
 type ReadyBackend = Extract<BackendState, { status: "ready" }>;
 type Mode = "split" | "whole";
 
-const FORMATS: { value: OutputFormat; label: string; hint: string }[] = [
-  { value: "cbz", label: "CBZ", hint: "漫画阅读器通用" },
-  { value: "epub", label: "EPUB", hint: "电子书阅读器" },
-  { value: "zip", label: "ZIP", hint: "纯图片" },
+const FORMATS: { value: OutputFormat; label: string; hint: LocalizedText }[] = [
+  { value: "cbz", label: "CBZ", hint: { "zh-CN": "漫画阅读器通用", en: "Standard comic readers" } },
+  { value: "epub", label: "EPUB", hint: { "zh-CN": "电子书阅读器", en: "E-book readers" } },
+  { value: "zip", label: "ZIP", hint: { "zh-CN": "纯图片", en: "Plain images" } },
 ];
 
 const folderKey = (projectId: string) => `manga_studio_export_folder:${projectId}`;
@@ -51,6 +52,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   onChangeFormat,
   onClose,
 }) => {
+  const { l, pick } = useI18n();
   const multi = volumes.length > 1;
   const [mode, setMode] = useState<Mode>(multi ? "split" : "whole");
   const [selected, setSelected] = useState<Set<string>>(() => {
@@ -126,7 +128,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
 
   const run = async () => {
     if (!backend) {
-      setOutcome({ ok: false, text: "本地引擎没有连上，暂时不能导出。" });
+      setOutcome({ ok: false, text: l("本地引擎没有连上，暂时不能导出。", "Local engine is offline — cannot export right now.") });
       return;
     }
     let dir = folder;
@@ -144,7 +146,11 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
     const written: string[] = [];
     for (let i = 0; i < jobs.length; i++) {
       const job = jobs[i];
-      setBusy(jobs.length > 1 ? `正在打包 ${i + 1} / ${jobs.length}…` : "正在打包…");
+      setBusy(
+        jobs.length > 1
+          ? l("正在打包 {i} / {total}…", "Packaging {i} / {total}…", { i: i + 1, total: jobs.length })
+          : l("正在打包…", "Packaging…"),
+      );
       const filename = `${safeFileName(job.name)}.${format}`;
       const result = await exportWithEngine(backend, {
         projectId,
@@ -156,9 +162,16 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
       });
       if (result.status !== "ok") {
         setBusy(null);
+        const errMsg = result.message || l("未知错误", "Unknown error");
         setOutcome({
           ok: false,
-          text: `「${job.name}」导出失败：${result.message || "未知错误"}${written.length ? `（前 ${written.length} 个已导出）` : ""}`,
+          text: written.length
+            ? l("「{name}」导出失败：{msg}（前 {n} 个已导出）", 'Failed to export "{name}": {msg} ({n} earlier file(s) exported)', {
+                name: job.name,
+                msg: errMsg,
+                n: written.length,
+              })
+            : l("「{name}」导出失败：{msg}", 'Failed to export "{name}": {msg}', { name: job.name, msg: errMsg }),
         });
         return;
       }
@@ -169,8 +182,12 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
     setOutcome({
       ok: true,
       text: desktop
-        ? `已导出 · ${first}${written.length > 1 ? ` 等 ${written.length} 个文件` : ""}`
-        : `已开始下载 · ${first}${written.length > 1 ? ` 等 ${written.length} 个文件` : ""}`,
+        ? written.length > 1
+          ? l("已导出 · {first} 等 {n} 个文件", "Exported · {first} and {more} more", { first, n: written.length, more: written.length - 1 })
+          : l("已导出 · {first}", "Exported · {first}", { first })
+        : written.length > 1
+          ? l("已开始下载 · {first} 等 {n} 个文件", "Download started · {first} and {more} more", { first, n: written.length, more: written.length - 1 })
+          : l("已开始下载 · {first}", "Download started · {first}", { first }),
       revealPath: desktop ? written[0] : undefined,
     });
   };
@@ -193,13 +210,13 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
       >
         <div className="flex items-center">
           <h2 id="export-title" className="font-serif text-[22px] font-bold">
-            导出《{title}》
+            {l("导出《{title}》", 'Export "{title}"', { title })}
           </h2>
           <div className="flex-1" />
           <button
             onClick={onClose}
             disabled={!!busy}
-            aria-label="关闭"
+            aria-label={l("关闭", "Close")}
             className="flex h-9 w-9 items-center justify-center rounded-lg bg-sunk hover:bg-line"
           >
             ✕
@@ -209,26 +226,28 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
         {multi && (
           <div className="flex gap-2.5">
             <button aria-pressed={mode === "split"} onClick={() => setMode("split")} className={choice(mode === "split")}>
-              <span className="text-[15px] font-bold">按卷分别导出</span>
-              <span className="text-[13px] text-ink2">每卷一个文件</span>
+              <span className="text-[15px] font-bold">{l("按卷分别导出", "Export by volume")}</span>
+              <span className="text-[13px] text-ink2">{l("每卷一个文件", "One file per volume")}</span>
             </button>
             <button aria-pressed={mode === "whole"} onClick={() => setMode("whole")} className={choice(mode === "whole")}>
-              <span className="text-[15px] font-bold">整部合成一个文件</span>
-              <span className="text-[13px] text-ink2">按卷顺序拼接，{volumes.length} 卷都放进去</span>
+              <span className="text-[15px] font-bold">{l("整部合成一个文件", "Combine into one file")}</span>
+              <span className="text-[13px] text-ink2">
+                {l("按卷顺序拼接，{n} 卷都放进去", "Merge all {n} volumes in order", { n: volumes.length })}
+              </span>
             </button>
           </div>
         )}
 
         {multi && mode === "split" && (
-          <div className="flex max-h-[220px] flex-col gap-2 overflow-auto" role="group" aria-label="要导出的卷">
+          <div className="flex max-h-[220px] flex-col gap-2 overflow-auto" role="group" aria-label={l("要导出的卷", "Volumes to export")}>
             {volumes.map((v, index) => {
               const on = selected.has(v.id);
               const note =
                 v.finishedCount === 0
-                  ? "还没有翻完的页"
+                  ? l("还没有翻完的页", "No finished pages yet")
                   : v.finishedCount < v.pageCount
-                    ? `${v.finishedCount} / ${v.pageCount} 页已完成`
-                    : `${v.pageCount} 页 · 全部完成`;
+                    ? l("{done} / {total} 页已完成", "{done}/{total} pages done", { done: v.finishedCount, total: v.pageCount })
+                    : l("{total} 页 · 全部完成", "{total} pages · Done", { total: v.pageCount });
               const partial = v.finishedCount < v.pageCount;
               return (
                 <button
@@ -250,7 +269,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                     {volumeLabel(v.name, index)}
                     {v.name && volumeLabel(v.name, index) !== v.name && <span className="text-ink2"> · {v.name}</span>}
                   </span>
-                  <span className={`text-[13px] ${partial ? "text-warn" : "text-ok"}`}>{note}</span>
+                  <span className={`shrink-0 whitespace-nowrap text-[13px] ${partial ? "text-warn" : "text-ok"}`}>{note}</span>
                 </button>
               );
             })}
@@ -259,24 +278,24 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
 
         {totals.done < totals.pages && (
           <div className="flex flex-col gap-2">
-            <div className="text-sm font-bold">还没翻完的页</div>
+            <div className="text-sm font-bold">{l("还没翻完的页", "Unfinished pages")}</div>
             <div className="flex gap-2">
               <button
                 aria-pressed={scope === "finished_only"}
                 onClick={() => setScope("finished_only")}
                 className={`${choice(scope === "finished_only")} !py-2.5`}
               >
-                <span className="text-sm font-bold">跳过，只导出完成的页</span>
+                <span className="text-sm font-bold">{l("跳过，只导出完成的页", "Skip — finished pages only")}</span>
               </button>
               <button aria-pressed={scope === "all"} onClick={() => setScope("all")} className={`${choice(scope === "all")} !py-2.5`}>
-                <span className="text-sm font-bold">用原图占位</span>
+                <span className="text-sm font-bold">{l("用原图占位", "Keep original image")}</span>
               </button>
             </div>
           </div>
         )}
 
         <div className="flex flex-col gap-2">
-          <div className="text-sm font-bold">格式</div>
+          <div className="text-sm font-bold">{l("格式", "Format")}</div>
           <div className="flex gap-2">
             {FORMATS.map((f) => (
               <button
@@ -286,23 +305,23 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                 className={`${choice(format === f.value)} !py-2.5`}
               >
                 <span className="font-bold">{f.label}</span>
-                <span className="text-xs text-ink2">{f.hint}</span>
+                <span className="text-xs text-ink2">{pick(f.hint)}</span>
               </button>
             ))}
           </div>
         </div>
 
         <div className="flex items-center gap-2.5 rounded-[10px] bg-sunk px-3 py-2.5 text-sm">
-          <span className="shrink-0 text-ink2">保存到</span>
+          <span className="shrink-0 text-ink2">{l("保存到", "Save to")}</span>
           {desktop === false ? (
-            <span className="flex-1 text-ink2">浏览器的下载文件夹</span>
+            <span className="flex-1 text-ink2">{l("浏览器的下载文件夹", "Browser downloads folder")}</span>
           ) : (
             <>
               <span className="min-w-0 flex-1 truncate" title={folder ?? undefined}>
-                {folder ?? "导出时选择文件夹"}
+                {folder ?? l("导出时选择文件夹", "Choose folder on export")}
               </span>
-              <button onClick={() => void chooseFolder()} disabled={!!busy} className="shrink-0 font-bold text-main hover:underline">
-                {folder ? "更改" : "选择"}
+              <button onClick={() => void chooseFolder()} disabled={!!busy} className="shrink-0 whitespace-nowrap font-bold text-main hover:underline">
+                {folder ? l("更改", "Change") : l("选择", "Choose")}
               </button>
             </>
           )}
@@ -314,9 +333,9 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
             {outcome.revealPath && backend && (
               <button
                 onClick={() => void revealFile(backend, outcome.revealPath!)}
-                className="shrink-0 text-sm underline"
+                className="shrink-0 whitespace-nowrap text-sm underline"
               >
-                在访达中显示
+                {l("在访达中显示", "Show in Folder")}
               </button>
             )}
           </div>
@@ -330,10 +349,14 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
             <Button variant="primary" size="lg" onClick={() => void run()} disabled={!exportable || !!busy}>
               {busy ??
                 (exportable
-                  ? `导出 ${fileCount} 个 ${format.toUpperCase()} 文件 · 共 ${pagesOut} 页`
+                  ? l(
+                      "导出 {files} 个 {fmt} 文件 · 共 {pages} 页",
+                      fileCount === 1 ? "Export 1 {fmt} file · {pages} pages" : "Export {files} {fmt} files · {pages} pages",
+                      { files: fileCount, fmt: format.toUpperCase(), pages: pagesOut },
+                    )
                   : mode === "split" && targets.length === 0
-                    ? "先选要导出的卷"
-                    : "没有可导出的页")}
+                    ? l("先选要导出的卷", "Select volumes to export")
+                    : l("没有可导出的页", "No exportable pages"))}
             </Button>
           </>
         )}

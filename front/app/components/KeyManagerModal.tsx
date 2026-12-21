@@ -7,6 +7,7 @@ import {
   CheckCircleIcon,
   ExclamationTriangleIcon,
 } from "@heroicons/react/20/solid";
+import { useI18n } from "@/i18n";
 import type { KeyProfile } from "@/utils/backend";
 import {
   deleteKeyProfile,
@@ -21,7 +22,7 @@ import {
   type EditorMode,
   type TestResult,
   type Notice,
-  PROVIDER_CONFIGS,
+  localizedProviderName,
 } from "./KeyManagerModal/types";
 import { KeyProfileRow } from "./KeyManagerModal/KeyProfileRow";
 import { KeyEditorCard } from "./KeyManagerModal/KeyEditorCard";
@@ -39,6 +40,7 @@ export function KeyManagerModal({
   onUse,
   onClose,
 }: KeyManagerModalProps) {
+  const { locale, l } = useI18n();
   const [profiles, setProfiles] = useState<KeyProfile[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -51,7 +53,7 @@ export function KeyManagerModal({
   const [editorMode, setEditorMode] = useState<EditorMode>({ type: "none" });
   const dialogRef = useRef<HTMLDivElement>(null);
 
-  const providerMeta = PROVIDER_CONFIGS[provider];
+  const providerName = localizedProviderName(provider, locale);
 
   const refresh = useCallback(async () => {
     const list = await listKeyProfiles(provider);
@@ -92,11 +94,22 @@ export function KeyManagerModal({
     try {
       const handle = await activateKeyProfile(profile.id);
       onUse({ profileId: profile.id, provider: profile.provider, label: profile.label, handle });
-      setNotice({ text: `已选择"${profile.label}"作为当前翻译密钥`, ok: true });
-    } catch (err) {
-      const msg = errorMessage(err, "无法启用此 Key");
       setNotice({
-        text: `已保存的 Key 无法挂载到本地引擎：${msg}`,
+        text: l(
+          '已选择"{label}"作为当前翻译密钥',
+          'Selected "{label}" as the active translation key',
+          { label: profile.label },
+        ),
+        ok: true,
+      });
+    } catch (err) {
+      const msg = errorMessage(err, l("无法启用此 Key", "Could not activate this key"));
+      setNotice({
+        text: l(
+          "已保存的 Key 无法挂载到本地引擎：{msg}",
+          "Could not mount saved key to the local engine: {msg}",
+          { msg },
+        ),
         ok: false,
       });
     } finally {
@@ -115,7 +128,10 @@ export function KeyManagerModal({
       }));
       setNotice({ text: result.message, ok: result.ok });
     } catch (err) {
-      const failMsg = errorMessage(err, "无法从系统钥匙串读取此 Key");
+      const failMsg = errorMessage(
+        err,
+        l("无法从系统钥匙串读取此 Key", "Could not read this key from the system keychain"),
+      );
       setTestResults((prev) => ({
         ...prev,
         [profile.id]: { ok: false, message: failMsg },
@@ -146,10 +162,17 @@ export function KeyManagerModal({
         return next;
       });
       await refresh();
-      setNotice({ text: `已从系统钥匙串中永久删除"${profile.label}"`, ok: true });
+      setNotice({
+        text: l(
+          '已从系统钥匙串中永久删除"{label}"',
+          'Permanently deleted "{label}" from the system keychain',
+          { label: profile.label },
+        ),
+        ok: true,
+      });
     } catch (err) {
       setNotice({
-        text: errorMessage(err, "删除失败"),
+        text: errorMessage(err, l("删除失败", "Failed to delete key")),
         ok: false,
       });
     } finally {
@@ -160,7 +183,8 @@ export function KeyManagerModal({
   const handleSaveForm = async (label: string, secret?: string) => {
     let saved: KeyProfile;
     let activationWarning: string | null = null;
-    if (editorMode.type === "edit") {
+    const isEdit = editorMode.type === "edit";
+    if (isEdit) {
       saved = await saveKeyProfile({
         id: editorMode.profile.id,
         provider,
@@ -172,7 +196,7 @@ export function KeyManagerModal({
         try {
           onUse({ profileId: saved.id, provider: saved.provider, label: saved.label, handle: await activateKeyProfile(saved.id) });
         } catch (error) {
-          activationWarning = error instanceof Error ? error.message : "本地引擎尚未就绪";
+          activationWarning = error instanceof Error ? error.message : l("本地引擎尚未就绪", "Local engine is not ready yet");
         }
       }
     } else {
@@ -186,18 +210,37 @@ export function KeyManagerModal({
         try {
           onUse({ profileId: saved.id, provider: saved.provider, label: saved.label, handle: await activateKeyProfile(saved.id) });
         } catch (error) {
-          activationWarning = error instanceof Error ? error.message : "本地引擎尚未就绪";
+          activationWarning = error instanceof Error ? error.message : l("本地引擎尚未就绪", "Local engine is not ready yet");
         }
       }
     }
 
     setEditorMode({ type: "none" });
     await refresh();
-    const action = editorMode.type === "edit" ? "已更新" : "已添加";
     setNotice({
-      text: activationWarning
-        ? `${action}"${saved.label}"到系统钥匙串；尚未自动启用：${activationWarning}`
-        : `${action}"${saved.label}"到系统钥匙串`,
+      text: isEdit
+        ? activationWarning
+          ? l(
+              '已更新"{label}"到系统钥匙串；尚未自动启用：{warning}',
+              'Updated "{label}" in the system keychain; not activated automatically: {warning}',
+              { label: saved.label, warning: activationWarning },
+            )
+          : l(
+              '已更新"{label}"到系统钥匙串',
+              'Updated "{label}" in the system keychain',
+              { label: saved.label },
+            )
+        : activationWarning
+          ? l(
+              '已添加"{label}"到系统钥匙串；尚未自动启用：{warning}',
+              'Added "{label}" to the system keychain; not activated automatically: {warning}',
+              { label: saved.label, warning: activationWarning },
+            )
+          : l(
+              '已添加"{label}"到系统钥匙串',
+              'Added "{label}" to the system keychain',
+              { label: saved.label },
+            ),
       ok: true,
     });
   };
@@ -209,7 +252,7 @@ export function KeyManagerModal({
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs transition-opacity duration-200"
       role="dialog"
       aria-modal="true"
-      aria-label={`${providerMeta.name} API Key 管理`}
+      aria-label={l("{provider} API Key 管理", "{provider} API Key Manager", { provider: providerName })}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -229,21 +272,21 @@ export function KeyManagerModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="font-semibold text-ink text-sm truncate">
-                  {providerMeta.name}
+                  {providerName}
                 </h2>
                 <span className="rounded-md bg-sunk px-1.5 py-0.5 text-[10px] font-medium text-ink border border-line/60">
-                  Key 管理
+                  {l("Key 管理", "Key Manager")}
                 </span>
               </div>
               <p className="text-[11px] text-ink2 mt-0.5 truncate">
-                明文 Key 加密存入系统钥匙串 (Keychain) · 仅本地存储
+                {l("明文 Key 加密存入系统钥匙串 (Keychain) · 仅本地存储", "Encrypted in your OS Keychain · stored locally only")}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={l("关闭", "Close")}
             className="shrink-0 rounded-lg p-1.5 text-ink2 hover:bg-sunk hover:text-ink transition"
           >
             <XMarkIcon className="h-5 w-5" />
@@ -256,7 +299,7 @@ export function KeyManagerModal({
           {profiles.length > 0 && (
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-semibold text-ink2 uppercase tracking-wider">
-                已保存密钥 ({profiles.length})
+                {l("已保存密钥 ({count})", "Saved Keys ({count})", { count: profiles.length })}
               </span>
               {editorMode.type !== "add" && (
                 <button
@@ -268,7 +311,7 @@ export function KeyManagerModal({
                   className="inline-flex items-center gap-1 text-xs font-semibold text-main hover:text-main transition"
                 >
                   <PlusIcon className="h-3.5 w-3.5" />
-                  <span>添加新 Key</span>
+                  <span>{l("添加新 Key", "Add new key")}</span>
                 </button>
               )}
             </div>
@@ -333,9 +376,12 @@ export function KeyManagerModal({
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-main-soft border border-main/30 mb-3 text-main">
                 <KeyIcon className="h-6 w-6" />
               </div>
-              <h3 className="text-sm font-semibold text-ink">尚未保存任何 API Key</h3>
+              <h3 className="text-sm font-semibold text-ink">{l("尚未保存任何 API Key", "No API keys saved yet")}</h3>
               <p className="text-xs text-ink2 mt-1 max-w-[280px]">
-                添加后可一键切换不同账户，密钥安全存放于系统钥匙串中。
+                {l(
+                  "添加后可一键切换不同账户，密钥安全存放于系统钥匙串中。",
+                  "Add keys to switch accounts in one click. Secrets stay encrypted in your OS Keychain.",
+                )}
               </p>
               <button
                 type="button"
@@ -346,12 +392,12 @@ export function KeyManagerModal({
                 className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-main px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-main transition"
               >
                 <PlusIcon className="h-4 w-4" />
-                <span>立即添加首个 Key</span>
+                <span>{l("立即添加首个 Key", "Add your first key")}</span>
               </button>
             </div>
           )}
 
-          {/* Bottom "+ 添加新 Key" dashed button when keys exist and not already adding */}
+          {/* Bottom "+ Add new key" dashed button when keys exist and not already adding */}
           {profiles.length > 0 && editorMode.type !== "add" && (
             <button
               type="button"
@@ -362,7 +408,7 @@ export function KeyManagerModal({
               className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-line py-2.5 text-xs font-medium text-ink hover:border-main hover:text-main hover:bg-main-soft/40 transition"
             >
               <PlusIcon className="h-4 w-4 text-ink2" />
-              <span>添加新 Key</span>
+              <span>{l("添加新 Key", "Add new key")}</span>
             </button>
           )}
         </div>
@@ -386,7 +432,7 @@ export function KeyManagerModal({
             <button
               type="button"
               onClick={() => setNotice(null)}
-              aria-label="关闭提示"
+              aria-label={l("关闭提示", "Dismiss notice")}
               className="shrink-0 text-ink2 hover:text-ink p-0.5 rounded transition"
             >
               <XMarkIcon className="h-4 w-4" />

@@ -1,57 +1,102 @@
-export const languageOptions = [  
-  { value: "CHS", label: "简体中文" },  
-  { value: "CHT", label: "繁體中文" },  
-  { value: "CSY", label: "čeština" },  
-  { value: "NLD", label: "Nederlands" },  
-  { value: "ENG", label: "English" },  
-  { value: "FRA", label: "français" },  
-  { value: "DEU", label: "Deutsch" },  
-  { value: "HUN", label: "magyar nyelv" },  
-  { value: "ITA", label: "italiano" },  
-  { value: "JPN", label: "日本語" },  
-  { value: "KOR", label: "한국어" },  
-  { value: "POL", label: "polski" },  
-  { value: "PTB", label: "português" },  
-  { value: "ROM", label: "limba română" },  
-  { value: "RUS", label: "русский язык" },  
-  { value: "ESP", label: "español" },  
-  { value: "TRK", label: "Türk dili" },  
-  { value: "UKR", label: "українська мова" },  
-  { value: "VIN", label: "Tiếng Việt" },  
-  { value: "ARA", label: "العربية" },  
-  { value: "CNR", label: "crnogorski jezik" },  
-  { value: "SRP", label: "српски језик" },  
-  { value: "HRV", label: "hrvatski jezik" },  
-  { value: "THA", label: "ภาษาไทย" },  
-  { value: "IND", label: "Indonesia" },  
-  { value: "FIL", label: "Wikang Filipino" }  
-];  
+import type { TranslatorKey, TranslationSettings } from "./types";
+import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY } from "@/utils/pipelineLimits";
+import { getLocale, L, type Locale } from "@/i18n";
+
+export interface LanguageOption {
+  value: string;
+  label: string;
+  labelEn: string;
+}
+
+export const languageOptions: LanguageOption[] = [
+  { value: "CHS", label: "简体中文", labelEn: "Simplified Chinese (简体中文)" },
+  { value: "CHT", label: "繁體中文", labelEn: "Traditional Chinese (繁體中文)" },
+  { value: "CSY", label: "čeština", labelEn: "Czech (čeština)" },
+  { value: "NLD", label: "Nederlands", labelEn: "Dutch (Nederlands)" },
+  { value: "ENG", label: "English", labelEn: "English" },
+  { value: "FRA", label: "français", labelEn: "French (français)" },
+  { value: "DEU", label: "Deutsch", labelEn: "German (Deutsch)" },
+  { value: "HUN", label: "magyar nyelv", labelEn: "Hungarian (magyar)" },
+  { value: "ITA", label: "italiano", labelEn: "Italian (italiano)" },
+  { value: "JPN", label: "日本語", labelEn: "Japanese (日本語)" },
+  { value: "KOR", label: "한국어", labelEn: "Korean (한국어)" },
+  { value: "POL", label: "polski", labelEn: "Polish (polski)" },
+  { value: "PTB", label: "português", labelEn: "Portuguese (português)" },
+  { value: "ROM", label: "limba română", labelEn: "Romanian (română)" },
+  { value: "RUS", label: "русский язык", labelEn: "Russian (русский)" },
+  { value: "ESP", label: "español", labelEn: "Spanish (español)" },
+  { value: "TRK", label: "Türk dili", labelEn: "Turkish (Türkçe)" },
+  { value: "UKR", label: "українська мова", labelEn: "Ukrainian (українська)" },
+  { value: "VIN", label: "Tiếng Việt", labelEn: "Vietnamese (Tiếng Việt)" },
+  { value: "ARA", label: "العربية", labelEn: "Arabic (العربية)" },
+  { value: "CNR", label: "crnogorski jezik", labelEn: "Montenegrin (crnogorski)" },
+  { value: "SRP", label: "српски језик", labelEn: "Serbian (српски)" },
+  { value: "HRV", label: "hrvatski jezik", labelEn: "Croatian (hrvatski)" },
+  { value: "THA", label: "ภาษาไทย", labelEn: "Thai (ภาษาไทย)" },
+  { value: "IND", label: "Indonesia", labelEn: "Indonesian (Indonesia)" },
+  { value: "FIL", label: "Wikang Filipino", labelEn: "Filipino (Wikang Filipino)" },
+];
+
+export function getLanguageOptions(locale: Locale = getLocale()): Array<{ value: string; label: string }> {
+  return languageOptions.map((o) => ({
+    value: o.value,
+    label: locale === "en" ? o.labelEn : o.label,
+  }));
+}
+
+export function getLanguageLabel(code: string | null | undefined, locale: Locale = getLocale()): string {
+  if (!code) return "";
+  const found = languageOptions.find((o) => o.value === code);
+  if (!found) return code;
+  return locale === "en" ? found.labelEn : found.label;
+}
 
 export const detectionResolutions = [1024, 1536, 2048, 2560];
 
 export const inpaintingSizes = [516, 1024, 2048, 2560];
 
 export const textDetectorOptions = [
-  { value: "default", label: "默认（DBNet，推荐）" },
-  { value: "ctd", label: "CTD" },
-  { value: "paddle", label: "Paddle" },
+  { value: "default", label: "默认（DBNet，推荐）", labelEn: "Default (DBNet, Recommended)" },
+  { value: "ctd", label: "CTD", labelEn: "CTD" },
+  { value: "paddle", label: "Paddle", labelEn: "Paddle" },
 ];
+
+export function getTextDetectorOptions(locale: Locale = getLocale()): Array<{ value: string; label: string }> {
+  return textDetectorOptions.map((o) => ({
+    value: o.value,
+    label: locale === "en" ? o.labelEn : o.label,
+  }));
+}
 
 export const ocrModelOptions = [
-  { value: "48px", label: "48px OCR（推荐）" },
-  { value: "32px", label: "32px OCR（轻量）" },
-  { value: "48px_ctc", label: "48px OCR CTC" },
-  { value: "mocr", label: "Manga OCR（实验性）" },
+  { value: "48px", label: "48px OCR（推荐）", labelEn: "48px OCR (Recommended)" },
+  { value: "32px", label: "32px OCR（轻量）", labelEn: "32px OCR (Lightweight)" },
+  { value: "48px_ctc", label: "48px OCR CTC", labelEn: "48px OCR CTC" },
+  { value: "mocr", label: "Manga OCR（实验性）", labelEn: "Manga OCR (Experimental)" },
 ];
 
+export function getOcrModelOptions(locale: Locale = getLocale()): Array<{ value: string; label: string }> {
+  return ocrModelOptions.map((o) => ({
+    value: o.value,
+    label: locale === "en" ? o.labelEn : o.label,
+  }));
+}
+
 export const inpainterOptions = [
-  { value: "lama_large", label: "Lama Large（推荐）" },
-  { value: "default", label: "AOT" },
-  { value: "lama_mpe", label: "Lama MPE" },
-  { value: "sd", label: "SD" },
-  { value: "none", label: "None" },
-  { value: "original", label: "Original" },
+  { value: "lama_large", label: "Lama Large（推荐）", labelEn: "Lama Large (Recommended)" },
+  { value: "default", label: "AOT", labelEn: "AOT" },
+  { value: "lama_mpe", label: "Lama MPE", labelEn: "Lama MPE" },
+  { value: "sd", label: "SD", labelEn: "SD" },
+  { value: "none", label: "None", labelEn: "None" },
+  { value: "original", label: "Original", labelEn: "Original" },
 ];
+
+export function getInpainterOptions(locale: Locale = getLocale()): Array<{ value: string; label: string }> {
+  return inpainterOptions.map((o) => ({
+    value: o.value,
+    label: locale === "en" ? o.labelEn : o.label,
+  }));
+}
 
 export const imageMimeTypes = [
   "image/png",
@@ -71,8 +116,16 @@ export const FALLBACK_FONTS: FontItem[] = [
   { name: "寒蝉圆体 (ChillRound) - 汉化推荐", filename: "ChillRoundF-v3.0.ttf", path: "fonts/hanhua/ChillRoundF-v3.0.ttf", is_default: true },
 ];
 
-import type { TranslatorKey, TranslationSettings } from "./types";
-import { DEFAULT_BATCH_SIZE, DEFAULT_CONCURRENCY } from "@/utils/pipelineLimits";
+export function getFallbackFonts(locale: Locale = getLocale()): FontItem[] {
+  return [
+    {
+      name: L("寒蝉圆体 (ChillRound) - 汉化推荐", "ChillRound (Recommended for CJK)", undefined, locale),
+      filename: "ChillRoundF-v3.0.ttf",
+      path: "fonts/hanhua/ChillRoundF-v3.0.ttf",
+      is_default: true,
+    },
+  ];
+}
 
 export const targetLanguages = languageOptions.map((l) => ({ id: l.value, name: l.label }));
 
@@ -119,7 +172,10 @@ export const unsupportedCredentialTranslators: TranslatorKey[] = ["openai", "gro
 
 export function unsupportedCredentialReason(translator: string): string | null {
   return unsupportedCredentialTranslators.includes(translator as TranslatorKey)
-    ? "桌面版暂不支持为该引擎托管 API Key，请改用 DeepSeek / Gemini / 自定义 OpenAI 兼容接口"
+    ? L(
+        "桌面版暂不支持为该引擎托管 API Key，请改用 DeepSeek / Gemini / 自定义 OpenAI 兼容接口",
+        "Managed API keys are not supported for this provider in the desktop app yet. Use DeepSeek, Gemini, or an OpenAI-Compatible endpoint instead.",
+      )
     : null;
 }
 
@@ -183,8 +239,36 @@ export const translatorLabels: Record<TranslatorKey, string> = {
   none: "仅涂白 (不翻译填字)",
 };
 
-export function getTranslatorLabel(key: TranslatorKey | string): string {
-  return (translatorLabels as Record<string, string>)[key] || key;
+export const translatorLabelsEn: Record<TranslatorKey, string> = {
+  deepseek: "DeepSeek (Recommended)",
+  gemini: "Google Gemini",
+  antigravity: "Antigravity CLI (Local Subscription)",
+  openai: "OpenAI (GPT-4o / GPT-4o-mini)",
+  custom_openai: "OpenAI-Compatible",
+  groq: "Groq (Ultra-Fast)",
+  offline: "Offline Engine (Sugoi)",
+  sakura: "Sakura (Light Novel / Manga)",
+  qwen2: "Qwen2 7B",
+  qwen2_big: "Qwen2 72B",
+  nllb: "Meta NLLB (Lightweight)",
+  nllb_big: "Meta NLLB 3.3B",
+  sugoi: "Sugoi V4 (Japanese Manga)",
+  jparacrawl: "JParaCrawl",
+  jparacrawl_big: "JParaCrawl Big",
+  m2m100: "M2M-100 (418M)",
+  m2m100_big: "M2M-100 Big (1.2B)",
+  mbart50: "mBART-50",
+  youdao: "Youdao Translate",
+  baidu: "Baidu Translate",
+  deepl: "DeepL Translate",
+  papago: "Naver Papago",
+  caiyun: "Caiyun Translate",
+  none: "Erase Only (No Translation)",
+};
+
+export function getTranslatorLabel(key: TranslatorKey | string, locale: Locale = getLocale()): string {
+  const table = locale === "en" ? translatorLabelsEn : translatorLabels;
+  return (table as Record<string, string>)[key] || key;
 }
 
 export const DEFAULT_RECOMMENDED_SETTINGS: Partial<TranslationSettings> = {

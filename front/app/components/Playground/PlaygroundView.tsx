@@ -6,6 +6,7 @@ import { PipelineGuide } from "./PipelineGuide";
 import type { StageId } from "@/pipeline/stages";
 import type { BackendState } from "@/utils/backend";
 import type { ComicProject } from "@/types";
+import { useI18n } from "@/i18n";
 
 interface PlaygroundViewProps {
   backend: BackendState;
@@ -31,6 +32,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   intent,
   onOpenSettings,
 }) => {
+  const { l } = useI18n();
   const [subTab, setSubTab] = useState<LabTab>(intent?.tab ?? "single");
   const [guideStage, setGuideStage] = useState<StageId>(intent?.stage ?? "detect");
   useEffect(() => {
@@ -82,7 +84,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             }`}
           >
             <Icon icon="carbon:color-palette" className="w-3.5 h-3.5" />
-            单页对比
+            {l("单页对比", "Single-Page Lab")}
           </button>
 
           <button
@@ -95,7 +97,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             }`}
           >
             <Icon icon="carbon:meter-alt" className="w-3.5 h-3.5" />
-            多页跑分
+            {l("多页跑分", "Batch Benchmark")}
           </button>
 
           <button
@@ -106,7 +108,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             }`}
           >
             <Icon icon="carbon:flow" className="w-3.5 h-3.5" />
-            翻译是怎么做的
+            {l("翻译是怎么做的", "How It Works")}
           </button>
         </div>
 
@@ -120,12 +122,12 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                 }`}
               />
               <span>
-                {systemInfo.cudaDeviceName || (systemInfo.mpsAvailable ? "Apple 芯片（Metal）" : "CPU 模式")}
+                {systemInfo.cudaDeviceName || (systemInfo.mpsAvailable ? l("Apple 芯片（Metal）", "Apple Silicon (Metal)") : l("CPU 模式", "CPU Mode"))}
                 {systemInfo.vramTotalFormatted ? ` (${systemInfo.vramTotalFormatted})` : ""}
               </span>
             </div>
           ) : (
-            <div className="text-xs text-ink2">正在检查硬件环境…</div>
+            <div className="text-xs text-ink2">{l("正在检查硬件环境…", "Checking hardware…")}</div>
           )}
         </div>
       </div>

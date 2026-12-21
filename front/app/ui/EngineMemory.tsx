@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { BackendState } from "@/utils/backend";
 import { fetchSystemLoad, gb, releaseEngineMemory, setModelIdleSeconds, type SystemLoad } from "@/utils/machine";
+import { useI18n, type LocalizedText } from "@/i18n";
 
 /** The user's choice of how long unused models stay loaded; absent means the engine's own default. */
 const IDLE_KEY = "mt.modelIdleMinutes";
 const IDLE_CHOICES = [1, 5, 15, 30, 60];
 
-const PRESSURE: Record<string, { dot: string; label: string }> = {
-  normal: { dot: "bg-ok", label: "内存够用" },
-  warn: { dot: "bg-warn", label: "内存紧张，引擎会先让出缓存" },
-  critical: { dot: "bg-accent", label: "内存很紧张，引擎会卸下闲着的模型" },
+const PRESSURE: Record<string, { dot: string; label: LocalizedText }> = {
+  normal: { dot: "bg-ok", label: { "zh-CN": "内存够用", en: "Memory healthy" } },
+  warn: { dot: "bg-warn", label: { "zh-CN": "内存紧张，引擎会先让出缓存", en: "Memory tight — releasing cache first" } },
+  critical: { dot: "bg-accent", label: { "zh-CN": "内存很紧张，引擎会卸下闲着的模型", en: "Memory critical — unloading idle models" } },
 };
 
 /**
@@ -18,6 +19,7 @@ const PRESSURE: Record<string, { dot: string; label: string }> = {
  * happens on its own too; this is for seeing it and for the rare manual case.
  */
 export const EngineMemory: React.FC<{ backend: BackendState }> = ({ backend }) => {
+  const { l, pick } = useI18n();
   const ready = backend.status === "ready" ? backend : null;
   const [load, setLoad] = useState<SystemLoad | null>(null);
   const [open, setOpen] = useState(false);
@@ -53,7 +55,8 @@ export const EngineMemory: React.FC<{ backend: BackendState }> = ({ backend }) =
 
   const engine = load?.engine;
   if (!ready || !engine || engine.total == null) return null;
-  const pressure = PRESSURE[engine.pressure] ?? PRESSURE.normal;
+  const pressureDef = PRESSURE[engine.pressure] ?? PRESSURE.normal;
+  const pressureLabel = pick(pressureDef.label);
   const engineDefault = load?.modelIdleDefaultSeconds ? Math.round(load.modelIdleDefaultSeconds / 60) : 15;
 
   const release = async (models: boolean) => {
@@ -62,12 +65,18 @@ export const EngineMemory: React.FC<{ backend: BackendState }> = ({ backend }) =
     const result = await releaseEngineMemory(ready, models);
     setBusy(false);
     if (!result?.before || !result.after) {
-      setNote("没能释放，引擎可能是旧版本。");
+      setNote(l("没能释放，引擎可能是旧版本。", "Could not release memory — the engine may be outdated."));
       return;
     }
     const freed = (result.before.total ?? 0) - (result.after.total ?? 0);
     setNote(
-      `释放了 ${gb(Math.max(0, freed))}${result.unloaded.length > 0 ? `，卸下 ${result.unloaded.length} 个模型（下次用时会重新载入，慢几秒）` : ""}。`,
+      result.unloaded.length > 0
+        ? l(
+            "释放了 {freed}，卸下 {n} 个模型（下次用时会重新载入，慢几秒）。",
+            "Released {freed} and unloaded {n} model(s) (will reload in a few seconds on next use).",
+            { freed: gb(Math.max(0, freed)), n: result.unloaded.length },
+          )
+        : l("释放了 {freed}。", "Released {freed}.", { freed: gb(Math.max(0, freed)) }),
     );
     void fetchSystemLoad(ready).then((next) => next && setLoad(next));
   };
@@ -78,58 +87,61 @@ export const EngineMemory: React.FC<{ backend: BackendState }> = ({ backend }) =
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        title={`${pressure.label}。点开看详情`}
-        className="flex h-[26px] items-center gap-1.5 rounded-md px-2 text-ink2 tabular-nums hover:bg-line/60 hover:text-ink"
+        title={l("{label}。点开看详情", "{label}. Click for details", { label: pressureLabel })}
+        className="flex h-[26px] items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-ink2 tabular-nums hover:bg-line/60 hover:text-ink"
       >
-        <span className={`h-2 w-2 rounded-full ${pressure.dot}`} />
-        引擎占 {gb(engine.total)}
+        <span className={`h-2 w-2 rounded-full ${pressureDef.dot}`} />
+        {l("引擎占 {mem}", "Engine {mem}", { mem: gb(engine.total) })}
       </button>
       {open && (
-        <div className="absolute right-0 bottom-full z-50 mb-2 w-[300px] space-y-3 rounded-xl border border-line bg-panel p-3 text-[13px] shadow-lg">
+        <div className="absolute right-0 bottom-full z-50 mb-2 w-[320px] space-y-3 rounded-xl border border-line bg-panel p-3 text-[13px] shadow-lg">
           <div className="flex items-center gap-1.5 font-bold text-ink">
-            <span className={`h-2 w-2 rounded-full ${pressure.dot}`} />
-            {pressure.label}
+            <span className={`h-2 w-2 rounded-full ${pressureDef.dot}`} />
+            {pressureLabel}
           </div>
           <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-xs">
-            <dt className="text-ink2">引擎一共</dt>
+            <dt className="text-ink2">{l("引擎一共", "Engine total")}</dt>
             <dd className="m-0 text-right font-semibold tabular-nums text-ink">{gb(engine.total)}</dd>
-            <dt className="text-ink2">· 程序和模型</dt>
+            <dt className="text-ink2">{l("· 程序和模型", "· Process & models")}</dt>
             <dd className="m-0 text-right tabular-nums text-ink">{gb((engine.process ?? 0) + (engine.gpuInUse ?? 0))}</dd>
-            <dt className="text-ink2">· 显卡缓存（大部分能放）</dt>
+            <dt className="text-ink2">{l("· 显卡缓存（大部分能放）", "· GPU cache (reclaimable)")}</dt>
             <dd className="m-0 text-right tabular-nums text-ink">{gb(engine.gpuCached)}</dd>
-            <dt className="text-ink2">电脑可用内存</dt>
+            <dt className="text-ink2">{l("电脑可用内存", "Available system RAM")}</dt>
             <dd className="m-0 text-right tabular-nums text-ink">
               {gb(load?.memoryAvailable ?? null)} / {gb(load?.memoryTotal ?? null, 0)}
             </dd>
-            <dt className="text-ink2">交换空间</dt>
+            <dt className="text-ink2">{l("交换空间", "Swap")}</dt>
             <dd className="m-0 text-right tabular-nums text-ink">
               {gb(load?.swapUsed ?? null)} / {gb(load?.swapTotal ?? null, 0)}
             </dd>
           </dl>
           <p className="m-0 text-xs leading-relaxed text-ink2">
-            引擎会自己让出内存：任务结束时放掉缓存，电脑内存紧张时先放缓存、再卸下闲着的模型。
+            {l(
+              "引擎会自己让出内存：任务结束时放掉缓存，电脑内存紧张时先放缓存、再卸下闲着的模型。",
+              "The engine manages memory automatically: cache is cleared after each job, and idle models unload when system RAM runs low.",
+            )}
           </p>
           <div className="flex gap-2">
             <button
               type="button"
               disabled={busy}
               onClick={() => void release(false)}
-              className="flex-1 rounded-lg border border-line px-2 py-1.5 text-xs font-semibold text-ink hover:border-ink2 disabled:opacity-50"
+              className="flex-1 whitespace-nowrap rounded-lg border border-line px-2 py-1.5 text-xs font-semibold text-ink hover:border-ink2 disabled:opacity-50"
             >
-              放掉缓存
+              {l("放掉缓存", "Clear cache")}
             </button>
             <button
               type="button"
               disabled={busy}
               onClick={() => void release(true)}
-              className="flex-1 rounded-lg border border-line px-2 py-1.5 text-xs font-semibold text-ink hover:border-ink2 disabled:opacity-50"
+              className="flex-1 whitespace-nowrap rounded-lg border border-line px-2 py-1.5 text-xs font-semibold text-ink hover:border-ink2 disabled:opacity-50"
             >
-              连模型一起放掉
+              {l("连模型一起放掉", "Unload models too")}
             </button>
           </div>
           {note && <p className="m-0 text-xs text-ok">{note}</p>}
           <label className="flex items-center justify-between gap-2 text-xs text-ink">
-            模型闲置多久后卸下
+            {l("模型闲置多久后卸下", "Unload idle models after")}
             <select
               value={idleMinutes ?? ""}
               onChange={(event) => {
@@ -141,10 +153,10 @@ export const EngineMemory: React.FC<{ backend: BackendState }> = ({ backend }) =
               }}
               className="rounded-md border border-line bg-panel px-1.5 py-1 text-xs"
             >
-              <option value="">按这台电脑（{engineDefault} 分钟）</option>
+              <option value="">{l("按这台电脑（{m} 分钟）", "Auto ({m} min)", { m: engineDefault })}</option>
               {IDLE_CHOICES.map((m) => (
                 <option key={m} value={m}>
-                  {m} 分钟
+                  {l("{m} 分钟", "{m} min", { m })}
                 </option>
               ))}
             </select>

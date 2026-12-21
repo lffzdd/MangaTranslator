@@ -1,5 +1,6 @@
 import { strToU8, unzipSync, zipSync } from "fflate";
 import type { ImportGroup, OutputFormat, QueuedFile, SourceKind } from "@/types";
+import { getLocale, L } from "@/i18n";
 
 const IMAGE_RE = /\.(png|jpe?g|bmp|webp)$/i;
 const IMAGE_MIME: Record<string, string> = {
@@ -63,10 +64,10 @@ function joinPath(base: string, href: string): string {
 function epubImagePaths(entries: Record<string, Uint8Array>): string[] {
   const decode = (value: Uint8Array) => new TextDecoder().decode(value);
   const container = entries["META-INF/container.xml"];
-  if (!container) throw new Error("EPUB 缺少 META-INF/container.xml");
+  if (!container) throw new Error(L("EPUB 缺少 META-INF/container.xml", "EPUB is missing META-INF/container.xml"));
   const rawRootfile = /full-path\s*=\s*["']([^"']+)["']/.exec(decode(container))?.[1];
   const rootfile = rawRootfile ? resolveEntryPath(entries, rawRootfile) : null;
-  if (!rootfile || !entries[rootfile]) throw new Error("EPUB 缺少内容清单（OPF）");
+  if (!rootfile || !entries[rootfile]) throw new Error(L("EPUB 缺少内容清单（OPF）", "EPUB is missing its content manifest (OPF)"));
   const opf = decode(entries[rootfile]);
   const opfDir = rootfile.includes("/") ? rootfile.slice(0, rootfile.lastIndexOf("/")) : "";
   const manifest = new Map<string, { path: string; media: string }>();
@@ -113,24 +114,30 @@ async function expandArchive(
 ): Promise<{ target: ImportGroup; pages: QueuedFile[] }> {
   const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
   onProgress?.({
-    message: `正在读取漫画包: ${file.name} (${sizeMb} MB)...`,
+    message: L("正在读取漫画包: {name} ({sizeMb} MB)...", "Reading archive: {name} ({sizeMb} MB)...", { name: file.name, sizeMb }),
     filename: file.name,
   });
   await new Promise((r) => setTimeout(r, 16));
 
   const buffer = await file.arrayBuffer();
   onProgress?.({
-    message: `正在解压并提取图片: ${file.name}...`,
+    message: L("正在解压并提取图片: {name}...", "Extracting images: {name}...", { name: file.name }),
     filename: file.name,
   });
   await new Promise((r) => setTimeout(r, 16));
 
   const entries = unzipSync(new Uint8Array(buffer));
   const paths = kind === "epub" ? epubImagePaths(entries) : Object.keys(entries).filter(isImagePath).sort(natural);
-  if (!paths.length) throw new Error(kind === "epub" ? "这个 EPUB 没有可翻译的漫画图片页" : "压缩包内没有可翻译的图片");
+  if (!paths.length) {
+    throw new Error(
+      kind === "epub"
+        ? L("这个 EPUB 没有可翻译的漫画图片页", "No translatable manga image pages found in this EPUB")
+        : L("压缩包内没有可翻译的图片", "No translatable images found in archive"),
+    );
+  }
 
   onProgress?.({
-    message: `已解析出 ${paths.length} 张画页，正在构建缓存...`,
+    message: L("已解析出 {n} 张画页，正在构建缓存...", "Found {n} pages, preparing cache...", { n: paths.length }),
     current: paths.length,
     total: paths.length,
     filename: file.name,
@@ -154,7 +161,11 @@ export async function importComicInputs(
 
   for (const [idx, file] of inputs.entries()) {
     onProgress?.({
-      message: `正在导入 (${idx + 1}/${totalInputs}): ${file.name}`,
+      message: L("正在导入 ({current}/{total}): {name}", "Importing ({current}/{total}): {name}", {
+        current: idx + 1,
+        total: totalInputs,
+        name: file.name,
+      }),
       current: idx + 1,
       total: totalInputs,
       filename: file.name,
@@ -162,7 +173,7 @@ export async function importComicInputs(
     const lower = file.name.toLowerCase();
     if (file.webkitRelativePath && isImagePath(file.webkitRelativePath)) {
       // Each folder that holds images is one volume: "Series/Vol 1/001.jpg" → "Series/Vol 1".
-      const folder = file.webkitRelativePath.split("/").slice(0, -1).join("/") || "图片目录";
+      const folder = file.webkitRelativePath.split("/").slice(0, -1).join("/") || L("图片目录", "Image Folder");
       folders.set(folder, [...(folders.get(folder) || []), file]);
     } else if (IMAGE_RE.test(lower)) {
       const target = group(file.name, "single");
@@ -174,17 +185,22 @@ export async function importComicInputs(
         groups.push(result.target);
         files.push(...result.pages);
       } catch (error) {
-        errors.push(`${file.name}：${error instanceof Error ? error.message : "无法读取"}`);
+        errors.push(
+          L("{name}：{reason}", "{name}: {reason}", {
+            name: file.name,
+            reason: error instanceof Error ? error.message : L("无法读取", "Unable to read"),
+          }),
+        );
       }
     } else {
-      errors.push(`${file.name}：仅支持图片、CBZ、ZIP 与图片型 EPUB`);
+      errors.push(L("{name}：仅支持图片、CBZ、ZIP 与图片型 EPUB", "{name}: Only images, CBZ, ZIP, and image-based EPUB files are supported", { name: file.name }));
     }
   }
 
   for (const [path, folderFiles] of folders) {
     const name = path.split("/").pop() || path;
     onProgress?.({
-      message: `正在处理目录: ${name} (${folderFiles.length} 张图片)...`,
+      message: L("正在处理目录: {name} ({n} 张图片)...", "Processing folder: {name} ({n} images)...", { name, n: folderFiles.length }),
       filename: name,
     });
     const target = group(name, "folder");
@@ -229,12 +245,12 @@ export async function buildArchive(format: OutputFormat, title: string, pages: E
   }
   const manifest = ordered.map((_, index) => `<item id="img${index}" href="images/${String(index + 1).padStart(4, "0")}.png" media-type="image/png"/><item id="page${index}" href="pages/${String(index + 1).padStart(4, "0")}.xhtml" media-type="application/xhtml+xml"/>`).join("");
   const spine = ordered.map((_, index) => `<itemref idref="page${index}"/>`).join("");
-  const nav = ordered.map((_, index) => `<li><a href="pages/${String(index + 1).padStart(4, "0")}.xhtml">第 ${index + 1} 页</a></li>`).join("");
+  const nav = ordered.map((_, index) => `<li><a href="pages/${String(index + 1).padStart(4, "0")}.xhtml">${L("第 {n} 页", "Page {n}", { n: index + 1 })}</a></li>`).join("");
   const epubAssets: Record<string, Uint8Array> = { mimetype: strToU8("application/epub+zip") };
   epubAssets["META-INF/container.xml"] = strToU8(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`);
-  epubAssets["OEBPS/content.opf"] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book">urn:uuid:${crypto.randomUUID()}</dc:identifier><dc:title>${xml(title)}</dc:title><dc:language>zh</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>${manifest}</manifest><spine>${spine}</spine></package>`);
+  epubAssets["OEBPS/content.opf"] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book">urn:uuid:${crypto.randomUUID()}</dc:identifier><dc:title>${xml(title)}</dc:title><dc:language>${getLocale() === "en" ? "en" : "zh"}</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>${manifest}</manifest><spine>${spine}</spine></package>`);
   epubAssets["OEBPS/nav.xhtml"] = strToU8(`<!doctype html><html xmlns="http://www.w3.org/1999/xhtml"><body><nav epub:type="toc" xmlns:epub="http://www.idpf.org/2007/ops"><ol>${nav}</ol></nav></body></html>`);
-  ordered.forEach((_, index) => { const name = String(index + 1).padStart(4, "0"); epubAssets[`OEBPS/pages/${name}.xhtml`] = strToU8(`<!doctype html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=device-width"/></head><body style="margin:0"><img src="../images/${name}.png" style="width:100%;display:block" alt="第 ${index + 1} 页"/></body></html>`); });
+  ordered.forEach((_, index) => { const name = String(index + 1).padStart(4, "0"); epubAssets[`OEBPS/pages/${name}.xhtml`] = strToU8(`<!doctype html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=device-width"/></head><body style="margin:0"><img src="../images/${name}.png" style="width:100%;display:block" alt="${L("第 {n} 页", "Page {n}", { n: index + 1 })}"/></body></html>`); });
   Object.entries(assets).filter(([path]) => path.startsWith("images/")).forEach(([path, data]) => { epubAssets[`OEBPS/${path}`] = data; });
   return { blob: new Blob([zipSync(epubAssets, { level: 0 })], { type: "application/epub+zip" }), filename: `${title}.epub` };
 }

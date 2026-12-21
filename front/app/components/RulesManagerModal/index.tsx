@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
+import { useI18n } from "@/i18n";
 import type { DictionaryEntry } from "@/types";
 import type { RulesTab } from "./types";
 import { DictionaryTab } from "./DictionaryTab";
@@ -28,6 +29,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
   filterText: propFilterText,
   onUpdateFilterText: propOnUpdateFilterText,
 }) => {
+  const { l } = useI18n();
   const {
     preDict: ctxPreDict,
     setPreDict: ctxSetPreDict,
@@ -66,7 +68,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="术语库与过滤规则管理"
+      aria-label={l("术语库与过滤规则管理", "Glossary & Filter Rules")}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >
@@ -82,17 +84,20 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-bold text-ink">
-                专有名词、纠错与过滤规则库
+                {l("专有名词、纠错与过滤规则库", "Glossary, OCR Fixes & Filter Rules")}
               </h2>
               <p className="text-[11px] text-ink2">
-                配置翻译映射表与文本黑名单，保障汉化品质与术语统一
+                {l(
+                  "配置翻译映射表与文本黑名单，保障汉化品质与术语统一",
+                  "Configure term mappings and text filters to keep names and terminology consistent",
+                )}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={l("关闭", "Close")}
             className="p-1 rounded-lg hover:bg-line/60 text-ink2 hover:text-ink transition"
           >
             <Icon icon="carbon:close" className="w-5 h-5" />
@@ -111,7 +116,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             }`}
           >
             <Icon icon="carbon:user-avatar-filled-alt" className="w-3.5 h-3.5" />
-            专有名词 / 人名统一
+            {l("专有名词 / 人名统一", "Glossary & Names")}
             <span className="ml-1 px-1.5 py-0.2 rounded-full bg-line text-ink text-[10px]">
               {postDict.length}
             </span>
@@ -127,7 +132,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             }`}
           >
             <Icon icon="carbon:spell-check" className="w-3.5 h-3.5" />
-            OCR 预纠错映射
+            {l("OCR 预纠错映射", "OCR Pre-Fixes")}
             <span className="ml-1 px-1.5 py-0.2 rounded-full bg-line text-ink text-[10px]">
               {preDict.length}
             </span>
@@ -143,7 +148,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             }`}
           >
             <Icon icon="carbon:filter-remove" className="w-3.5 h-3.5" />
-            水印与拟声词过滤
+            {l("水印与拟声词过滤", "Filter Blacklist")}
             <span className="ml-1 px-1.5 py-0.2 rounded-full bg-line text-ink text-[10px]">
               {filterTagsCount}
             </span>
@@ -166,14 +171,17 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-3.5 bg-sunk border-t border-line">
           <span className="text-xs text-ink2">
-            点「完成」后回到翻译参数，按「保存」才会生效
+            {l(
+              "点「完成」后回到翻译参数，按「保存」才会生效",
+              'Click "Done" to return to Settings, then click "Save" to apply',
+            )}
           </span>
           <button
             type="button"
             onClick={onClose}
             className="px-4 py-2 rounded-xl bg-main hover:bg-main/90 text-on-main font-semibold text-xs transition"
           >
-            完成
+            {l("完成", "Done")}
           </button>
         </div>
       </div>

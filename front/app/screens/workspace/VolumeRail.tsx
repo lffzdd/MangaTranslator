@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectVolume } from "@/types";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { parseVolumeNumber, volumeLabel } from "@/utils/volumeLabel";
+import { useI18n } from "@/i18n";
 
 export interface VolumeRailProps {
   volumes: ProjectVolume[];
@@ -27,7 +28,6 @@ const MIN_WIDTH = 160;
 const MAX_WIDTH = 320;
 /** Dragging the edge below this collapses the rail. */
 const COLLAPSE_AT = 120;
-const LOCK_HINT = "翻译进行中，暂停或结束后才能切换或调整卷";
 
 interface Layout {
   width: number;
@@ -95,6 +95,8 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   onReorder,
   onDelete,
 }) => {
+  const { l } = useI18n();
+  const lockHint = l("翻译进行中，暂停或结束后才能切换或调整卷", "Translation in progress — pause or finish before switching or editing volumes");
   const [layout, setLayout] = useState<Layout>(readLayout);
   // Opened by hand while the window is too narrow; forgotten once it is wide again.
   const [peek, setPeek] = useState(false);
@@ -216,14 +218,14 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
     const complete = total > 0 && done >= total;
     const failed = active && !running ? activeStats.failed : 0;
     const text = running
-      ? `${runningPaused ? "已暂停" : "翻译中"} ${done} / ${total}`
+      ? `${runningPaused ? l("已暂停", "Paused") : l("翻译中", "Translating")} ${done} / ${total}`
       : complete
-      ? `${total} 页 · 全部完成`
+      ? l("{total} 页 · 全部完成", "{total} pages · Done", { total })
       : failed > 0
-      ? `${done} / ${total} · ${failed} 页失败`
+      ? l("{done} / {total} · {failed} 页失败", "{done}/{total} · {failed} failed", { done, total, failed })
       : done > 0
-      ? `${done} / ${total} 页 · 未完成`
-      : `${total} 页 · 未开始`;
+      ? l("{done} / {total} 页 · 未完成", "{done}/{total} · In progress", { done, total })
+      : l("{total} 页 · 未开始", "{total} pages · Not started", { total });
     const tone = running
       ? runningPaused
         ? "text-warn"
@@ -365,14 +367,14 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   if (collapsed) {
     return (
       <div
-        aria-label="卷"
+        aria-label={l("卷", "Volumes")}
         className="flex w-11 flex-none flex-col items-center gap-1 overflow-y-auto border-r border-line py-3"
       >
         <button
           type="button"
           onClick={expand}
-          title="展开卷列表"
-          aria-label="展开卷列表"
+          title={l("展开卷列表", "Expand volumes")}
+          aria-label={l("展开卷列表", "Expand volumes")}
           className="mb-1 flex h-8 w-8 items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
         >
           »
@@ -387,7 +389,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
               aria-current={active ? "true" : undefined}
               disabled={locked && !active}
               onClick={() => !active && onSelect(volume.id)}
-              title={`${railTitle(volume, index)} · ${state.text}${locked && !active ? `\n${LOCK_HINT}` : ""}`}
+              title={`${railTitle(volume, index)} · ${state.text}${locked && !active ? `\n${lockHint}` : ""}`}
               className={`relative flex h-8 w-8 flex-none items-center justify-center rounded-lg text-[13px] font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${
                 active ? "bg-main-soft text-ink" : state.complete ? "text-ok hover:bg-sunk" : "text-ink2 hover:bg-sunk"
               }`}
@@ -406,8 +408,8 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
         <button
           type="button"
           onClick={onAppend}
-          title="追加卷"
-          aria-label="追加卷"
+          title={l("追加卷", "Add volumes")}
+          aria-label={l("追加卷", "Add volumes")}
           className="mt-1 flex h-8 w-8 flex-none items-center justify-center rounded-lg text-main hover:bg-sunk"
         >
           ＋
@@ -419,21 +421,21 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   return (
     <div
       ref={railRef}
-      aria-label="卷"
+      aria-label={l("卷", "Volumes")}
       style={{ width: layout.width }}
       className={`relative flex flex-none flex-col border-r border-line ${resizing ? "select-none" : ""}`}
     >
       <div className="flex items-center justify-between px-5 pb-1.5 pt-4">
-        <span className="text-sm font-bold text-ink2">卷</span>
+        <span className="text-sm font-bold text-ink2">{l("卷", "Volumes")}</span>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={onAppend} className="rounded px-1 text-sm font-bold text-main hover:underline">
-            ＋ 追加
+          <button type="button" onClick={onAppend} className="whitespace-nowrap rounded px-1 text-sm font-bold text-main hover:underline">
+            {l("＋ 追加", "+ Add")}
           </button>
           <button
             type="button"
             onClick={collapse}
-            title="收起卷列表"
-            aria-label="收起卷列表"
+            title={l("收起卷列表", "Collapse volumes")}
+            aria-label={l("收起卷列表", "Collapse volumes")}
             className="flex h-7 w-7 items-center justify-center rounded-lg text-ink2 hover:bg-sunk hover:text-ink"
           >
             «
@@ -476,10 +478,12 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                       if (event.key === "Enter") commitRename();
                       if (event.key === "Escape") cancelRename();
                     }}
-                    aria-label="卷名"
+                    aria-label={l("卷名", "Volume name")}
                     className="w-full rounded-md border border-main bg-panel px-2 py-1 text-sm text-ink outline-none"
                   />
-                  <span className="text-xs text-ink2">回车保存，Esc 取消。名字里的数字会当作卷号。</span>
+                  <span className="text-xs text-ink2">
+                    {l("回车保存，Esc 取消。名字里的数字会当作卷号。", "Enter to save, Esc to cancel. Numbers in the name set the volume number.")}
+                  </span>
                 </div>
               ) : (
                 <div
@@ -539,7 +543,9 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
           );
         })}
         <p className="mt-3 px-2 text-[13px] leading-relaxed text-ink2">
-          {locked ? "翻译进行中，结束后才能调整卷。" : "拖动排序，右键改名或删除。"}
+          {locked
+            ? l("翻译进行中，结束后才能调整卷。", "Translation in progress — volumes are locked until it finishes.")
+            : l("拖动排序，右键改名或删除。", "Drag to reorder. Right-click to rename or delete.")}
         </p>
       </div>
 
@@ -547,8 +553,8 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="调整卷列表宽度"
-        title="拖动调整宽度，双击恢复默认"
+        aria-label={l("调整卷列表宽度", "Resize volume list")}
+        title={l("拖动调整宽度，双击恢复默认", "Drag to resize, double-click to reset")}
         onPointerDown={startResize}
         onDoubleClick={() => setLayout({ width: DEFAULT_WIDTH, collapsed: false })}
         className={`absolute -right-[3px] top-0 z-10 h-full w-[6px] cursor-col-resize transition-colors hover:bg-main/30 ${
@@ -571,10 +577,12 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
               style={{ top: hover.top, left: hover.left }}
               className="pointer-events-none fixed z-50 flex w-72 flex-col gap-1 rounded-lg border border-line bg-panel px-3 py-2.5 text-ink shadow-[0_8px_24px_rgba(0,0,0,.18)]"
             >
-              <span className="text-xs text-ink2">原名</span>
+              <span className="text-xs text-ink2">{l("原名", "Original name")}</span>
               <span className="break-all text-sm font-bold leading-snug">{volume.name}</span>
               <span className={`text-[13px] ${state.tone}`}>{state.text}</span>
-              <span className="text-xs text-ink2">{blocked ? LOCK_HINT : "右键可以改名、移动或删除"}</span>
+              <span className="text-xs text-ink2">
+                {blocked ? lockHint : l("右键可以改名、移动或删除", "Right-click to rename, move, or delete")}
+              </span>
             </div>
           );
         })()}
@@ -589,21 +597,23 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
           {(
             [
               {
-                label: "改名",
+                key: "rename",
+                label: l("改名", "Rename"),
                 disabled: false,
                 run: () => startRename(menuVolume),
               },
-              { label: "上移", disabled: locked || menuIndex <= 0, run: () => onReorder(menuVolume.id, menuIndex - 1) },
+              { key: "up", label: l("上移", "Move up"), disabled: locked || menuIndex <= 0, run: () => onReorder(menuVolume.id, menuIndex - 1) },
               {
-                label: "下移",
+                key: "down",
+                label: l("下移", "Move down"),
                 disabled: locked || menuIndex >= volumes.length - 1,
                 run: () => onReorder(menuVolume.id, menuIndex + 1),
               },
-              { label: "删除这一卷…", disabled: locked, danger: true, run: () => setDeleting(menuVolume) },
-            ] as { label: string; disabled: boolean; danger?: boolean; run: () => void }[]
+              { key: "delete", label: l("删除这一卷…", "Delete volume…"), disabled: locked, danger: true, run: () => setDeleting(menuVolume) },
+            ] as { key: string; label: string; disabled: boolean; danger?: boolean; run: () => void }[]
           ).map((item) => (
             <button
-              key={item.label}
+              key={item.key}
               type="button"
               role="menuitem"
               disabled={item.disabled}
@@ -611,7 +621,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                 setMenu(null);
                 item.run();
               }}
-              className={`px-3 py-1.5 text-left hover:bg-sunk disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${
+              className={`whitespace-nowrap px-3 py-1.5 text-left hover:bg-sunk disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${
                 item.danger ? "text-accent-ink" : ""
               }`}
             >
@@ -623,14 +633,13 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
 
       {deleting && (
         <ConfirmDialog
-          title={`删除「${railTitle(deleting, volumes.indexOf(deleting))}」？`}
-          body={
-            <>
-              这一卷的 {deleting.id === activeVolumeId ? activeStats.total : deleting.pageCount} 页原图和已翻译的结果都会从本机删除，
-              不能恢复。其他卷不受影响。
-            </>
-          }
-          confirmLabel="删除"
+          title={l("删除「{name}」？", 'Delete "{name}"?', { name: railTitle(deleting, volumes.indexOf(deleting)) })}
+          body={l(
+            "这一卷的 {n} 页原图和已翻译的结果都会从本机删除，不能恢复。其他卷不受影响。",
+            "All {n} original and translated pages in this volume will be permanently deleted from your device. Other volumes are unaffected.",
+            { n: deleting.id === activeVolumeId ? activeStats.total : deleting.pageCount },
+          )}
+          confirmLabel={l("删除", "Delete")}
           danger
           onCancel={() => setDeleting(null)}
           onConfirm={() => {

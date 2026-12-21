@@ -3,6 +3,7 @@ import type { LogEntry } from "@/types";
 import type { BackendState } from "@/utils/backend";
 import { clearLogs, fetchLogs } from "@/utils/backend";
 import { LogConsole } from "./LogConsole";
+import { useI18n } from "@/i18n";
 
 interface StandaloneLogsViewProps {
   backend: BackendState;
@@ -10,6 +11,7 @@ interface StandaloneLogsViewProps {
 
 /** The log window opened with 「单独窗口」. */
 export const StandaloneLogsView: React.FC<StandaloneLogsViewProps> = ({ backend }) => {
+  const { l } = useI18n();
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   useEffect(() => {
@@ -43,11 +45,11 @@ export const StandaloneLogsView: React.FC<StandaloneLogsViewProps> = ({ backend 
         onClear={() => void handleClear()}
         title={
           <>
-            <span className="font-serif text-lg font-bold text-main">漫译</span>
-            <span>运行日志</span>
+            <span className="font-serif text-lg font-bold text-main">{l("漫译", "MangaStudio")}</span>
+            <span>{l("运行日志", "Engine Logs")}</span>
             <span
               className={`h-2 w-2 flex-none rounded-full ${ready ? "bg-ok" : "animate-pulse bg-warn"}`}
-              title={ready ? "引擎已连上" : "正在连接引擎"}
+              title={ready ? l("引擎已连上", "Engine connected") : l("正在连接引擎", "Connecting to engine")}
             />
           </>
         }

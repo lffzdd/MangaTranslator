@@ -1,10 +1,18 @@
+import { getLocale, type Locale } from "@/i18n";
 import type { PresetProfile, TranslationSettings } from "@/types";
 
-export const BUILTIN_PRESETS: PresetProfile[] = [
+export interface BuiltinPresetProfile extends PresetProfile {
+  nameEn: string;
+  descriptionEn: string;
+}
+
+export const BUILTIN_PRESETS: BuiltinPresetProfile[] = [
   {
     id: "preset-jp-manga",
     name: "日漫 · 竖排（推荐）",
+    nameEn: "Japanese Manga · Vertical (Recommended)",
     description: "DeepSeek + 寒蝉圆体 + Lama Large + 48px OCR",
+    descriptionEn: "DeepSeek + ChillRound + Lama Large + 48px OCR",
     settings: {
       pipelineMode: "translate",
       translator: "deepseek",
@@ -23,7 +31,9 @@ export const BUILTIN_PRESETS: PresetProfile[] = [
   {
     id: "preset-us-comic",
     name: "英文美漫",
+    nameEn: "English Comics",
     description: "寒蝉圆体 + 全大写 + 横排居中 + 2x 超分",
+    descriptionEn: "ChillRound + All Caps + Centered Horizontal + 2x Upscale",
     settings: {
       pipelineMode: "translate",
       targetLanguage: "ENG",
@@ -40,7 +50,9 @@ export const BUILTIN_PRESETS: PresetProfile[] = [
   {
     id: "preset-raw-clean",
     name: "只去字留白",
+    nameEn: "Clean Text Only",
     description: "Lama Large + 选区向外微扩 15px",
+    descriptionEn: "Lama Large + 15px mask dilation",
     settings: {
       pipelineMode: "raw",
       inpainter: "lama_large",
@@ -51,7 +63,9 @@ export const BUILTIN_PRESETS: PresetProfile[] = [
   {
     id: "preset-colorize-bw",
     name: "黑白上色",
+    nameEn: "Colorize B&W",
     description: "MC2 神经网络上色 + 降噪 30 + RealESRGAN 2x",
+    descriptionEn: "MC2 neural colorizer + denoise 30 + RealESRGAN 2x",
     settings: {
       pipelineMode: "colorize",
       colorizer: "mc2",
@@ -63,6 +77,19 @@ export const BUILTIN_PRESETS: PresetProfile[] = [
     },
   },
 ];
+
+export function localizedPresetName(preset: PresetProfile, locale: Locale = getLocale()): string {
+  const builtin = preset as Partial<BuiltinPresetProfile>;
+  if (locale === "en" && builtin.nameEn) return builtin.nameEn;
+  return preset.name;
+}
+
+export function localizedPresetDescription(preset: PresetProfile, locale: Locale = getLocale()): string | undefined {
+  const builtin = preset as Partial<BuiltinPresetProfile>;
+  if (locale === "en" && builtin.descriptionEn) return builtin.descriptionEn;
+  if (locale === "en" && preset.description === "用户自定义方案") return "Custom preset";
+  return preset.description;
+}
 
 /** Whether every field a preset declares has the same value in `settings`. */
 export function presetMatchesSettings(

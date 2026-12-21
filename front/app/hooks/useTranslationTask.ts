@@ -32,6 +32,7 @@ import {
 import { getBlobUrl } from "@/utils/blobUrlCache";
 import { friendlyTranslationError } from "@/utils/errorMessages";
 import { normalizePageStatus } from "@/utils/pageStatus";
+import { L } from "@/i18n";
 
 export interface BatchTimingInfo {
   elapsedMs: number;
@@ -302,7 +303,7 @@ export function useTranslationTask({
           return;
         }
         if (event.phase === "failed" && event.pageId) {
-          const message = friendlyTranslationError(event.error || "翻译失败");
+          const message = friendlyTranslationError(event.error || L("翻译失败", "Translation failed"));
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
           batchFailedRef.current.add(event.pageId);
           refreshBatchTiming();
@@ -548,7 +549,7 @@ export function useTranslationTask({
     }
 
     try {
-      if (backend.status !== "ready") throw new Error("本地引擎仍在启动");
+      if (backend.status !== "ready") throw new Error(L("本地引擎仍在启动", "Local engine is still starting"));
       const job = await createTranslationJob(backend, {
         projectId: activeProjectId,
         pageIds: queuedFiles.map((item) => item.id),
@@ -570,7 +571,7 @@ export function useTranslationTask({
         // A reconnect may replay events: a finished page never moves back.
         if (event.pageId && completedPageIdsRef.current.has(event.pageId)) return;
         if (event.phase === "failed" && event.pageId) {
-          const message = friendlyTranslationError(event.error || "翻译失败");
+          const message = friendlyTranslationError(event.error || L("翻译失败", "Translation failed"));
           queueStatusUpdate(event.pageId, { status: "error", error: message }, true);
           batchFailedRef.current.add(event.pageId);
           refreshBatchTiming();
@@ -654,7 +655,7 @@ export function useTranslationTask({
       await Promise.allSettled(resultHydrations);
       if (terminal === "failed") return;
       if (terminal !== "completed" && !controller.signal.aborted && !cancelRequestedRef.current) {
-        throw new Error("翻译任务结束但未生成结果");
+        throw new Error(L("翻译任务结束但未生成结果", "Translation job ended without producing a result"));
       }
     } catch (err) {
       console.error("Error processing translation job:", err);
@@ -665,7 +666,7 @@ export function useTranslationTask({
             status: "error",
             error: err instanceof Error
               ? err.message
-              : "Unknown error",
+              : L("未知错误", "Unknown error"),
           }, true);
         }
       }
@@ -830,7 +831,7 @@ export function useTranslationTask({
           }
         })
         .catch((error) => {
-          console.error("暂停任务失败:", error);
+          console.error("Failed to pause job:", error);
           pauseRequestedRef.current = false;
         })
         .finally(() => {

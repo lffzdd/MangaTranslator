@@ -3,6 +3,7 @@ import type { StageId } from "@/pipeline/stages";
 import { RUN_STEPS, stageOfStatus, stepIndex, stepName } from "@/pipeline/runSteps";
 import { pageBucket } from "@/utils/pageStatus";
 import { fetchStatusText } from "@/utils/fetchStatusText";
+import { L } from "@/i18n";
 
 export interface LivePage {
   index: number;
@@ -24,7 +25,7 @@ export function livePages(files: QueuedFile[], statuses: Map<string, FileStatus>
     const stage = stageOfStatus(status.status);
     const download =
       status.status === "model_download" ? fetchStatusText(status.status, status.progress, null, null) : null;
-    pages.push({ index, status: status.status, stage, step: stage ? stepName(stage) : "处理中", download });
+    pages.push({ index, status: status.status, stage, step: stage ? stepName(stage) : L("处理中", "Processing"), download });
   });
   return pages;
 }

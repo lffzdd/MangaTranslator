@@ -1,4 +1,5 @@
 import React from "react";
+import { useI18n } from "@/i18n";
 
 export interface PhaseTimingBarProps {
   phaseBreakdown?: Record<string, number> | null;
@@ -7,16 +8,16 @@ export interface PhaseTimingBarProps {
   showLegend?: boolean;
 }
 
-const PHASE_CONFIG: Record<string, { label: string; color: string; bgClass: string; textClass: string }> = {
-  decode: { label: "读图、准备模型", color: "#cbd5e1", bgClass: "bg-line", textClass: "text-ink2" },
-  preprocessing: { label: "预处理", color: "#94a3b8", bgClass: "bg-ink2", textClass: "text-ink2" },
-  detection: { label: "文本检测", color: "#f59e0b", bgClass: "bg-warn", textClass: "text-warn" },
-  ocr: { label: "文字识别", color: "#3b82f6", bgClass: "bg-main", textClass: "text-main" },
-  text_merge: { label: "文本合并", color: "#06b6d4", bgClass: "bg-main", textClass: "text-main" },
-  translation: { label: "翻译", color: "#6366f1", bgClass: "bg-main", textClass: "text-main" },
-  mask: { label: "掩码生成", color: "#a855f7", bgClass: "bg-main", textClass: "text-main" },
-  inpainting: { label: "图像消除", color: "#10b981", bgClass: "bg-ok", textClass: "text-ok" },
-  rendering: { label: "排版嵌字", color: "#f43f5e", bgClass: "bg-accent", textClass: "text-accent-ink" },
+const PHASE_CONFIG: Record<string, { zh: string; en: string; color: string; bgClass: string; textClass: string }> = {
+  decode: { zh: "读图、准备模型", en: "Load & Prepare", color: "#cbd5e1", bgClass: "bg-line", textClass: "text-ink2" },
+  preprocessing: { zh: "预处理", en: "Preprocess", color: "#94a3b8", bgClass: "bg-ink2", textClass: "text-ink2" },
+  detection: { zh: "文本检测", en: "Detection", color: "#f59e0b", bgClass: "bg-warn", textClass: "text-warn" },
+  ocr: { zh: "文字识别", en: "OCR", color: "#3b82f6", bgClass: "bg-main", textClass: "text-main" },
+  text_merge: { zh: "文本合并", en: "Text Merge", color: "#06b6d4", bgClass: "bg-main", textClass: "text-main" },
+  translation: { zh: "翻译", en: "Translation", color: "#6366f1", bgClass: "bg-main", textClass: "text-main" },
+  mask: { zh: "掩码生成", en: "Masking", color: "#a855f7", bgClass: "bg-main", textClass: "text-main" },
+  inpainting: { zh: "图像消除", en: "Inpainting", color: "#10b981", bgClass: "bg-ok", textClass: "text-ok" },
+  rendering: { zh: "排版嵌字", en: "Rendering", color: "#f43f5e", bgClass: "bg-accent", textClass: "text-accent-ink" },
 };
 
 export const PhaseTimingBar: React.FC<PhaseTimingBarProps> = ({
@@ -25,10 +26,12 @@ export const PhaseTimingBar: React.FC<PhaseTimingBarProps> = ({
   className = "",
   showLegend = true,
 }) => {
+  const { l } = useI18n();
+
   if (!phaseBreakdown || Object.keys(phaseBreakdown).length === 0) {
     return (
       <div className={`text-[13px] text-ink2 italic ${className}`}>
-        暂无分阶段耗时数据
+        {l("暂无分阶段耗时数据", "No stage timing breakdown available")}
       </div>
     );
   }
@@ -39,18 +42,17 @@ export const PhaseTimingBar: React.FC<PhaseTimingBarProps> = ({
   const segments = Object.entries(phaseBreakdown)
     .filter(([_, ms]) => ms > 0)
     .map(([key, ms]) => {
-      const cfg = PHASE_CONFIG[key] || {
-        label: key,
-        color: "#64748b",
-        bgClass: "bg-ink2",
-        textClass: "text-ink",
-      };
+      const cfg = PHASE_CONFIG[key];
+      const label = cfg ? l(cfg.zh, cfg.en) : key;
       const pct = Math.round((ms / effectiveTotal) * 1000) / 10;
       return {
         key,
         ms,
         pct,
-        ...cfg,
+        label,
+        color: cfg?.color ?? "#64748b",
+        bgClass: cfg?.bgClass ?? "bg-ink2",
+        textClass: cfg?.textClass ?? "text-ink",
       };
     })
     .sort((a, b) => b.ms - a.ms);

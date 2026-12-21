@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
-import { STAGE_BY_ID, type StageId } from "@/pipeline/stages";
+import { getStage, type StageId } from "@/pipeline/stages";
 import { RUN_STEPS } from "./trialStages";
+import { useI18n } from "@/i18n";
 
 /** A trial while it runs, as the job's events report it. */
 export interface LiveRun {
@@ -19,7 +20,8 @@ export interface LiveRun {
   failed?: { stage: StageId | null; message: string; canceled?: boolean };
 }
 
-const seconds = (ms: number) => (ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / 1000).toFixed(1)} 秒`);
+const formatSeconds = (ms: number, l: (zh: string, en: string, vars?: Record<string, string | number>) => string) =>
+  ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : l("{s} 秒", "{s}s", { s: (ms / 1000).toFixed(1) });
 
 interface TrialRunCardProps {
   run: LiveRun;
@@ -30,6 +32,7 @@ interface TrialRunCardProps {
 
 /** The running trial in the trial list: every step, which ones are done, how long each took. */
 export const TrialRunCard: React.FC<TrialRunCardProps> = ({ run, onStop, stopping, onDismiss }) => {
+  const { l, locale } = useI18n();
   const running = !run.failed;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -51,12 +54,12 @@ export const TrialRunCard: React.FC<TrialRunCardProps> = ({ run, onStop, stoppin
       <div className="flex items-center justify-between gap-2 text-[13px]">
         <span className="min-w-0 truncate font-bold text-ink">{run.label}</span>
         <span className={`shrink-0 text-xs font-semibold ${run.failed ? "text-accent-ink" : "text-main"}`}>
-          {run.failed ? (run.failed.canceled ? "已停止" : "失败") : "运行中"}
+          {run.failed ? (run.failed.canceled ? l("已停止", "Stopped") : l("失败", "Failed")) : l("运行中", "Running")}
         </span>
       </div>
       <ol className="m-0 flex list-none flex-col gap-0.5 p-0 text-[12.5px]">
         {RUN_STEPS.map((step, index) => {
-          const stage = STAGE_BY_ID[step.stage];
+          const stage = getStage(step.stage, locale);
           const reused = index < fromIndex && index > 0;
           const skipped = index > stopIndex;
           const start = run.started[step.stage];
@@ -87,15 +90,17 @@ export const TrialRunCard: React.FC<TrialRunCardProps> = ({ run, onStop, stoppin
                 </span>
                 <span className="min-w-0 flex-1 truncate">
                   {stage.n > 0 ? `${stage.n} ` : ""}
-                  {stage.n > 0 ? stage.name : "读图、准备模型"}
+                  {stage.n > 0 ? stage.name : l("读图、准备模型", "Load image & models")}
                 </span>
                 <span className="shrink-0 tabular-nums text-[11.5px] font-normal text-ink2">
                   {state === "reused"
-                    ? `沿用${run.parentLabel ?? ""}`
+                    ? run.parentLabel
+                      ? l("沿用{label}", "Reused {label}", { label: run.parentLabel })
+                      : l("沿用", "Reused")
                     : state === "skipped"
-                      ? "不跑"
+                      ? l("不跑", "Skipped")
                       : start !== undefined && (done || active || isFailed)
-                        ? seconds((end ?? now) - start)
+                        ? formatSeconds((end ?? now) - start, l)
                         : ""}
                 </span>
               </div>
@@ -118,7 +123,7 @@ export const TrialRunCard: React.FC<TrialRunCardProps> = ({ run, onStop, stoppin
           disabled={stopping}
           className="self-start rounded-md px-2 py-1 text-xs font-semibold text-accent-ink hover:bg-accent-soft disabled:opacity-50"
         >
-          {stopping ? "正在停止…" : "停止"}
+          {stopping ? l("正在停止…", "Stopping…") : l("停止", "Stop")}
         </button>
       )}
       {!running && onDismiss && (
@@ -127,7 +132,7 @@ export const TrialRunCard: React.FC<TrialRunCardProps> = ({ run, onStop, stoppin
           onClick={onDismiss}
           className="self-start rounded-md px-2 py-1 text-xs font-semibold text-ink2 hover:bg-line/60"
         >
-          收起
+          {l("收起", "Dismiss")}
         </button>
       )}
     </div>
@@ -145,12 +150,13 @@ export const StepTimes: React.FC<{
   parentLabel?: string;
   stoppedAfter?: StageId;
 }> = ({ phaseBreakdown, from, parentLabel, stoppedAfter }) => {
+  const { l, locale } = useI18n();
   const fromIndex = from ? RUN_STEPS.findIndex((s) => s.stage === from) : 0;
   const stopIndex = stoppedAfter ? RUN_STEPS.findIndex((s) => s.stage === stoppedAfter) : RUN_STEPS.length - 1;
   return (
     <ol className="m-0 flex list-none flex-col gap-0.5 p-0 text-[12.5px]">
       {RUN_STEPS.map((step, index) => {
-        const stage = STAGE_BY_ID[step.stage];
+        const stage = getStage(step.stage, locale);
         const ms = step.phases.reduce((sum, phase) => sum + (phaseBreakdown[phase] ?? 0), 0);
         const reused = index > 0 && index < fromIndex;
         const skipped = index > stopIndex;
@@ -165,9 +171,17 @@ export const StepTimes: React.FC<{
                 <Icon icon="carbon:checkmark" className="h-3.5 w-3.5 text-ok" />
               )}
             </span>
-            <span className="min-w-0 flex-1 truncate">{stage.n > 0 ? `${stage.n} ${stage.name}` : "读图、准备模型"}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {stage.n > 0 ? `${stage.n} ${stage.name}` : l("读图、准备模型", "Load image & models")}
+            </span>
             <span className="shrink-0 tabular-nums text-[11.5px] text-ink2">
-              {skipped ? "没跑到" : reused ? `沿用${parentLabel ?? ""}` : seconds(ms)}
+              {skipped
+                ? l("没跑到", "Not run")
+                : reused
+                  ? parentLabel
+                    ? l("沿用{label}", "Reused {label}", { label: parentLabel })
+                    : l("沿用", "Reused")
+                  : formatSeconds(ms, l)}
             </span>
           </li>
         );
