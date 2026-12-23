@@ -25,11 +25,11 @@ import { VolumeRail } from "./VolumeRail";
 import { ProofView } from "../proof/ProofView";
 import { recallWorkSpot, rememberWorkSpot } from "@/utils/workMemory";
 import { ExportDialog } from "./ExportDialog";
-import { listRuns, type JobDetailPage, type JobRunItem, type ReadyBackend } from "@/api/client";
+import { listRuns, type JobDetailPage, type JobRunItem, type ReadyBackend, type TranslationQueue } from "@/api/client";
 import { LastRunReceipt } from "@/components/RunHistory/LastRunReceipt";
 import { RunHistoryDrawer } from "@/components/RunHistory/RunHistoryDrawer";
 import { pageKind, type PageKind } from "./pageKind";
-import { volumeMarks, type VolumeJob } from "@/utils/volumeJobs";
+import { volumeMarks } from "@/utils/volumeJobs";
 import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 import { useI18n } from "@/i18n";
 
@@ -49,8 +49,9 @@ export interface WorkspaceProps {
   isProcessing: boolean;
   /** Volume of this project that the current job belongs to. */
   runningVolumeId: string | null;
-  /** This work's unfinished jobs in the order they run, the open volume's included. */
-  volumeJobs: VolumeJob[];
+  /** Everything being translated or waiting, other works included. */
+  queue: TranslationQueue;
+  onResumeQueue: () => void;
   onEnqueueVolumes: (volumeIds: string[]) => void;
   onDequeueVolume: (volumeId: string) => void;
   canStartTranslation: boolean;
@@ -136,7 +137,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     taskState,
     isProcessing,
     runningVolumeId,
-    volumeJobs,
+    queue,
     canStartTranslation,
     startBlockedReason,
     settingsSummary,
@@ -152,9 +153,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   // but the job still owns its volume.
   const jobActive = isProcessing || paused || queued || taskState === "canceling";
   // Some volume of this work has one: volumes can be opened, not rearranged.
-  const bookBusy = jobActive || volumeJobs.length > 0;
+  const bookBusy = jobActive || queue.jobs.some((job) => job.projectId === project.id);
+  // A volume started now has to wait its turn.
+  const joinsQueue = queue.held || queue.jobs.some((job) => job.inLine);
   const marks = useMemo(() => {
-    const next = volumeMarks(volumeJobs);
+    const next = volumeMarks(queue.jobs);
     // The open volume's own state is known at once, the list a moment later.
     if (activeVolumeId && jobActive) {
       const known = next.get(activeVolumeId);
@@ -162,7 +165,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
       else if (known?.state !== "queued") next.set(activeVolumeId, { state: "queued", place: 0 });
     }
     return next;
-  }, [volumeJobs, activeVolumeId, jobActive, queued, paused]);
+  }, [queue.jobs, activeVolumeId, jobActive, queued, paused]);
   const [filter, setFilter] = useState<Filter>("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const lastSelectedRef = useRef<string | null>(null);
@@ -556,7 +559,9 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
       ? l("已暂停", "Paused")
       : l("翻译中", "Translating")
     : queued
-    ? queuePlace > 0
+    ? queue.held
+      ? l("队列已暂停", "Queue paused")
+      : queuePlace > 0
       ? l("排队中，第 {n} 个", "Queued, #{n} in line", { n: queuePlace })
       : l("排队中", "Queued")
     : taskState === "interrupted"
@@ -607,16 +612,24 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     );
   } else if (queued && activeVolumeId) {
     runButton = (
-      <Button
-        className="whitespace-nowrap"
-        onClick={() => props.onDequeueVolume(activeVolumeId)}
-        title={l("前面的卷翻完后会自动开始。移出后这一卷保持原样", "Starts by itself when the volumes ahead finish. Removing it leaves this volume as it was.")}
-      >
-        {l("移出队列", "Leave Queue")}
-      </Button>
+      <>
+        <Button
+          variant={queue.held ? "quiet" : "outline"}
+          className="whitespace-nowrap"
+          onClick={() => props.onDequeueVolume(activeVolumeId)}
+          title={l("轮到时会自动开始。移出后这一卷保持原样", "Starts by itself when its turn comes. Removing it leaves this volume as it was.")}
+        >
+          {l("移出队列", "Leave Queue")}
+        </Button>
+        {queue.held && (
+          <Button className="whitespace-nowrap" onClick={props.onResumeQueue} title={l("从上次停下的地方接着翻整个队列", "Go on with the whole queue from where it stopped")}>
+            {l("继续队列", "Continue Queue")}
+          </Button>
+        )}
+      </>
     );
   } else if (files.length > 0) {
-    const label = bookBusy
+    const label = joinsQueue
       ? l("排队翻译 {n} 页", targets.length === 1 ? "Queue 1 page" : "Queue {n} pages", { n: targets.length })
       : selectedIds.size > 0
         ? l("翻译已选 {n} 页", targets.length === 1 ? "Translate 1 selected" : "Translate {n} selected", { n: targets.length })
@@ -632,7 +645,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         disabled={!canStartTranslation || isLoadingPages}
         title={
           startBlockedReason ??
-          (bookBusy ? l("另一卷正在翻译，这一卷会排在后面，轮到时自动开始", "Another volume is translating. This one waits its turn and starts by itself.") : undefined)
+          (joinsQueue ? l("前面还有卷没翻完，这一卷会排在后面，轮到时自动开始", "Other volumes come first. This one waits its turn and starts by itself.") : undefined)
         }
       >
         {label}

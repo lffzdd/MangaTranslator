@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Volumes of a work can be queued and are translated one after another. Other
-  volumes can be opened and proofread while one is being translated.
+- Added a translation queue: volumes of any work are translated one after
+  another. Open it from the task bar to reorder, remove or pause them. It is
+  kept when the app closes and goes on when you say so.
+- Other volumes can be opened and proofread while one is being translated.
 - Fixed translation slowing down with every volume until the app was restarted.
 
 ## 0.3.0-alpha.3

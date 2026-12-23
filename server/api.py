@@ -265,6 +265,42 @@ class JobResponse(BaseModel):
     pages: list[JobPageResponse]
 
 
+class QueueJobResponse(BaseModel):
+    id: str
+    projectId: str
+    projectTitle: str
+    volumeId: str | None = None
+    volumeName: str | None = None
+    volumeIndex: int
+    volumeCount: int
+    kind: JobKind
+    state: Literal["queued", "running", "paused"]
+    #: False for a page translated on its own, beside the queue.
+    inLine: bool
+    translator: str
+    donePages: int
+    failedPages: int
+    totalPages: int
+
+
+class QueueResponse(BaseModel):
+    #: Left by an earlier session: nothing starts until POST /v1/queue/resume.
+    held: bool
+    jobs: list[QueueJobResponse]
+
+
+class QueueOrderPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    jobIds: list[str]
+
+
+class QueueResumePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credentialHandles: dict[str, str] = Field(default_factory=dict)
+
+
 class JobDetailPageResponse(BaseModel):
     pageId: str
     position: int
@@ -477,7 +513,8 @@ def create_app(
         _ACTIVE_VAULTS.add(vault)
     runner = pipeline or PipelineRunner(models, os.getenv("MANGA_TRANSLATOR_DEVICE", "limited"), trials_dir=data_root / "lab-trials")
     jobs = JobManager(storage, vault, runner)
-    recovered = storage.recover_interrupted_jobs()
+    left_in_queue = storage.restore_queue()
+    recovered = storage.recover_interrupted_jobs(keep=left_in_queue)
     install_log_capture()
     logging.info("MangaTranslator engine ready; recovered %d interrupted job(s)", recovered)
 
@@ -491,6 +528,7 @@ def create_app(
             if hasattr(runner, "close"):
                 cleanup.push_async_callback(runner.close)
             cleanup.push_async_callback(jobs.shutdown)
+            jobs.restore_queue(left_in_queue)
             yield
 
     app = FastAPI(title="MangaTranslator Engine", version="1.0", lifespan=lifespan)
@@ -895,6 +933,28 @@ def create_app(
             return jobs.submit(payload.projectId, payload.pageIds, payload.config, payload.credentialHandle, kind=payload.kind)
         except (KeyError, ValueError) as error:
             raise HTTPException(422, detail=vault.diagnostic(error)) from error
+
+    @app.get("/v1/queue", response_model=QueueResponse)
+    async def get_queue():
+        return jobs.queue()
+
+    @app.put("/v1/queue/order", response_model=QueueResponse)
+    async def reorder_queue(payload: QueueOrderPayload):
+        jobs.reorder_queue(payload.jobIds)
+        return jobs.queue()
+
+    @app.post("/v1/queue/clear", response_model=QueueResponse)
+    async def clear_queue():
+        await jobs.clear_queue()
+        return jobs.queue()
+
+    @app.post("/v1/queue/resume", response_model=QueueResponse)
+    async def resume_queue(payload: QueueResumePayload):
+        try:
+            jobs.resume_queue(payload.credentialHandles)
+        except (KeyError, ValueError) as error:
+            raise HTTPException(422, detail=vault.diagnostic(error)) from error
+        return jobs.queue()
 
     @app.get("/v1/jobs/{job_id}", response_model=JobResponse)
     async def get_job(job_id: str):

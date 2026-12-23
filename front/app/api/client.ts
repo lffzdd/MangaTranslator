@@ -28,6 +28,9 @@ export type ProviderUsageBucket = components["schemas"]["ProviderUsageBucketResp
 export type ModelUsageBucket = components["schemas"]["ModelUsageBucketResponse"];
 export type RunStats = components["schemas"]["RunStatsResponse"];
 
+export type QueueJob = components["schemas"]["QueueJobResponse"];
+export type TranslationQueue = components["schemas"]["QueueResponse"];
+
 export interface JobEvent {
   seq: number;
   jobId: string;
@@ -125,6 +128,26 @@ export async function listProjectJobs(
   const payload = (await response.json()) as { jobs?: TranslationJob[] };
   return payload.jobs || [];
 }
+
+/** Every unfinished job of the library, in the order they run. */
+export async function fetchQueue(backend: ReadyBackend): Promise<TranslationQueue> {
+  return (await checked(await fetch(`${backend.baseUrl}/v1/queue`, { headers: headers(backend) }))).json();
+}
+
+async function changeQueue(backend: ReadyBackend, method: string, path: string, body?: unknown): Promise<TranslationQueue> {
+  const response = await fetch(`${backend.baseUrl}/v1/queue/${path}`, {
+    method,
+    headers: headers(backend, body !== undefined),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return (await checked(response)).json();
+}
+
+export const reorderQueue = (backend: ReadyBackend, jobIds: string[]) => changeQueue(backend, "PUT", "order", { jobIds });
+export const clearQueue = (backend: ReadyBackend) => changeQueue(backend, "POST", "clear");
+/** Go on with the queue left by an earlier session; handles are by translator. */
+export const resumeQueue = (backend: ReadyBackend, credentialHandles: Record<string, CredentialHandle>) =>
+  changeQueue(backend, "POST", "resume", { credentialHandles });
 
 export async function commandJob(
   backend: ReadyBackend,

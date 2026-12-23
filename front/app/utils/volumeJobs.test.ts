@@ -1,38 +1,45 @@
 import { describe, expect, it } from "vitest";
-import type { TranslationJob } from "@/api/client";
-import { currentJob, toVolumeJobs, volumeMarks } from "./volumeJobs";
+import type { QueueJob } from "@/api/client";
+import { jobTitle, moved, volumeMarks } from "./volumeJobs";
 
-const job = (id: string, state: TranslationJob["state"], pages: string[] = ["queued"]): TranslationJob => ({
+const job = (id: string, state: QueueJob["state"], more: Partial<QueueJob> = {}): QueueJob => ({
   id,
   projectId: "p",
+  projectTitle: "Book",
   volumeId: `v-${id}`,
+  volumeName: `Book 第${id}卷`,
+  volumeIndex: 0,
+  volumeCount: 3,
+  kind: "batch",
   state,
-  pages: pages.map((page, position) => ({ pageId: `${id}-${position}`, position, state: page, error: null })),
+  inLine: true,
+  translator: "deepseek",
+  donePages: 0,
+  failedPages: 0,
+  totalPages: 1,
+  ...more,
 });
 
 describe("volume jobs", () => {
-  // The engine answers newest first.
-  const jobs = toVolumeJobs([job("c", "queued"), job("b", "queued"), job("a", "running", ["completed", "failed", "running"])]);
-
-  it("lists jobs in the order they run, with their progress", () => {
-    expect(jobs.map((item) => item.id)).toEqual(["a", "b", "c"]);
-    expect(jobs[0]).toMatchObject({ state: "running", done: 1, failed: 1, total: 3 });
+  it("numbers the waiting volumes across all works", () => {
+    const marks = volumeMarks([job("1", "running"), job("2", "queued", { projectId: "other" }), job("3", "queued")]);
+    expect(marks.get("v-1")).toEqual({ state: "running", place: 0 });
+    expect(marks.get("v-2")).toEqual({ state: "queued", place: 1 });
+    expect(marks.get("v-3")).toEqual({ state: "queued", place: 2 });
   });
 
-  it("numbers the waiting volumes only", () => {
-    const marks = volumeMarks(jobs);
-    expect(marks.get("v-a")).toEqual({ state: "running", place: 0 });
-    expect(marks.get("v-b")).toEqual({ state: "queued", place: 1 });
-    expect(marks.get("v-c")).toEqual({ state: "queued", place: 2 });
+  it("shows a volume as running while one of its pages is translated on its own", () => {
+    const marks = volumeMarks([job("single", "running", { volumeId: "v" }), job("1", "queued", { volumeId: "v" })]);
+    expect(marks.get("v")?.state).toBe("running");
   });
 
-  it("shows the job under way rather than one waiting", () => {
-    expect(currentJob([...jobs].reverse())?.id).toBe("a");
-    expect(currentJob(jobs.slice(1))?.id).toBe("b");
-    expect(currentJob([])).toBeUndefined();
+  it("names the volume only when the work has several", () => {
+    expect(jobTitle(job("2", "queued"))).toBe("Book · 第 2 卷");
+    expect(jobTitle(job("2", "queued", { volumeCount: 1 }))).toBe("Book");
   });
 
-  it("treats a pausing job as paused", () => {
-    expect(toVolumeJobs([job("a", "pausing")])[0].state).toBe("paused");
+  it("moves an item to another place", () => {
+    expect(moved(["a", "b", "c"], 0, 2)).toEqual(["b", "c", "a"]);
+    expect(moved(["a", "b", "c"], 2, 0)).toEqual(["c", "a", "b"]);
   });
 });

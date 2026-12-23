@@ -104,7 +104,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   onDelete,
 }) => {
   const { l } = useI18n();
-  const lockHint = l("右键可以改名或排队，翻译结束后才能移动和删除", "Right-click to rename or queue. Volumes can be moved or deleted once translation ends.");
+  const lockHint = l("右键可以改名，翻译结束后才能移动和删除", "Right-click to rename. Volumes can be moved or deleted once translation ends.");
   const [layout, setLayout] = useState<Layout>(readLayout);
   // Opened by hand while the window is too narrow; forgotten once it is wide again.
   const [peek, setPeek] = useState(false);
@@ -560,12 +560,29 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                       />
                     </span>
                   </span>
+                  {state.queued && (
+                    <button
+                      type="button"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        hideHover();
+                        onDequeue(volume.id);
+                      }}
+                      aria-label={l("把{title}移出队列", "Take {title} out of the queue", { title })}
+                      title={l("移出队列", "Leave queue")}
+                      className="-mr-1.5 -mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-md text-[13px] text-ink2 hover:bg-line hover:text-ink"
+                    >
+                      ✕
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
-        {(waiting.length > 1 || (locked && waiting.length > 0)) && (
+        {!locked && waiting.length > 1 && (
           <button
             type="button"
             disabled={!canTranslate}
@@ -573,7 +590,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
             title={l("按列表顺序一卷接一卷翻译，已完成的页不会重翻", "Translates them one after another in this order. Finished pages are left alone.")}
             className="mt-3 rounded-lg border border-line px-2 py-1.5 text-[13px] font-bold text-main hover:bg-sunk disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {l("排队翻译 {n} 卷", waiting.length === 1 ? "Queue 1 volume" : "Queue {n} volumes", { n: waiting.length })}
+            {l("翻译全部未完成的 {n} 卷", "Translate all {n} unfinished", { n: waiting.length })}
           </button>
         )}
         <p className="mt-3 px-2 text-[13px] leading-relaxed text-ink2">
@@ -635,14 +652,9 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                 disabled: false,
                 run: () => startRename(menuVolume),
               },
-              marks.get(menuVolume.id)?.state === "queued"
-                ? { key: "dequeue", label: l("移出队列", "Leave queue"), disabled: false, run: () => onDequeue(menuVolume.id) }
-                : {
-                    key: "enqueue",
-                    label: locked ? l("排队翻译", "Add to queue") : l("翻译未完成的页", "Translate unfinished pages"),
-                    disabled: !canTranslate || !waiting.includes(menuVolume),
-                    run: () => onEnqueue([menuVolume.id]),
-                  },
+              ...(marks.get(menuVolume.id)?.state === "queued"
+                ? [{ key: "dequeue", label: l("移出队列", "Leave queue"), disabled: false, run: () => onDequeue(menuVolume.id) }]
+                : []),
               { key: "up", label: l("上移", "Move up"), disabled: locked || menuIndex <= 0, run: () => onReorder(menuVolume.id, menuIndex - 1) },
               {
                 key: "down",

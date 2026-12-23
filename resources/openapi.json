@@ -1454,6 +1454,158 @@
         "title": "ProviderUsageBucketResponse",
         "type": "object"
       },
+      "QueueJobResponse": {
+        "properties": {
+          "donePages": {
+            "title": "Donepages",
+            "type": "integer"
+          },
+          "failedPages": {
+            "title": "Failedpages",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "inLine": {
+            "title": "Inline",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "batch",
+              "retry",
+              "single"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "projectId": {
+            "title": "Projectid",
+            "type": "string"
+          },
+          "projectTitle": {
+            "title": "Projecttitle",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "paused"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "totalPages": {
+            "title": "Totalpages",
+            "type": "integer"
+          },
+          "translator": {
+            "title": "Translator",
+            "type": "string"
+          },
+          "volumeCount": {
+            "title": "Volumecount",
+            "type": "integer"
+          },
+          "volumeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumeid"
+          },
+          "volumeIndex": {
+            "title": "Volumeindex",
+            "type": "integer"
+          },
+          "volumeName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumename"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "projectTitle",
+          "volumeIndex",
+          "volumeCount",
+          "kind",
+          "state",
+          "inLine",
+          "translator",
+          "donePages",
+          "failedPages",
+          "totalPages"
+        ],
+        "title": "QueueJobResponse",
+        "type": "object"
+      },
+      "QueueOrderPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "jobIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Jobids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobIds"
+        ],
+        "title": "QueueOrderPayload",
+        "type": "object"
+      },
+      "QueueResponse": {
+        "properties": {
+          "held": {
+            "title": "Held",
+            "type": "boolean"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/QueueJobResponse"
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "held",
+          "jobs"
+        ],
+        "title": "QueueResponse",
+        "type": "object"
+      },
+      "QueueResumePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "credentialHandles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Credentialhandles",
+            "type": "object"
+          }
+        },
+        "title": "QueueResumePayload",
+        "type": "object"
+      },
       "QuotaBucketResponse": {
         "properties": {
           "description": {
@@ -3935,6 +4087,128 @@
           }
         },
         "summary": "Create Volume"
+      }
+    },
+    "/v1/queue": {
+      "get": {
+        "operationId": "get_queue_v1_queue_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Queue"
+      }
+    },
+    "/v1/queue/clear": {
+      "post": {
+        "operationId": "clear_queue_v1_queue_clear_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Clear Queue"
+      }
+    },
+    "/v1/queue/order": {
+      "put": {
+        "operationId": "reorder_queue_v1_queue_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/QueueOrderPayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reorder Queue"
+      }
+    },
+    "/v1/queue/resume": {
+      "post": {
+        "operationId": "resume_queue_v1_queue_resume_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/QueueResumePayload"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Queue"
       }
     },
     "/v1/runs": {

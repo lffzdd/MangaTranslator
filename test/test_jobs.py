@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from server.credentials import CredentialVault
@@ -479,7 +480,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
     def states(self, *jobs: dict) -> list[str]:
         return [self.manager.get(job["id"])["state"] for job in jobs]
 
-    async def test_volumes_of_one_work_are_translated_in_the_order_they_were_queued(self) -> None:
+    async def test_volumes_are_translated_in_the_order_they_were_queued(self) -> None:
         pages = ["pg1", *self.add_volumes(2)]
         self.pipeline.release.clear()
         jobs = [self.manager.submit("p1", [page], {}, None, kind="batch") for page in pages]
@@ -519,22 +520,130 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         await last
         self.assertEqual(self.states(*jobs), ["canceled", "canceled", "failed", "completed"])
 
-    async def test_a_single_page_and_another_work_do_not_queue(self) -> None:
-        (other,) = self.add_volumes(1)
+    def add_other_work(self) -> str:
         self.storage.upsert_project({"id": "p2", "title": "Other", "sourceKind": "folder", "outputFormat": "cbz"})
         self.storage.upsert_volume({"id": "w1", "projectId": "p2", "name": "Volume", "order": 0})
         self.storage.save_page(
             {"id": "x1", "projectId": "p2", "volumeId": "w1", "name": "1.png", "pageIndex": 0, "globalOrder": 0}, b"original"
         )
+        return "x1"
+
+    async def test_all_works_share_one_queue_and_a_single_page_does_not_wait(self) -> None:
+        (other,) = self.add_volumes(1)
         self.pipeline.release.clear()
         first = self.manager.submit("p1", ["pg1"], {}, None, kind="batch")
+        elsewhere = self.manager.submit("p2", [self.add_other_work()], {}, None, kind="batch")
         single = self.manager.submit("p1", [other], {}, None, kind="single")
-        elsewhere = self.manager.submit("p2", ["x1"], {}, None, kind="batch")
         await asyncio.sleep(0.05)
-        self.assertEqual(self.states(first, single, elsewhere), ["running"] * 3)
-        tasks = [self.manager._runtimes[job["id"]].task for job in (first, single, elsewhere)]
+        self.assertEqual(self.states(first, elsewhere, single), ["running", "queued", "running"])
+        queue = self.manager.queue()
+        self.assertFalse(queue["held"])
+        self.assertEqual(
+            [(job["id"], job["state"], job["inLine"], job["projectTitle"]) for job in queue["jobs"]],
+            [(single["id"], "running", False, "Book"), (first["id"], "running", True, "Book"), (elsewhere["id"], "queued", True, "Other")],
+        )
+        tasks = [self.manager._runtimes[job["id"]].task for job in (first, elsewhere, single)]
         self.pipeline.release.set()
         await asyncio.gather(*tasks)
+        self.assertEqual(self.manager.queue()["jobs"], [])
+
+    async def test_waiting_jobs_can_be_reordered_and_cleared(self) -> None:
+        pages = ["pg1", *self.add_volumes(3)]
+        self.pipeline.release.clear()
+        a, b, c, d = [self.manager.submit("p1", [page], {}, None, kind="batch")["id"] for page in pages]
+        await self.pipeline.started.wait()
+        # The one under way keeps its place, unknown ids are skipped and unnamed ones follow.
+        self.manager.reorder_queue([d, a, "gone", c])
+        self.assertEqual([job["id"] for job in self.manager.queue()["jobs"]], [a, d, c, b])
+
+        await self.manager.clear_queue()
+        self.assertEqual([job["id"] for job in self.manager.queue()["jobs"]], [a])
+        self.assertEqual([self.manager.get(job)["state"] for job in (a, b, c, d)], ["running", "canceled", "canceled", "canceled"])
+        await self.manager.cancel(a)
+
+    def reopen(self) -> list[str]:
+        """What a new engine does with the data directory of an earlier one."""
+        left = self.storage.restore_queue()
+        self.storage.recover_interrupted_jobs(keep=left)
+        self.manager = JobManager(self.storage, CredentialVault(), self.pipeline)
+        self.manager.restore_queue(left)
+        return left
+
+    async def check_queue_survives(self, close) -> None:
+        extra = self.add_volumes(3)
+        translated: list[str] = []
+        block = asyncio.Event()
+
+        async def translate(source, config, credential, progress, cancellation, resume_gate):
+            translated.append(credential.secret if credential else "")
+            if len(translated) == 2:
+                # The other page of the volume gets done, this one does not.
+                block.set()
+                await asyncio.sleep(30)
+            return b"translated"
+
+        self.pipeline.translate = translate
+        config = {"translator": {"translator": "deepseek"}, "concurrency": 1, "batch_size": 1}
+        handle = self.manager.vault.provision("deepseek", "old")
+        first = self.manager.submit("p1", ["pg1", extra[0]], config, handle, kind="batch")["id"]
+        second = self.manager.submit("p1", [extra[1]], config, handle, kind="batch")["id"]
+        third = self.manager.submit("p1", [extra[2]], config, handle, kind="batch")["id"]
+        self.manager.reorder_queue([third, second])
+        await asyncio.wait_for(block.wait(), 2)
+        for _ in range(100):
+            if any(page["state"] == "completed" for page in self.manager.get(first)["pages"]):
+                break
+            await asyncio.sleep(0.01)
+        done_before = [page["pageId"] for page in self.manager.get(first)["pages"] if page["state"] == "completed"]
+        self.assertEqual(len(done_before), 1)
+
+        await close()
+        self.assertEqual(self.reopen(), [first, third, second])
+        await asyncio.sleep(0.02)
+        queue = self.manager.queue()
+        self.assertTrue(queue["held"])
+        self.assertEqual([(job["id"], job["state"]) for job in queue["jobs"]], [(first, "queued"), (third, "queued"), (second, "queued")])
+        self.assertEqual(queue["jobs"][0]["donePages"], 1)
+        self.assertEqual(len(translated), 2)
+        (missing,) = {"pg1", extra[0]} - set(done_before)
+        self.assertNotIn(self.storage.get_page(missing)["status"], {"running", "interrupted"})
+
+        self.assertNotEqual(self.manager.get(first)["activeDurationMs"], 0)
+        tasks = [self.manager._runtimes[job].task for job in (first, second, third)]
+        self.manager.resume_queue({"deepseek": self.manager.vault.provision("deepseek", "new")})
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        self.assertEqual([self.manager.get(job)["state"] for job in (first, second, third)], ["completed"] * 3)
+        # Only what was missing is translated, with the new credential.
+        self.assertEqual(translated[2:], ["new"] * 3)
+        self.assertFalse(self.manager.queue()["held"])
+
+    async def test_the_queue_is_kept_when_the_engine_closes(self) -> None:
+        await self.check_queue_survives(self.manager.shutdown)
+
+    async def test_the_queue_is_kept_when_the_engine_crashes(self) -> None:
+        async def crash() -> None:
+            # The tasks are gone without having written anything down.
+            storage = self.manager.storage
+            self.manager.storage = unittest.mock.MagicMock()
+            self.manager.storage.get_job.side_effect = storage.get_job
+            self.manager._closing = True
+            for runtime in list(self.manager._runtimes.values()):
+                runtime.task.cancel()
+            await asyncio.sleep(0.05)
+
+        await self.check_queue_survives(crash)
+
+    async def test_an_unknown_credential_leaves_the_queue_held(self) -> None:
+        self.pipeline.release.clear()
+        self.manager.submit("p1", ["pg1"], {"translator": {"translator": "deepseek"}}, None, kind="batch")
+        await asyncio.sleep(0.02)
+        await self.manager.shutdown()
+        self.reopen()
+        with self.assertRaises(KeyError):
+            self.manager.resume_queue({"deepseek": "nonsense"})
+        self.assertTrue(self.manager.queue()["held"])
+        await self.manager.clear_queue()
+        self.assertEqual(self.manager.queue(), {"held": False, "jobs": []})
 
     async def test_a_paused_job_keeps_its_place_and_a_queued_one_can_be_paused(self) -> None:
         (other,) = self.add_volumes(1)
@@ -553,6 +662,22 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.pipeline.release.set()
         await task
         self.assertEqual(self.states(first, second), ["completed", "completed"])
+
+    async def test_a_job_still_pausing_can_be_resumed(self) -> None:
+        self.manager.pause_quiesce_seconds = 5
+        self.pipeline.release.clear()
+        job = self.manager.submit("p1", ["pg1"], {}, None)
+        await self.pipeline.started.wait()
+        task = self.manager._runtimes[job["id"]].task
+        pausing = asyncio.create_task(self.manager.pause(job["id"]))
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.states(job), ["pausing"])
+        await self.manager.resume(job["id"])
+        await asyncio.wait_for(pausing, 1)
+        self.assertEqual(self.states(job), ["running"])
+        self.pipeline.release.set()
+        await task
+        self.assertEqual(self.states(job), ["completed"])
 
     async def test_deleting_a_work_starts_none_of_its_queued_jobs(self) -> None:
         pages = ["pg1", *self.add_volumes(2)]

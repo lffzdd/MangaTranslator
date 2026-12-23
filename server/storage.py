@@ -218,6 +218,8 @@ class Storage:
                 self._connection.execute("ALTER TABLE jobs ADD COLUMN active_duration_ms INTEGER")
             if "summary_json" not in job_cols:
                 self._connection.execute("ALTER TABLE jobs ADD COLUMN summary_json TEXT")
+            if "queue_position" not in job_cols:
+                self._connection.execute("ALTER TABLE jobs ADD COLUMN queue_position INTEGER")
             job_page_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(job_pages)").fetchall()}
             if "duration_ms" not in job_page_cols:
                 self._connection.execute("ALTER TABLE job_pages ADD COLUMN duration_ms INTEGER")
@@ -284,12 +286,123 @@ class Storage:
                 (marker, json.dumps({"repaired": repaired}, sort_keys=True), now_ms()),
             )
 
-    def recover_interrupted_jobs(self) -> int:
+    def save_queue_order(self, job_ids: Sequence[str]) -> None:
+        with self.transaction() as connection:
+            connection.executemany(
+                "UPDATE jobs SET queue_position=? WHERE id=?",
+                [(index, job_id) for index, job_id in enumerate(job_ids)],
+            )
+
+    def set_job_credential(self, job_id: str, handle: str) -> None:
+        with self.transaction() as connection:
+            connection.execute("UPDATE jobs SET credential_handle=? WHERE id=?", (handle, job_id))
+
+    def list_active_jobs(self) -> list[dict[str, Any]]:
+        """Unfinished jobs outside the lab, with what the queue shows of each."""
+        rows = self._query(
+            """
+            SELECT j.id, j.project_id, j.kind, j.state, j.volume_id, j.config_json,
+                   p.title AS project_title, v.name AS volume_name,
+                   (SELECT COUNT(*) FROM volumes o WHERE o.project_id = j.project_id AND o.sort_order < v.sort_order) AS volume_index,
+                   (SELECT COUNT(*) FROM volumes o WHERE o.project_id = j.project_id) AS volume_count,
+                   (SELECT COUNT(*) FROM job_pages jp WHERE jp.job_id = j.id) AS total,
+                   (SELECT COUNT(*) FROM job_pages jp WHERE jp.job_id = j.id AND jp.state = 'completed') AS done,
+                   (SELECT COUNT(*) FROM job_pages jp WHERE jp.job_id = j.id AND jp.state IN ('failed', 'interrupted')) AS failed
+            FROM jobs j
+            JOIN projects p ON p.id = j.project_id
+            LEFT JOIN volumes v ON v.id = j.volume_id
+            WHERE j.state IN ('queued', 'running', 'pausing', 'paused', 'canceling') AND j.project_id != ?
+            ORDER BY j.created_at
+            """,
+            (LAB_PROJECT_ID,),
+        )
+        return [
+            {
+                "id": row["id"],
+                "projectId": row["project_id"],
+                "projectTitle": row["project_title"],
+                "volumeId": row["volume_id"],
+                "volumeName": row["volume_name"],
+                "volumeIndex": row["volume_index"],
+                "volumeCount": row["volume_count"],
+                "kind": row["kind"],
+                "state": row["state"],
+                "translator": str((json.loads(row["config_json"] or "{}").get("translator") or {}).get("translator") or ""),
+                "donePages": row["done"],
+                "failedPages": row["failed"],
+                "totalPages": row["total"],
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def _requeue_job_in_tx(connection: sqlite3.Connection, job_id: str, active_ms: int) -> None:
+        timestamp = now_ms()
+        page_ids = [row[0] for row in connection.execute(
+            "SELECT page_id FROM job_pages WHERE job_id=? AND state IN ('queued', 'running')", (job_id,)
+        ).fetchall()]
+        connection.execute("UPDATE job_pages SET state='queued' WHERE job_id=? AND state='running'", (job_id,))
+        connection.executemany(
+            """
+            UPDATE pages
+            SET status = CASE WHEN result_path IS NOT NULL THEN 'finished' ELSE NULL END,
+                progress = NULL,
+                updated_at = ?
+            WHERE id = ? AND (status IS NULL OR status NOT IN ('finished', 'error'))
+            """,
+            [(timestamp, page_id) for page_id in page_ids],
+        )
+        connection.execute(
+            "UPDATE jobs SET state='queued', active_duration_ms=?, updated_at=? WHERE id=?",
+            (active_ms or None, timestamp, job_id),
+        )
+
+    def requeue_job(self, job_id: str, active_ms: int) -> None:
+        """Back into the queue: finished pages stay done, the one under way starts over."""
+        with self.transaction() as connection:
+            self._requeue_job_in_tx(connection, job_id, active_ms)
+
+    def restore_queue(self) -> list[str]:
+        """The jobs of the queue an earlier session left, in order, ready to go on.
+
+        Covers a clean close as well as a crash. What it does not return
+        (single pages, lab trials) is for recover_interrupted_jobs().
+        """
+        with self.transaction() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, project_id, state, created_at, active_duration_ms FROM jobs j
+                WHERE state IN ('queued', 'running', 'pausing', 'paused')
+                  AND queue_position IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM job_pages jp WHERE jp.job_id = j.id AND jp.state IN ('queued', 'running'))
+                ORDER BY queue_position, created_at
+                """
+            ).fetchall()
+            for row in rows:
+                active_ms = int(row["active_duration_ms"] or 0)
+                if row["state"] != "queued":
+                    # Crashed on the way: count from when it last began to its last sign of life.
+                    began = connection.execute(
+                        "SELECT MAX(created_at) FROM job_events WHERE job_id=? AND page_id IS NULL AND phase='running'",
+                        (row["id"],),
+                    ).fetchone()[0]
+                    if began is not None:
+                        active_ms += max(0, self._last_job_activity_ms(connection, row["id"], row["created_at"]) - int(began))
+                self._requeue_job_in_tx(connection, row["id"], active_ms)
+                connection.execute(
+                    "UPDATE projects SET status='idle' WHERE id=? AND status IN ('translating', 'paused')",
+                    (row["project_id"],),
+                )
+            return [row["id"] for row in rows]
+
+    def recover_interrupted_jobs(self, keep: Sequence[str] = ()) -> int:
+        """End what an earlier session left unfinished, except the jobs to keep."""
         with self.transaction() as connection:
             timestamp = now_ms()
             active_rows = connection.execute(
                 "SELECT id, created_at FROM jobs WHERE state IN ('queued', 'running', 'pausing', 'paused', 'canceling')"
             ).fetchall()
+            active_rows = [row for row in active_rows if row["id"] not in keep]
             job_ids = [row["id"] for row in active_rows]
             for row in active_rows:
                 job_id = row["id"]

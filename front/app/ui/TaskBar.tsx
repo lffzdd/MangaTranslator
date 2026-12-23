@@ -23,7 +23,12 @@ export interface TaskBarProps {
   isLogOpen: boolean;
   onToggleLog: () => void;
   onDismissErrors: () => void;
-  onOpenTask?: () => void;
+  /** Volumes waiting their turn. */
+  waiting: number;
+  /** The queue was left by an earlier session and waits for a go-ahead. */
+  held: boolean;
+  queueOpen: boolean;
+  onToggleQueue: () => void;
 }
 
 const STATE_LABELS: Partial<Record<TaskState, LocalizedText>> = {
@@ -35,7 +40,7 @@ const STATE_LABELS: Partial<Record<TaskState, LocalizedText>> = {
   finished: { "zh-CN": "已完成", en: "Done" },
 };
 
-export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isLogOpen, onToggleLog, onDismissErrors, onOpenTask }) => {
+export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isLogOpen, onToggleLog, onDismissErrors, waiting, held, queueOpen, onToggleQueue }) => {
   const { l, pick } = useI18n();
   const ready = backend.status === "ready";
   const pct = task && task.total > 0 ? (task.done / task.total) * 100 : 0;
@@ -54,9 +59,10 @@ export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isL
       {task && live ? (
         <button
           type="button"
-          onClick={onOpenTask}
+          onClick={onToggleQueue}
+          aria-expanded={queueOpen}
           className="flex min-w-0 items-center gap-3 text-ink2 hover:text-ink"
-          title={l("回到「{title}」", 'Return to "{title}"', { title: task.title })}
+          title={l("打开翻译队列", "Open the translation queue")}
         >
           <span className="truncate">
             {steps
@@ -98,15 +104,35 @@ export const TaskBar: React.FC<TaskBarProps> = ({ backend, task, errorCount, isL
               </>
             )}
           </span>
+          {waiting > 0 && (
+            <span className="shrink-0 whitespace-nowrap">
+              {l("还有 {n} 卷排队", waiting === 1 ? "1 more queued" : "{n} more queued", { n: waiting })}
+            </span>
+          )}
+        </button>
+      ) : waiting > 0 ? (
+        <button
+          type="button"
+          onClick={onToggleQueue}
+          aria-expanded={queueOpen}
+          className="flex min-w-0 items-center gap-2 text-ink2 hover:text-ink"
+          title={l("打开翻译队列", "Open the translation queue")}
+        >
+          {held && <span className="h-2 w-2 shrink-0 rounded-full bg-warn" />}
+          <span className="truncate">
+            {held
+              ? l("上次的队列还有 {n} 卷，已暂停", waiting === 1 ? "1 volume left from last time, paused" : "{n} volumes left from last time, paused", { n: waiting })
+              : l("{n} 卷排队中", waiting === 1 ? "1 volume queued" : "{n} volumes queued", { n: waiting })}
+          </span>
         </button>
       ) : (
         <span className="truncate text-ink2">{l("没有进行中的任务", "No active tasks")}</span>
       )}
 
       <div className="flex-1" />
-      {live && (
+      {(live || waiting > 0) && !held && (
         <span className="hidden truncate text-ink2 xl:inline">
-          {l("关掉应用也没关系，下次打开会从停下的地方继续", "Safe to close — progress resumes automatically on reopen")}
+          {l("关掉应用也没关系，队列会保留，下次打开可以接着翻", "Safe to close: the queue is kept and can go on next time")}
         </span>
       )}
 

@@ -1,6 +1,7 @@
 """Run the production UI against an isolated engine, with no model downloads."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 import secrets
@@ -18,7 +19,22 @@ FRONT = ROOT / "front"
 sys.path.insert(0, str(ROOT))
 
 from server.api import create_app
+from server.storage import Storage
 from test.test_golden_path_e2e import ColorTransformPipeline, make_png_bytes, png_center_pixel
+
+
+def leave_queue(directory: Path) -> None:
+    """A data directory whose engine was closed with two volumes in the queue."""
+    storage = Storage(directory)
+    storage.upsert_project({"id": "p", "title": "上次的书", "sourceKind": "folder", "outputFormat": "cbz"})
+    config = {"translator": {"translator": "deepseek"}}
+    for n in (1, 2):
+        storage.upsert_volume({"id": f"v{n}", "projectId": "p", "name": f"第{n}卷", "order": n})
+        storage.save_page({"id": f"pg{n}", "projectId": "p", "volumeId": f"v{n}", "name": "1.png"}, make_png_bytes((20, 40, 60)))
+        storage.create_job(f"job{n}", "p", [f"pg{n}"], config, "forgotten", kind="batch")
+    storage.save_queue_order(["job1", "job2"])
+    storage.update_job_state("job1", "running")
+    storage.close()
 
 
 async def run(directory: Path) -> int:
@@ -39,7 +55,17 @@ async def run(directory: Path) -> int:
     pipeline.before_page = wait_while_held
     engine = create_app(data_dir=directory, nonce=nonce, pipeline=pipeline)
     handle = engine.state.credentials.provision("deepseek", "gui-fixture")
-    app = FastAPI(lifespan=lambda _: engine.router.lifespan_context(engine))
+    leave_queue(directory / "reopened")
+    reopened = create_app(data_dir=directory / "reopened", nonce=nonce, pipeline=ColorTransformPipeline())
+    reopened_handle = reopened.state.credentials.provision("deepseek", "gui-fixture")
+
+    @asynccontextmanager
+    async def lifespan(_):
+        async with engine.router.lifespan_context(engine), reopened.router.lifespan_context(reopened):
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.mount("/engine-reopened", reopened)
     app.mount("/engine", engine)
     app.mount("/", StaticFiles(directory=FRONT / "build/client", html=True))
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
@@ -48,7 +74,7 @@ async def run(directory: Path) -> int:
         browser = await asyncio.create_subprocess_exec(
             "node", "node_modules/@playwright/test/cli.js", "test",
             cwd=FRONT,
-            env=dict(os.environ, GUI_URL=url, GUI_NONCE=nonce, GUI_HANDLE=handle, GUI_DIR=str(directory)),
+            env=dict(os.environ, GUI_URL=url, GUI_NONCE=nonce, GUI_HANDLE=handle, GUI_REOPENED_HANDLE=reopened_handle, GUI_DIR=str(directory)),
         )
         task = asyncio.create_task(server.serve(sockets=[sock]))
         try:

@@ -1,40 +1,15 @@
-import type { TranslationJob } from "@/api/client";
-
-/** An unfinished job of the open work, as the volume list needs it. */
-export interface VolumeJob {
-  id: string;
-  volumeId: string | null;
-  state: "running" | "paused" | "queued";
-  done: number;
-  failed: number;
-  total: number;
-}
+import type { QueueJob } from "@/api/client";
+import { volumeLabel } from "@/utils/volumeLabel";
 
 /** What the volume list shows next to a volume. */
 export interface VolumeMark {
-  state: VolumeJob["state"];
-  /** Place among the waiting volumes, from 1; 0 when not waiting. */
+  state: QueueJob["state"];
+  /** Place among all waiting volumes, from 1; 0 when not waiting. */
   place: number;
 }
 
-/** The engine lists newest first; the result is in the order the jobs run. */
-export function toVolumeJobs(jobs: TranslationJob[]): VolumeJob[] {
-  return [...jobs].reverse().map((job) => ({
-    id: job.id,
-    volumeId: job.volumeId ?? null,
-    state: job.state === "queued" ? "queued" : job.state === "paused" || job.state === "pausing" ? "paused" : "running",
-    done: job.pages.filter((page) => page.state === "completed").length,
-    failed: job.pages.filter((page) => page.state === "failed" || page.state === "interrupted").length,
-    total: job.pages.length,
-  }));
-}
-
-/** The job to show for a work: the one under way, else the next in line. */
-export function currentJob<T extends { state: VolumeJob["state"] }>(jobs: T[]): T | undefined {
-  return jobs.find((job) => job.state !== "queued") ?? jobs[0];
-}
-
-export function volumeMarks(jobs: VolumeJob[]): Map<string, VolumeMark> {
+/** Marks by volume, from the whole queue: places count the volumes of other works too. */
+export function volumeMarks(jobs: QueueJob[]): Map<string, VolumeMark> {
   const marks = new Map<string, VolumeMark>();
   let place = 0;
   for (const job of jobs) {
@@ -45,4 +20,18 @@ export function volumeMarks(jobs: VolumeJob[]): Map<string, VolumeMark> {
     marks.set(job.volumeId, { state: job.state, place: job.state === "queued" ? place : 0 });
   }
   return marks;
+}
+
+/** 「作品 · 第 2 卷」, or just the work when it has one volume. */
+export function jobTitle(job: QueueJob): string {
+  if (!job.volumeName || job.volumeCount <= 1) return job.projectTitle;
+  return `${job.projectTitle} · ${volumeLabel(job.volumeName, job.volumeIndex)}`;
+}
+
+/** `ids` with the item at `from` moved to `to`. */
+export function moved(ids: string[], from: number, to: number): string[] {
+  const next = [...ids];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
 }

@@ -53,10 +53,15 @@ SUBSCRIBER_QUEUE_MAXSIZE = 8192
 @dataclass(slots=True)
 class JobRuntime:
     project_id: str | None = None
-    #: Takes its turn behind the work's earlier jobs instead of running beside them.
+    #: Takes its turn in the queue instead of running beside the other jobs.
     in_line: bool = False
-    #: Its turn has not come yet: no page has been touched.
+    #: Its turn has not come yet.
     waiting_turn: bool = False
+    turn: asyncio.Event = field(default_factory=asyncio.Event)
+    #: The engine is closing: back into the queue instead of canceled.
+    requeue: bool = False
+    #: Time already spent before the engine was last closed.
+    earlier_ms: int = 0
     task: asyncio.Task[None] | None = None
     cancellation: asyncio.Event = field(default_factory=asyncio.Event)
     resume_gate: asyncio.Event = field(default_factory=asyncio.Event)
@@ -96,12 +101,12 @@ class JobRuntime:
 
     def active_duration_ms(self) -> int:
         if self.started_at_monotonic is None:
-            return 0
+            return self.earlier_ms
         now = time.monotonic()
         paused = self.paused_total_seconds
         if self.paused_started_at is not None:
             paused += max(0.0, now - self.paused_started_at)
-        return max(1, int(round(max(0.0, (now - self.started_at_monotonic) - paused) * 1000)))
+        return self.earlier_ms + max(1, int(round(max(0.0, (now - self.started_at_monotonic) - paused) * 1000)))
 
     def enter_page(self) -> None:
         self.active_pages += 1
@@ -151,6 +156,12 @@ class JobManager:
         self._page_locks: dict[str, asyncio.Lock] = {}
         self._page_lock_refs: dict[str, int] = {}
         self._quota_tasks: set[asyncio.Task[Any]] = set()
+        # The queue: jobs that run one after another, in order. The one under
+        # way stays first until it ends.
+        self._line: list[str] = []
+        #: Nothing new starts: what an earlier session left waits for a go-ahead.
+        self._held = False
+        self._closing = False
 
     @contextlib.asynccontextmanager
     async def _page_guard(self, page_id: str) -> AsyncIterator[None]:
@@ -329,35 +340,121 @@ class JobManager:
             for job_id, runtime in list(self._runtimes.items())
             if runtime.project_id == project_id
         ]
-        # Last in line first, so that canceling one job does not start the next.
-        for job_id in reversed(target_ids):
+        # Waiting ones first, so that canceling the one under way does not start them.
+        waiting = set(self._waiting_ids())
+        for job_id in sorted(target_ids, key=lambda job_id: job_id not in waiting):
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
 
-    def _ahead_in_line(self, job_id: str, runtime: JobRuntime) -> list[asyncio.Task[None]]:
-        """Unfinished jobs of the same work that were submitted before this one."""
-        ahead = []
-        for other_id, other in self._runtimes.items():
-            if other_id == job_id:
-                break
-            if other.in_line and other.project_id == runtime.project_id and other.task is not None and not other.task.done():
-                ahead.append(other.task)
-        return ahead
+    # ---- The queue
 
-    async def _wait_for_turn(self, job_id: str, runtime: JobRuntime) -> None:
-        """Wait until the work's earlier jobs have ended, whichever way they do.
-
-        A paused job keeps its place: the ones behind it wait on.
-        """
-        if not runtime.in_line:
+    def _advance(self) -> None:
+        """Give the next job its turn, unless one is under way."""
+        if self._held or self._closing or not self._line:
             return
-        while ahead := self._ahead_in_line(job_id, runtime):
-            if not runtime.waiting_turn:
-                runtime.waiting_turn = True
-                await self._emit(job_id, None, "queued", None, None)
-            # wait() leaves the other jobs alone when this one is canceled.
-            await asyncio.wait(ahead)
-        runtime.waiting_turn = False
+        runtime = self._runtimes[self._line[0]]
+        if runtime.waiting_turn:
+            runtime.waiting_turn = False
+            runtime.turn.set()
+
+    def _leave_line(self, job_id: str) -> None:
+        if job_id not in self._line:
+            return
+        self._line.remove(job_id)
+        if not self._line:
+            self._held = False
+        self._advance()
+
+    def _waiting_ids(self) -> list[str]:
+        return [job_id for job_id in self._line if self._runtimes[job_id].waiting_turn]
+
+    def _start(self, job: dict[str, Any], *, in_line: bool, earlier_ms: int = 0) -> None:
+        translator = (job["config"] or {}).get("translator") or {}
+        track_quota = (
+            str(translator.get("translator") or "").strip().lower() == "antigravity"
+            and job["projectId"] not in (None, LAB_PROJECT_ID)
+        )
+        runtime = JobRuntime(
+            project_id=job["projectId"],
+            in_line=in_line,
+            waiting_turn=in_line,
+            earlier_ms=earlier_ms,
+            track_antigravity_quota=track_quota,
+            quota_model=str(translator.get("model") or "").strip() or None if track_quota else None,
+        )
+        job_id = job["id"]
+        self._runtimes[job_id] = runtime
+        if in_line:
+            self._line.append(job_id)
+            self.storage.save_queue_order(self._line)
+            self._advance()
+        runtime.task = asyncio.create_task(self._run(job_id, runtime), name=f"translation-job:{job_id}")
+
+    def restore_queue(self, job_ids: list[str]) -> None:
+        """Take up the queue an earlier session left. It waits for resume_queue()."""
+        if not job_ids:
+            return
+        self._held = True
+        for job_id in job_ids:
+            job = self.storage.get_job(job_id)
+            self._start(job, in_line=True, earlier_ms=int(job.get("activeDurationMs") or 0))
+
+    def queue(self) -> dict[str, Any]:
+        """Every unfinished job of the library: those beside the queue first, then the queue in order."""
+        rank = {job_id: index for index, job_id in enumerate(self._line)}
+        jobs = []
+        for item in self.storage.list_active_jobs():
+            runtime = self._runtimes.get(item["id"])
+            if runtime is None:
+                continue
+            if runtime.waiting_turn:
+                item["state"] = "queued"
+            elif item["state"] in {"paused", "pausing"}:
+                item["state"] = "paused"
+            else:
+                item["state"] = "running"
+            item["inLine"] = runtime.in_line
+            jobs.append(item)
+        jobs.sort(key=lambda item: rank.get(item["id"], -1))
+        return {"held": self._held, "jobs": jobs}
+
+    def reorder_queue(self, job_ids: list[str]) -> None:
+        """Put the waiting jobs in this order.
+
+        The list may be a moment old: jobs that no longer wait are skipped, and
+        waiting ones it does not name keep their order behind the named ones.
+        """
+        waiting = self._waiting_ids()
+        named = [job_id for job_id in dict.fromkeys(job_ids) if job_id in waiting]
+        under_way = [job_id for job_id in self._line if job_id not in waiting]
+        self._line = under_way + named + [job_id for job_id in waiting if job_id not in named]
+        self.storage.save_queue_order(self._line)
+
+    async def clear_queue(self) -> None:
+        """Take every waiting job out; the one under way goes on."""
+        for job_id in reversed(self._waiting_ids()):
+            await self.cancel(job_id)
+
+    def resume_queue(self, credential_handles: dict[str, str] | None = None) -> None:
+        """Go on with the queue of an earlier session.
+
+        Credentials live in the engine's memory only, so the jobs need new
+        handles, given here by translator.
+        """
+        handles = credential_handles or {}
+        if not self._held:
+            return
+        updates = []
+        for job_id in self._line:
+            job = self.storage.get_job(job_id)
+            provider = str(((job["config"] or {}).get("translator") or {}).get("translator") or "")
+            if provider in handles:
+                self.vault.resolve(handles[provider], provider)
+                updates.append((job_id, handles[provider]))
+        for job_id, handle in updates:
+            self.storage.set_job_credential(job_id, handle)
+        self._held = False
+        self._advance()
 
     def submit(
         self,
@@ -384,23 +481,9 @@ class JobManager:
                 raise ValueError(f"page {page_id} does not belong to project {project_id}")
         job_id = str(uuid.uuid4())
         job = self.storage.create_job(job_id, project_id, page_ids, config, credential_handle, kind=kind)
-        t_cfg = config.get("translator") or {}
-        job_translator = str(t_cfg.get("translator") or "").strip().lower()
-        track_quota = (
-            job_translator == "antigravity"
-            and project_id is not None
-            and project_id != LAB_PROJECT_ID
-        )
-        runtime = JobRuntime(
-            project_id=project_id,
-            # Volumes of one work are translated one after another. One page
-            # asked for on its own (「重翻此页」) does not wait for them.
-            in_line=project_id not in (None, LAB_PROJECT_ID) and kind != "single",
-            track_antigravity_quota=track_quota,
-            quota_model=str(t_cfg.get("model") or "").strip() or None if track_quota else None,
-        )
-        self._runtimes[job_id] = runtime
-        runtime.task = asyncio.create_task(self._run(job_id, runtime), name=f"translation-job:{job_id}")
+        # Volumes are translated one after another, whichever work they belong
+        # to. One page asked for on its own (「重翻此页」) does not wait.
+        self._start(job, in_line=project_id not in (None, LAB_PROJECT_ID) and kind != "single")
         return self._enrich_live_job(job)
 
     def get(self, job_id: str) -> dict[str, Any]:
@@ -432,7 +515,9 @@ class JobManager:
     async def resume(self, job_id: str) -> dict[str, Any]:
         runtime = self._runtime(job_id)
         current = self.get(job_id)
-        if current["state"] != "paused":
+        # "pausing": changed their mind while the pages under way were still
+        # coming to rest. pause() sees the new state and leaves it alone.
+        if current["state"] not in {"paused", "pausing"}:
             raise ValueError("only a paused job can be resumed")
         state = "queued" if runtime.waiting_turn else "running"
         self.storage.update_job_state(job_id, state)
@@ -466,6 +551,7 @@ class JobManager:
         # job task has unwound before this call returns; handle the edge case
         # where the task was canceled before _run entered its try block.
         if self._runtimes.get(job_id) is runtime and (runtime.task is None or runtime.task.done()):
+            self._leave_line(job_id)
             self._runtimes.pop(job_id, None)
         if self.get(job_id)["state"] == "canceling":
             self.storage.cancel_unfinished_job_pages(job_id)
@@ -476,9 +562,23 @@ class JobManager:
         return self.get(job_id)
 
     async def shutdown(self) -> None:
-        """Cancel and unwind all active jobs cleanly during engine shutdown."""
-        active_ids = list(reversed(self._runtimes))
-        for job_id in active_ids:
+        """Unwind all active jobs cleanly during engine shutdown.
+
+        The queue is kept for the next start, the job under way included.
+        """
+        self._closing = True
+        for job_id in list(reversed(self._runtimes)):
+            runtime = self._runtimes.get(job_id)
+            if runtime is not None and runtime.in_line and runtime.task is not None:
+                runtime.requeue = True
+                runtime.cancellation.set()
+                runtime.resume()
+                runtime.task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await runtime.task
+                self._leave_line(job_id)
+                self._runtimes.pop(job_id, None)
+                continue
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
         pending_quota = list(self._quota_tasks)
@@ -579,11 +679,15 @@ class JobManager:
         )
         before_quota_task: asyncio.Task[Any] | None = None
         try:
-            await self._wait_for_turn(job_id, runtime)
+            if runtime.waiting_turn:
+                await self._emit(job_id, None, "queued", None, None)
+                await runtime.turn.wait()
+                # Pages, order or credential may have changed in the meantime.
+                job = self.get(job_id)
             await runtime.resume_gate.wait()
             # Deliberately no job-wide resource lock: the process-level stage
-            # engine owns GPU/network arbitration and permits jobs of other
-            # works to feed its bounded queues.
+            # engine owns GPU/network arbitration and permits jobs beside the
+            # queue (single pages, lab trials) to feed its bounded queues.
             if runtime.cancellation.is_set():
                 raise asyncio.CancelledError
             runtime.mark_started()
@@ -607,18 +711,19 @@ class JobManager:
             if job["projectId"]:
                 self._try_update_project_status(job["projectId"], "translating")
             await self._emit(job_id, None, "running", 0.0, None)
-            pages = job["pages"]
+            # A job taken up from an earlier session has pages behind it already.
+            pages = [page for page in job["pages"] if page["state"] in {"queued", "running"}]
             session = await self.pipeline.open_session(config) if hasattr(self.pipeline, "open_session") else None
             # No page keeps a place from first step to last: each stage limits
             # itself, and the entrance lets a page in while there is memory for
             # it (in_flight only bounds the queues).
             policy = PipelinePolicy.from_payload(config)
             completion_lock = asyncio.Lock()
-            completed = 0
+            completed = sum(page["state"] == "completed" for page in job["pages"])
             # Each running page's step and when it began, so a page that sits in
             # one step (a translation request nobody answers, say) shows in the log.
             active_steps: dict[str, tuple[int, str, float]] = {}
-            positions = {ref["pageId"]: index + 1 for index, ref in enumerate(pages)}
+            positions = {ref["pageId"]: index + 1 for index, ref in enumerate(job["pages"])}
 
             async def watch_slow_steps() -> None:
                 told: dict[tuple[str, str, float], float] = {}
@@ -756,7 +861,7 @@ class JobManager:
                             )
                             async with completion_lock:
                                 completed += 1
-                                ratio = completed / len(pages)
+                                ratio = completed / len(job["pages"])
                             extra_payload: dict[str, Any] = {
                                 "durationMs": duration_ms,
                                 "phaseBreakdown": phase_breakdown,
@@ -837,6 +942,11 @@ class JobManager:
         except asyncio.CancelledError:
             if before_quota_task is not None and not before_quota_task.done():
                 before_quota_task.cancel()
+            if runtime.requeue:
+                self.storage.requeue_job(job_id, runtime.active_duration_ms())
+                if job["projectId"]:
+                    self._try_update_project_status(job["projectId"], "idle")
+                raise
             self.storage.cancel_unfinished_job_pages(job_id)
             summary = self.storage.finalize_job(job_id, "canceled", active_duration_ms=runtime.active_duration_ms())
             if job["projectId"] and not self._has_other_active_project_job(job["projectId"], job_id):
@@ -853,8 +963,9 @@ class JobManager:
             await self._emit(job_id, None, "failed", None, message, extra={"summary": summary})
         finally:
             if self._runtimes.get(job_id) is runtime:
+                self._leave_line(job_id)
                 self._runtimes.pop(job_id, None)
-            if not self._runtimes:
+            if all(other.waiting_turn for other in self._runtimes.values()):
                 # Nothing else is running: give back the GPU cache the job left,
                 # so the next job (or the rest of the machine) starts with it free.
                 release = getattr(self.pipeline, "release_memory", None)

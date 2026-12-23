@@ -614,6 +614,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Queue */
+        get: operations["get_queue_v1_queue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/queue/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Clear Queue */
+        post: operations["clear_queue_v1_queue_clear_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/queue/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Reorder Queue */
+        put: operations["reorder_queue_v1_queue_order_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/queue/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Queue */
+        post: operations["resume_queue_v1_queue_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs": {
         parameters: {
             query?: never;
@@ -1252,6 +1320,62 @@ export interface components {
             /** Translator */
             translator: string;
             usage: components["schemas"]["TranslationUsageResponse"];
+        };
+        /** QueueJobResponse */
+        QueueJobResponse: {
+            /** Donepages */
+            donePages: number;
+            /** Failedpages */
+            failedPages: number;
+            /** Id */
+            id: string;
+            /** Inline */
+            inLine: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "batch" | "retry" | "single";
+            /** Projectid */
+            projectId: string;
+            /** Projecttitle */
+            projectTitle: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "paused";
+            /** Totalpages */
+            totalPages: number;
+            /** Translator */
+            translator: string;
+            /** Volumecount */
+            volumeCount: number;
+            /** Volumeid */
+            volumeId?: string | null;
+            /** Volumeindex */
+            volumeIndex: number;
+            /** Volumename */
+            volumeName?: string | null;
+        };
+        /** QueueOrderPayload */
+        QueueOrderPayload: {
+            /** Jobids */
+            jobIds: string[];
+        };
+        /** QueueResponse */
+        QueueResponse: {
+            /** Held */
+            held: boolean;
+            /** Jobs */
+            jobs: components["schemas"]["QueueJobResponse"][];
+        };
+        /** QueueResumePayload */
+        QueueResumePayload: {
+            /** Credentialhandles */
+            credentialHandles?: {
+                [key: string]: string;
+            };
         };
         /** QuotaBucketResponse */
         QuotaBucketResponse: {
@@ -2792,6 +2916,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_queue_v1_queue_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueResponse"];
+                };
+            };
+        };
+    };
+    clear_queue_v1_queue_clear_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueResponse"];
+                };
+            };
+        };
+    };
+    reorder_queue_v1_queue_order_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueOrderPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_queue_v1_queue_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueResumePayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueResponse"];
                 };
             };
             /** @description Validation Error */

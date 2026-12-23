@@ -3,8 +3,8 @@ import { zipSync } from "fflate";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-async function connectDesktop(page: Page) {
-  await page.addInitScript(({ nonce, handle }) => {
+async function connectDesktop(page: Page, engine = { path: "/engine", handle: process.env.GUI_HANDLE! }) {
+  await page.addInitScript(({ nonce, handle, path }) => {
     const profile = { id: "fixture", provider: "deepseek", label: "GUI", createdAt: 1 };
     if (!localStorage.getItem("manga-translator-settings")) {
       localStorage.setItem("manga-translator-settings", JSON.stringify({
@@ -15,7 +15,7 @@ async function connectDesktop(page: Page) {
       __TAURI_INTERNALS__: {
         async invoke(command: string) {
           switch (command) {
-            case "backend_info": return { baseUrl: location.origin + "/engine", nonce };
+            case "backend_info": return { baseUrl: location.origin + path, nonce };
             case "list_key_profiles": return [profile];
             case "activate_key_profile": return handle;
             case "fetch_provider_models": return ["fixture-model"];
@@ -24,7 +24,7 @@ async function connectDesktop(page: Page) {
         },
       },
     });
-  }, { nonce: process.env.GUI_NONCE!, handle: process.env.GUI_HANDLE! });
+  }, { nonce: process.env.GUI_NONCE!, ...engine });
 }
 
 async function checkImage(page: Page, name: string, rgb: number[]) {
@@ -147,39 +147,53 @@ test("open other volumes while one is translated, and queue them", async ({ page
 
   writeFileSync(hold, "");
   try {
-    await test.step("Open another volume while the first is translated", async () => {
+    await test.step("Translate every volume, one after another", async () => {
       await volume(1).click();
-      await button("开始翻译 2 页").click();
+      await button("翻译全部未完成的 4 卷").click();
       await expect(volume(1)).toContainText("翻译中");
+      await expect(volume(2)).toContainText("排队中，第 1 个");
+      await expect(volume(4)).toContainText("排队中，第 3 个");
+      await expect(button("＋ 添加卷")).toBeDisabled();
+    });
+
+    await test.step("Open another volume, take it out of the queue and put it back", async () => {
       await volume(2).click();
       await expect(volume(2)).toHaveAttribute("aria-current", "true");
       await expect(volume(1)).toContainText("翻译中");
       await expect(page.getByText("上次中断")).toHaveCount(0);
-      await expect(button("＋ 添加卷")).toBeDisabled();
-    });
-
-    await test.step("Queue the open volume, then the rest from the list", async () => {
+      await button("把第 2 卷移出队列").click();
+      await expect(volume(2)).not.toContainText("排队中");
+      // Nothing offers to queue it again except the volume itself.
+      await expect(page.getByRole("button", { name: /翻译全部|排队翻译 \d+ 卷/ })).toHaveCount(0);
       await button("排队翻译 2 页").click();
-      await expect(volume(2)).toContainText("排队中，第 1 个");
-      await expect(button("移出队列")).toBeVisible();
-      await button("排队翻译 2 卷").click();
-      await expect(volume(3)).toContainText("排队中，第 2 个");
-      await expect(volume(4)).toContainText("排队中，第 3 个");
+      await expect(volume(2)).toContainText("排队中，第 3 个");
+      await expect(button("移出队列").first()).toBeVisible();
     });
 
-    await test.step("Take one volume out of the queue", async () => {
-      await volume(3).click({ button: "right" });
-      await page.getByRole("menuitem", { name: "移出队列" }).click();
-      await expect(volume(3)).not.toContainText("排队中");
-      await expect(volume(4)).toContainText("排队中，第 2 个");
-    });
-
-    await test.step("Go back to the first volume, still running", async () => {
-      await volume(1).click();
+    await test.step("See and change the queue from the task bar", async () => {
+      await page.getByRole("button", { name: /还有 3 卷排队/ }).click();
+      const panel = page.getByRole("dialog", { name: "翻译队列" });
+      const waiting = panel.getByRole("listitem");
+      await expect(waiting).toHaveText([/第 3 卷/, /第 4 卷/, /第 2 卷/]);
+      await panel.getByRole("button", { name: "调整「排队 · 第 2 卷」的顺序" }).press("ArrowUp");
+      await expect(waiting).toHaveText([/第 3 卷/, /第 2 卷/, /第 4 卷/]);
+      const from = (await panel.getByRole("button", { name: "调整「排队 · 第 4 卷」的顺序" }).boundingBox())!;
+      const to = (await waiting.first().boundingBox())!;
+      await page.mouse.move(from.x + 5, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 5, to.y + to.height / 2, { steps: 5 });
+      await page.mouse.up();
+      await expect(waiting).toHaveText([/第 4 卷/, /第 3 卷/, /第 2 卷/]);
+      await expect(volume(4)).toContainText("排队中，第 1 个");
+      await panel.getByRole("button", { name: "把「排队 · 第 3 卷」移出队列" }).click();
+      await expect(waiting).toHaveText([/第 4 卷/, /第 2 卷/]);
+      await panel.getByRole("button", { name: "暂停", exact: true }).click();
+      await expect(panel.getByRole("button", { name: "继续", exact: true })).toBeVisible();
+      await panel.getByRole("button", { name: "继续", exact: true }).click();
+      await panel.getByRole("button", { name: "排队 · 第 1 卷" }).click();
+      await expect(panel).toHaveCount(0);
+      await expect(volume(1)).toHaveAttribute("aria-current", "true");
       await expect(button("暂停")).toBeVisible();
-      await expect(volume(1)).toContainText("翻译中");
-      await volume(2).click();
-      await expect(button("移出队列")).toBeVisible();
     });
   } finally {
     rmSync(hold, { force: true });
@@ -189,8 +203,22 @@ test("open other volumes while one is translated, and queue them", async ({ page
     await expect(button("全部重翻")).toBeVisible();
     for (const n of [1, 2, 4]) await expect(volume(n)).toContainText("全部完成");
     await expect(volume(3)).not.toContainText("全部完成");
+    await expect(page.getByText("没能更新翻译队列")).toHaveCount(0);
     await expect(button("＋ 添加卷")).toBeEnabled();
   });
 
   expect(errors).toEqual([]);
+});
+
+test("go on with the queue of an earlier session", async ({ page }) => {
+  await connectDesktop(page, { path: "/engine-reopened", handle: process.env.GUI_REOPENED_HANDLE! });
+  await page.goto("/");
+  await page.getByRole("button", { name: /上次的队列还有 2 卷，已暂停/ }).click();
+  const panel = page.getByRole("dialog", { name: "翻译队列" });
+  await expect(panel.getByRole("listitem")).toHaveText([/上次的书 · 第 1 卷/, /上次的书 · 第 2 卷/]);
+  await panel.getByRole("button", { name: "上次的书 · 第 2 卷", exact: true }).click();
+  await expect(page.getByText(/队列已暂停/)).toBeVisible();
+  await page.getByRole("button", { name: "继续队列", exact: true }).click();
+  await expect(page.getByRole("button", { name: "全部重翻", exact: true })).toBeVisible();
+  await expect(page.getByLabel("卷", { exact: true }).getByText("全部完成")).toHaveCount(2);
 });

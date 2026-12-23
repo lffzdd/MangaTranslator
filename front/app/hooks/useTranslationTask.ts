@@ -300,8 +300,17 @@ export function useTranslationTask({
           return;
         }
         if (event.phase === "queued" && event.pageId === null) {
-          // Replayed for a job whose turn has long come: nothing to show.
-          if (attachedQueued) setTaskState("queued");
+          // Back in the queue after the engine was closed: the pages that were
+          // under way start over.
+          for (const { id } of trackedFiles) {
+            if (completedPageIdsRef.current.has(id) || batchFailedRef.current.has(id)) continue;
+            queueStatusUpdate(id, { status: "pending", progress: null }, true);
+          }
+          // For a job whose turn has come this is only a replay.
+          if (attachedQueued) {
+            pauseRequestedRef.current = false;
+            setTaskState("queued");
+          }
           return;
         }
         if (event.phase === "running" && event.pageId === null) {
