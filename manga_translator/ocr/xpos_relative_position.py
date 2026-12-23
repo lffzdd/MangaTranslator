@@ -52,22 +52,31 @@ class XPOS(nn.Module):
             "scale", (torch.arange(0, head_dim, 2) + 0.4 * head_dim) / (1.4 * head_dim)
         )
 
-    def forward(self, x, offset=0, downscale=False):
-        length = x.shape[1]
-        min_pos = -(length + offset) // 2
-        max_pos = length + offset + min_pos
-        scale = self.scale ** torch.arange(min_pos, max_pos, 1).to(self.scale).div(self.scale_base)[:, None]
-        sin, cos = fixed_pos_embedding(scale)
+    def _tables(self, total):
+        """Scale, sin and cos for a sequence of ``total`` positions, on the CPU.
 
-        if scale.shape[0] > length:
-            scale = scale[-length:]
-            sin = sin[-length:]
-            cos = cos[-length:]
-        
+        Decoding asks for one more position at every step. Built on an Apple
+        GPU, each length would compile (and keep) kernels of its own.
+        """
+        min_pos = -total // 2
+        base = self.scale.detach().float().cpu()
+        scale = base ** torch.arange(min_pos, min_pos + total, 1).to(base).div(self.scale_base)[:, None]
+        sin, cos = fixed_pos_embedding(scale)
+        return scale, sin, cos
+
+    def forward(self, x, offset=0, downscale=False, valid_length=None):
+        """``valid_length``: only the first so many positions of x are real;
+        the rest is padding the caller masks out."""
+        length = x.shape[1]
+        real = length if valid_length is None else valid_length
+        scale, sin, cos = (table[-real:] for table in self._tables(real + offset))
+
         if downscale:
             scale = 1 / scale
+        if real < length:
+            scale, sin, cos = (nn.functional.pad(table, (0, 0, 0, length - real)) for table in (scale, sin, cos))
 
-        x = apply_rotary_pos_emb(x, sin, cos, scale)
+        x = apply_rotary_pos_emb(x, sin.to(x), cos.to(x), scale.to(x))
         return x
 
 
