@@ -464,6 +464,106 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         canceled = await self.manager.cancel(job["id"])
         self.assertEqual(canceled["state"], "completed")
 
+    def add_volumes(self, count: int) -> list[str]:
+        """More one-page volumes in p1; returns their page ids."""
+        pages = []
+        for n in range(2, count + 2):
+            self.storage.upsert_volume({"id": f"v{n}", "projectId": "p1", "name": f"Volume {n}", "order": n})
+            self.storage.save_page(
+                {"id": f"pg{n}", "projectId": "p1", "volumeId": f"v{n}", "name": "1.png", "pageIndex": 0, "globalOrder": n},
+                b"original",
+            )
+            pages.append(f"pg{n}")
+        return pages
+
+    def states(self, *jobs: dict) -> list[str]:
+        return [self.manager.get(job["id"])["state"] for job in jobs]
+
+    async def test_volumes_of_one_work_are_translated_in_the_order_they_were_queued(self) -> None:
+        pages = ["pg1", *self.add_volumes(2)]
+        self.pipeline.release.clear()
+        jobs = [self.manager.submit("p1", [page], {}, None, kind="batch") for page in pages]
+        tasks = [self.manager._runtimes[job["id"]].task for job in jobs]
+        await self.pipeline.started.wait()
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.states(*jobs), ["running", "queued", "queued"])
+        self.assertEqual([event["phase"] for event in self.storage.list_events(jobs[1]["id"])], ["queued"])
+        self.assertEqual(self.manager._runtimes[jobs[1]["id"]].active_duration_ms(), 0)
+
+        self.pipeline.release.set()
+        await asyncio.gather(*tasks)
+        self.assertEqual(self.states(*jobs), ["completed"] * 3)
+        finished = [self.manager.get(job["id"])["finishedAt"] for job in jobs]
+        self.assertEqual(finished, sorted(finished))
+        self.assertEqual(self.storage.get_project("p1")["status"], "completed")
+
+    async def test_the_queue_moves_on_after_a_job_is_canceled_or_fails(self) -> None:
+        pages = ["pg1", *self.add_volumes(3)]
+        self.pipeline.release.clear()
+        original = self.pipeline.translate
+
+        async def fail_when_asked(source, config, *rest):
+            if config.payload.get("fail"):
+                raise RuntimeError("no")
+            return await original(source, config, *rest)
+
+        self.pipeline.translate = fail_when_asked
+        jobs = [self.manager.submit("p1", [page], {"fail": n == 2}, None, kind="batch") for n, page in enumerate(pages)]
+        last = self.manager._runtimes[jobs[3]["id"]].task
+        await self.pipeline.started.wait()
+        # One taken out of the queue never runs, and leaves the running one alone.
+        await self.manager.cancel(jobs[1]["id"])
+        self.assertEqual(self.states(*jobs), ["running", "canceled", "queued", "queued"])
+        self.pipeline.release.set()
+        await self.manager.cancel(jobs[0]["id"])
+        await last
+        self.assertEqual(self.states(*jobs), ["canceled", "canceled", "failed", "completed"])
+
+    async def test_a_single_page_and_another_work_do_not_queue(self) -> None:
+        (other,) = self.add_volumes(1)
+        self.storage.upsert_project({"id": "p2", "title": "Other", "sourceKind": "folder", "outputFormat": "cbz"})
+        self.storage.upsert_volume({"id": "w1", "projectId": "p2", "name": "Volume", "order": 0})
+        self.storage.save_page(
+            {"id": "x1", "projectId": "p2", "volumeId": "w1", "name": "1.png", "pageIndex": 0, "globalOrder": 0}, b"original"
+        )
+        self.pipeline.release.clear()
+        first = self.manager.submit("p1", ["pg1"], {}, None, kind="batch")
+        single = self.manager.submit("p1", [other], {}, None, kind="single")
+        elsewhere = self.manager.submit("p2", ["x1"], {}, None, kind="batch")
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.states(first, single, elsewhere), ["running"] * 3)
+        tasks = [self.manager._runtimes[job["id"]].task for job in (first, single, elsewhere)]
+        self.pipeline.release.set()
+        await asyncio.gather(*tasks)
+
+    async def test_a_paused_job_keeps_its_place_and_a_queued_one_can_be_paused(self) -> None:
+        (other,) = self.add_volumes(1)
+        self.pipeline.release.clear()
+        first = self.manager.submit("p1", ["pg1"], {}, None, kind="batch")
+        second = self.manager.submit("p1", [other], {}, None, kind="batch")
+        await self.pipeline.started.wait()
+        await self.manager.pause(first["id"])
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.states(first, second), ["paused", "queued"])
+        await self.manager.pause(second["id"])
+        await self.manager.resume(second["id"])
+        self.assertEqual(self.states(first, second), ["paused", "queued"])
+        task = self.manager._runtimes[second["id"]].task
+        await self.manager.resume(first["id"])
+        self.pipeline.release.set()
+        await task
+        self.assertEqual(self.states(first, second), ["completed", "completed"])
+
+    async def test_deleting_a_work_starts_none_of_its_queued_jobs(self) -> None:
+        pages = ["pg1", *self.add_volumes(2)]
+        self.pipeline.release.clear()
+        jobs = [self.manager.submit("p1", [page], {}, None, kind="batch") for page in pages]
+        await self.pipeline.started.wait()
+        await self.manager.cancel_project_jobs("p1")
+        self.assertEqual(self.states(*jobs), ["canceled"] * 3)
+        for job in jobs[1:]:
+            self.assertNotIn("running", [event["phase"] for event in self.storage.list_events(job["id"])])
+
     async def test_concurrent_jobs_targeting_same_page_do_not_overlap(self) -> None:
         in_page = 0
         max_in_page = 0
@@ -478,7 +578,8 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
 
         self.pipeline.translate = slow_translate
         first = self.manager.submit("p1", ["pg1"], {}, None)
-        second = self.manager.submit("p1", ["pg1"], {}, None)
+        # "single" does not queue behind the first job, so only the page lock keeps them apart.
+        second = self.manager.submit("p1", ["pg1"], {}, None, kind="single")
         await asyncio.gather(
             self.manager._runtimes[first["id"]].task,
             self.manager._runtimes[second["id"]].task,

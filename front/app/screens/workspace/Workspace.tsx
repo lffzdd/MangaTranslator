@@ -29,6 +29,7 @@ import { listRuns, type JobDetailPage, type JobRunItem, type ReadyBackend } from
 import { LastRunReceipt } from "@/components/RunHistory/LastRunReceipt";
 import { RunHistoryDrawer } from "@/components/RunHistory/RunHistoryDrawer";
 import { pageKind, type PageKind } from "./pageKind";
+import { volumeMarks, type VolumeJob } from "@/utils/volumeJobs";
 import { dragHasFiles, filesFromDrop } from "@/utils/dropFiles";
 import { useI18n } from "@/i18n";
 
@@ -48,6 +49,10 @@ export interface WorkspaceProps {
   isProcessing: boolean;
   /** Volume of this project that the current job belongs to. */
   runningVolumeId: string | null;
+  /** This work's unfinished jobs in the order they run, the open volume's included. */
+  volumeJobs: VolumeJob[];
+  onEnqueueVolumes: (volumeIds: string[]) => void;
+  onDequeueVolume: (volumeId: string) => void;
   canStartTranslation: boolean;
   startBlockedReason: string | null;
   settingsSummary: string;
@@ -131,6 +136,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     taskState,
     isProcessing,
     runningVolumeId,
+    volumeJobs,
     canStartTranslation,
     startBlockedReason,
     settingsSummary,
@@ -141,8 +147,22 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   } = props;
 
   const paused = taskState === "paused";
-  // isProcessing is false while paused, but the job still owns its volume.
-  const jobActive = isProcessing || paused || taskState === "canceling";
+  const queued = taskState === "queued";
+  // The open volume has a job. isProcessing is false while paused or waiting,
+  // but the job still owns its volume.
+  const jobActive = isProcessing || paused || queued || taskState === "canceling";
+  // Some volume of this work has one: volumes can be opened, not rearranged.
+  const bookBusy = jobActive || volumeJobs.length > 0;
+  const marks = useMemo(() => {
+    const next = volumeMarks(volumeJobs);
+    // The open volume's own state is known at once, the list a moment later.
+    if (activeVolumeId && jobActive) {
+      const known = next.get(activeVolumeId);
+      if (!queued) next.set(activeVolumeId, { state: paused ? "paused" : "running", place: 0 });
+      else if (known?.state !== "queued") next.set(activeVolumeId, { state: "queued", place: 0 });
+    }
+    return next;
+  }, [volumeJobs, activeVolumeId, jobActive, queued, paused]);
   const [filter, setFilter] = useState<Filter>("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const lastSelectedRef = useRef<string | null>(null);
@@ -328,7 +348,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
 
   // ---- Progress map: the open volume is live, the others come from the engine.
   const [otherKinds, setOtherKinds] = useState<Map<string, PageKind[]>>(new Map());
-  const volumeCountsKey = volumes.map((v) => `${v.id}:${v.finishedCount}/${v.pageCount}`).join("|");
+  const volumeCountsKey = volumes.map((v) => `${v.id}:${v.finishedCount}/${v.pageCount}:${marks.get(v.id)?.state ?? ""}`).join("|");
   useEffect(() => {
     if (volumes.length <= 1) {
       setOtherKinds(new Map());
@@ -360,18 +380,19 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const mapRows: MapRow[] = useMemo(() => {
     void locale;
     if (volumes.length <= 1) {
-      return [{ volumeId: activeVolumeId ?? "only", label: l("全部", "All"), kinds }];
+      return [{ volumeId: activeVolumeId ?? "only", label: l("全部", "All"), kinds, idle: !jobActive }];
     }
     return volumes.map((volume, index) => ({
       volumeId: volume.id,
       label: volumeLabel(volume.name, index),
+      idle: !marks.has(volume.id),
       kinds:
         volume.id === activeVolumeId
           ? kinds
           : otherKinds.get(volume.id) ??
             Array.from({ length: volume.pageCount }, (_, i) => (i < volume.finishedCount ? "done" : "queue")),
     }));
-  }, [volumes, activeVolumeId, kinds, otherKinds, l, locale]);
+  }, [volumes, activeVolumeId, kinds, otherKinds, marks, jobActive, l, locale]);
 
   // ---- Virtualized grid
   const gridVisible = proofIndex === null;
@@ -421,7 +442,6 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
       scrollToPage(file.id);
       return;
     }
-    if (jobActive) return;
     pendingJump.current = pageIndex;
     props.onSelectVolume(volumeId);
   };
@@ -514,7 +534,8 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
   const activeVolume = activeIndex >= 0 ? volumes[activeIndex] : null;
   const bookTotal = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? files.length : v.pageCount), 0);
   const bookDone = volumes.reduce((sum, v) => sum + (v.id === activeVolumeId ? counts.done : v.finishedCount), 0);
-  const isRunningHere = jobActive && runningVolumeId === activeVolumeId;
+  const isRunningHere = jobActive && !queued && runningVolumeId === activeVolumeId;
+  const queuePlace = (activeVolumeId && marks.get(activeVolumeId)?.place) || 0;
   const selectedDone = files.reduce((n, file, i) => n + (selectedIds.has(file.id) && kinds[i] === "done" ? 1 : 0), 0);
   // What the engine is doing right now, so a run never looks like it is just waiting.
   const live = useMemo(() => {
@@ -534,6 +555,10 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
       : paused
       ? l("已暂停", "Paused")
       : l("翻译中", "Translating")
+    : queued
+    ? queuePlace > 0
+      ? l("排队中，第 {n} 个", "Queued, #{n} in line", { n: queuePlace })
+      : l("排队中", "Queued")
     : taskState === "interrupted"
     ? l("上次中断", "Interrupted")
     : counts.done === files.length && files.length > 0
@@ -580,15 +605,20 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         {l("正在停止…", "Stopping…")}
       </Button>
     );
-  } else if (jobActive) {
+  } else if (queued && activeVolumeId) {
     runButton = (
-      <Button className="whitespace-nowrap" disabled title={l("另一卷正在翻译，完成或暂停后再开始这一卷", "Another volume is translating — finish or pause it first")}>
-        {l("另一卷翻译中", "Busy elsewhere")}
+      <Button
+        className="whitespace-nowrap"
+        onClick={() => props.onDequeueVolume(activeVolumeId)}
+        title={l("前面的卷翻完后会自动开始。移出后这一卷保持原样", "Starts by itself when the volumes ahead finish. Removing it leaves this volume as it was.")}
+      >
+        {l("移出队列", "Leave Queue")}
       </Button>
     );
   } else if (files.length > 0) {
-    const label =
-      selectedIds.size > 0
+    const label = bookBusy
+      ? l("排队翻译 {n} 页", targets.length === 1 ? "Queue 1 page" : "Queue {n} pages", { n: targets.length })
+      : selectedIds.size > 0
         ? l("翻译已选 {n} 页", targets.length === 1 ? "Translate 1 selected" : "Translate {n} selected", { n: targets.length })
         : counts.done === files.length
         ? l("全部重翻", "Retranslate All")
@@ -599,8 +629,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
       <Button
         className="whitespace-nowrap"
         onClick={() => props.onStart(targets)}
-        disabled={!canStartTranslation}
-        title={startBlockedReason ?? undefined}
+        disabled={!canStartTranslation || isLoadingPages}
+        title={
+          startBlockedReason ??
+          (bookBusy ? l("另一卷正在翻译，这一卷会排在后面，轮到时自动开始", "Another volume is translating. This one waits its turn and starts by itself.") : undefined)
+        }
       >
         {label}
       </Button>
@@ -613,7 +646,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     { key: "run", label: paused ? l("停在中途", "Paused") : l("处理中", "Processing"), count: counts.run + counts.pause },
     { key: "fail", label: l("失败", "Failed"), count: counts.fail, tone: "accent" },
     { key: "done", label: l("已完成", "Done"), count: counts.done },
-    { key: "queue", label: isRunningHere ? l("排队", "Queued") : l("未翻译", "Untranslated"), count: counts.queue },
+    { key: "queue", label: jobActive ? l("排队", "Queued") : l("未翻译", "Untranslated"), count: counts.queue },
   ];
   const filters = filterDefs.filter((f) => f.key === "all" || f.count > 0 || f.key === filter);
 
@@ -621,7 +654,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
     <div
       className="relative flex min-h-0 flex-1 flex-col"
       onDragOver={(e) => {
-        if (!dragHasFiles(e) || jobActive) return;
+        if (!dragHasFiles(e) || bookBusy) return;
         e.preventDefault();
         setDropping(true);
       }}
@@ -629,7 +662,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
       }}
       onDrop={(e) => {
-        if (!dragHasFiles(e) || jobActive) return;
+        if (!dragHasFiles(e) || bookBusy) return;
         e.preventDefault();
         setDropping(false);
         void filesFromDrop(e.dataTransfer).then((dropped) => {
@@ -692,11 +725,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             <span className="relative flex-none">
               <button
                 type="button"
-                disabled={jobActive}
+                disabled={bookBusy}
                 aria-expanded={addMenuOpen}
                 onClick={() => setAddMenuOpen((open) => !open)}
                 onBlur={() => window.setTimeout(() => setAddMenuOpen(false), 150)}
-                title={jobActive ? l("翻译进行中，结束后再添加卷", "Translation in progress — wait until it finishes to add volumes") : l("把下一卷加进这部作品", "Add another volume to this work")}
+                title={bookBusy ? l("翻译进行中，结束后再添加卷", "Translation in progress — wait until it finishes to add volumes") : l("把下一卷加进这部作品", "Add another volume to this work")}
                 className="whitespace-nowrap rounded px-1 font-bold text-main hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
               >
                 {l("＋ 添加卷", "+ Add volume")}
@@ -804,9 +837,11 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             volumes={volumes}
             activeVolumeId={activeVolumeId}
             activeStats={{ finished: counts.done, total: files.length, failed: counts.fail }}
-            runningVolumeId={jobActive ? runningVolumeId : null}
-            runningPaused={paused}
-            locked={jobActive}
+            marks={marks}
+            locked={bookBusy}
+            canTranslate={canStartTranslation}
+            onEnqueue={props.onEnqueueVolumes}
+            onDequeue={props.onDequeueVolume}
             autoCollapse={windowWidth < (proofIndex !== null ? RAIL_AUTO_COLLAPSE_PROOF : RAIL_AUTO_COLLAPSE_GRID)}
             onSelect={props.onSelectVolume}
             onAppend={() => appendInput.current?.click()}
@@ -942,7 +977,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             </div>
           )}
 
-          {!isRunningHere && latestRun && (
+          {!jobActive && latestRun && (
             <LastRunReceipt
               run={latestRun}
               totalRuns={totalRunCount}
@@ -951,7 +986,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
             />
           )}
 
-          {files.length > 0 && <ProgressMap rows={mapRows} activeVolumeId={activeVolumeId} onPick={handleMapPick} idle={!isRunningHere} />}
+          {files.length > 0 && <ProgressMap rows={mapRows} activeVolumeId={activeVolumeId} onPick={handleMapPick} />}
 
           {taskState === "interrupted" && !jobActive && counts.done < files.length && (
             <Banner
@@ -1173,7 +1208,7 @@ export const Workspace: React.FC<WorkspaceProps> = (props) => {
                     index={index}
                     status={fileStatuses.get(file.id)}
                     kind={kind}
-                    idle={!isRunningHere}
+                    idle={!jobActive}
                     selected={selectedIds.has(file.id)}
                     highlighted={highlightId === file.id}
                     thumbVersion={thumbVersions.get(file.id) ?? 0}

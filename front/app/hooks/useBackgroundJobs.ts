@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listProjectJobs } from "@/api/client";
 import type { BackendState } from "@/utils/backend";
+import { currentJob, toVolumeJobs } from "@/utils/volumeJobs";
 
 /** A job still running in the engine for a work that is no longer open. */
 export interface BackgroundJob {
   projectId: string;
+  volumeId: string | null;
   done: number;
   failed: number;
   total: number;
@@ -41,18 +43,18 @@ export function useBackgroundJobs(backend: BackendState) {
       await Promise.all(
         watched.map(async (projectId) => {
           try {
-            const active = await listProjectJobs(current, projectId, true);
-            const job = active[0];
+            const job = currentJob(toVolumeJobs(await listProjectJobs(current, projectId, true)));
             if (!job) {
               ended.push(projectId);
               return;
             }
             found.set(projectId, {
               projectId,
-              done: job.pages.filter((page) => page.state === "completed").length,
-              failed: job.pages.filter((page) => page.state === "failed" || page.state === "interrupted").length,
-              total: job.pages.length,
-              paused: job.state === "paused" || job.state === "pausing",
+              volumeId: job.volumeId,
+              done: job.done,
+              failed: job.failed,
+              total: job.total,
+              paused: job.state === "paused",
             });
           } catch {
             // Engine busy or restarting: ask again next time.

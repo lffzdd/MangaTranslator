@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Volumes of a work can be queued and are translated one after another. Other
+  volumes can be opened and proofread while one is being translated.
+- Fixed translation slowing down with every volume until the app was restarted.
+
 ## 0.3.0-alpha.3
 
 - Added an Antigravity CLI translator, with per-provider model lists.

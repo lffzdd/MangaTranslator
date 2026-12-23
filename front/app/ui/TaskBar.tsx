@@ -27,6 +27,7 @@ export interface TaskBarProps {
 }
 
 const STATE_LABELS: Partial<Record<TaskState, LocalizedText>> = {
+  queued: { "zh-CN": "排队中", en: "Queued" },
   running: { "zh-CN": "翻译中", en: "Translating" },
   paused: { "zh-CN": "已暂停", en: "Paused" },
   canceling: { "zh-CN": "正在停止", en: "Stopping" },

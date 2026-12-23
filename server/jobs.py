@@ -53,6 +53,10 @@ SUBSCRIBER_QUEUE_MAXSIZE = 8192
 @dataclass(slots=True)
 class JobRuntime:
     project_id: str | None = None
+    #: Takes its turn behind the work's earlier jobs instead of running beside them.
+    in_line: bool = False
+    #: Its turn has not come yet: no page has been touched.
+    waiting_turn: bool = False
     task: asyncio.Task[None] | None = None
     cancellation: asyncio.Event = field(default_factory=asyncio.Event)
     resume_gate: asyncio.Event = field(default_factory=asyncio.Event)
@@ -325,9 +329,35 @@ class JobManager:
             for job_id, runtime in list(self._runtimes.items())
             if runtime.project_id == project_id
         ]
-        for job_id in target_ids:
+        # Last in line first, so that canceling one job does not start the next.
+        for job_id in reversed(target_ids):
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
+
+    def _ahead_in_line(self, job_id: str, runtime: JobRuntime) -> list[asyncio.Task[None]]:
+        """Unfinished jobs of the same work that were submitted before this one."""
+        ahead = []
+        for other_id, other in self._runtimes.items():
+            if other_id == job_id:
+                break
+            if other.in_line and other.project_id == runtime.project_id and other.task is not None and not other.task.done():
+                ahead.append(other.task)
+        return ahead
+
+    async def _wait_for_turn(self, job_id: str, runtime: JobRuntime) -> None:
+        """Wait until the work's earlier jobs have ended, whichever way they do.
+
+        A paused job keeps its place: the ones behind it wait on.
+        """
+        if not runtime.in_line:
+            return
+        while ahead := self._ahead_in_line(job_id, runtime):
+            if not runtime.waiting_turn:
+                runtime.waiting_turn = True
+                await self._emit(job_id, None, "queued", None, None)
+            # wait() leaves the other jobs alone when this one is canceled.
+            await asyncio.wait(ahead)
+        runtime.waiting_turn = False
 
     def submit(
         self,
@@ -363,6 +393,9 @@ class JobManager:
         )
         runtime = JobRuntime(
             project_id=project_id,
+            # Volumes of one work are translated one after another. One page
+            # asked for on its own (「重翻此页」) does not wait for them.
+            in_line=project_id not in (None, LAB_PROJECT_ID) and kind != "single",
             track_antigravity_quota=track_quota,
             quota_model=str(t_cfg.get("model") or "").strip() or None if track_quota else None,
         )
@@ -401,10 +434,11 @@ class JobManager:
         current = self.get(job_id)
         if current["state"] != "paused":
             raise ValueError("only a paused job can be resumed")
-        self.storage.update_job_state(job_id, "running")
+        state = "queued" if runtime.waiting_turn else "running"
+        self.storage.update_job_state(job_id, state)
         runtime.resume()
         self._try_update_project_status(current["projectId"], "translating")
-        await self._emit(job_id, None, "running", None, None)
+        await self._emit(job_id, None, state, None, None)
         return self.get(job_id)
 
     async def cancel(self, job_id: str) -> dict[str, Any]:
@@ -443,7 +477,7 @@ class JobManager:
 
     async def shutdown(self) -> None:
         """Cancel and unwind all active jobs cleanly during engine shutdown."""
-        active_ids = list(self._runtimes.keys())
+        active_ids = list(reversed(self._runtimes))
         for job_id in active_ids:
             with contextlib.suppress(Exception):
                 await self.cancel(job_id)
@@ -545,10 +579,11 @@ class JobManager:
         )
         before_quota_task: asyncio.Task[Any] | None = None
         try:
+            await self._wait_for_turn(job_id, runtime)
             await runtime.resume_gate.wait()
             # Deliberately no job-wide resource lock: the process-level stage
-            # engine owns GPU/network arbitration and permits other jobs to
-            # feed its bounded queues.
+            # engine owns GPU/network arbitration and permits jobs of other
+            # works to feed its bounded queues.
             if runtime.cancellation.is_set():
                 raise asyncio.CancelledError
             runtime.mark_started()

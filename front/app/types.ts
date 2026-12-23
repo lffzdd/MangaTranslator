@@ -175,6 +175,8 @@ export interface ImportGroup {
 
 export type TaskState =
   | "idle"
+  /** Waiting behind this work's other volumes. */
+  | "queued"
   | "running"
   | "paused"
   | "canceling"

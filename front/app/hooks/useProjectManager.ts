@@ -501,12 +501,14 @@ export function useProjectManager(
         const latest = byId.get(volume.id);
         if (
           !latest ||
-          (latest.finishedCount === volume.finishedCount && latest.pageCount === volume.pageCount)
+          (latest.finishedCount === volume.finishedCount &&
+            latest.pageCount === volume.pageCount &&
+            latest.failedCount === volume.failedCount)
         ) {
           return volume;
         }
         changed = true;
-        return { ...volume, finishedCount: latest.finishedCount, pageCount: latest.pageCount };
+        return { ...volume, finishedCount: latest.finishedCount, pageCount: latest.pageCount, failedCount: latest.failedCount };
       });
       return changed ? next : previous;
     });

@@ -197,8 +197,9 @@ export function formatRunState(state: JobState | string, failedPages = 0): { lab
     case "paused":
     case "pausing":
       return { label: L("已暂停", "Paused"), tone: "warn" };
-    case "running":
     case "queued":
+      return { label: L("排队中", "Queued"), tone: "plain" };
+    case "running":
       return { label: L("进行中", "Running"), tone: "plain" };
     default:
       return { label: String(state), tone: "plain" };

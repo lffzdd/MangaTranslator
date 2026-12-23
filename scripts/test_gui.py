@@ -29,7 +29,15 @@ async def run(directory: Path) -> int:
         archive.writestr("01.png", make_png_bytes(colors[0]))
 
     nonce = secrets.token_hex(32)
-    engine = create_app(data_dir=directory, nonce=nonce, pipeline=ColorTransformPipeline())
+    pipeline = ColorTransformPipeline()
+
+    async def wait_while_held(*_):
+        # A test that needs a volume to stay in translation creates this file.
+        while (directory / "hold").exists():
+            await asyncio.sleep(0.05)
+
+    pipeline.before_page = wait_while_held
+    engine = create_app(data_dir=directory, nonce=nonce, pipeline=pipeline)
     handle = engine.state.credentials.provision("deepseek", "gui-fixture")
     app = FastAPI(lifespan=lambda _: engine.router.lifespan_context(engine))
     app.mount("/engine", engine)

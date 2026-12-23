@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectVolume } from "@/types";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { parseVolumeNumber, volumeLabel } from "@/utils/volumeLabel";
+import type { VolumeMark } from "@/utils/volumeJobs";
 import { useI18n } from "@/i18n";
 
 export interface VolumeRailProps {
@@ -9,10 +10,13 @@ export interface VolumeRailProps {
   activeVolumeId: string | null;
   /** Live counters of the open volume; stored ones lag behind a running job. */
   activeStats: { finished: number; total: number; failed: number };
-  runningVolumeId: string | null;
-  runningPaused: boolean;
-  /** A job is running, so switching or changing volumes is not possible right now. */
+  /** Volumes being translated or waiting their turn. */
+  marks: Map<string, VolumeMark>;
+  /** While there are any, volumes can be opened but not moved or deleted. */
   locked: boolean;
+  canTranslate: boolean;
+  onEnqueue: (volumeIds: string[]) => void;
+  onDequeue: (volumeId: string) => void;
   /** The window is too narrow for the open view: show the narrow strip unless asked open. */
   autoCollapse: boolean;
   onSelect: (volumeId: string) => void;
@@ -63,6 +67,8 @@ interface VolumeState {
   pct: number;
   complete: boolean;
   running: boolean;
+  paused: boolean;
+  queued: boolean;
   failed: number;
   text: string;
   tone: string;
@@ -85,9 +91,11 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   volumes: volumesProp,
   activeVolumeId,
   activeStats,
-  runningVolumeId,
-  runningPaused,
+  marks,
   locked,
+  canTranslate,
+  onEnqueue,
+  onDequeue,
   autoCollapse,
   onSelect,
   onAppend,
@@ -96,7 +104,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
   onDelete,
 }) => {
   const { l } = useI18n();
-  const lockHint = l("翻译进行中，暂停或结束后才能切换或调整卷", "Translation in progress — pause or finish before switching or editing volumes");
+  const lockHint = l("右键可以改名或排队，翻译结束后才能移动和删除", "Right-click to rename or queue. Volumes can be moved or deleted once translation ends.");
   const [layout, setLayout] = useState<Layout>(readLayout);
   // Opened by hand while the window is too narrow; forgotten once it is wide again.
   const [peek, setPeek] = useState(false);
@@ -214,11 +222,18 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
     const done = active ? activeStats.finished : volume.finishedCount;
     const total = active ? activeStats.total : volume.pageCount;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    const running = volume.id === runningVolumeId;
+    const mark = marks.get(volume.id);
+    const queued = mark?.state === "queued";
+    const running = mark !== undefined && !queued;
+    const paused = mark?.state === "paused";
     const complete = total > 0 && done >= total;
     const failed = active && !running ? activeStats.failed : 0;
     const text = running
-      ? `${runningPaused ? l("已暂停", "Paused") : l("翻译中", "Translating")} ${done} / ${total}`
+      ? `${paused ? l("已暂停", "Paused") : l("翻译中", "Translating")} ${done} / ${total}`
+      : queued
+      ? mark.place > 0
+        ? l("排队中，第 {n} 个", "Queued, #{n} in line", { n: mark.place })
+        : l("排队中", "Queued")
       : complete
       ? l("{total} 页 · 全部完成", "{total} pages · Done", { total })
       : failed > 0
@@ -227,16 +242,21 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
       ? l("{done} / {total} 页 · 未完成", "{done}/{total} · In progress", { done, total })
       : l("{total} 页 · 未开始", "{total} pages · Not started", { total });
     const tone = running
-      ? runningPaused
+      ? paused
         ? "text-warn"
         : "text-main"
+      : queued
+      ? "text-main"
       : complete
       ? "text-ok"
       : failed > 0
       ? "text-accent-ink"
       : "text-ink2";
-    return { done, total, pct, complete, running, failed, text, tone };
+    return { done, total, pct, complete, running, paused, queued, failed, text, tone };
   };
+
+  /** Not finished and without a job: what can still be put in line. */
+  const waiting = volumes.filter((volume) => !marks.has(volume.id) && volume.pageCount > 0 && !stateOf(volume).complete);
 
   const startRename = (volume: ProjectVolume) => {
     renameDone.current = false;
@@ -387,18 +407,17 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
               key={volume.id}
               type="button"
               aria-current={active ? "true" : undefined}
-              disabled={locked && !active}
               onClick={() => !active && onSelect(volume.id)}
-              title={`${railTitle(volume, index)} · ${state.text}${locked && !active ? `\n${lockHint}` : ""}`}
-              className={`relative flex h-8 w-8 flex-none items-center justify-center rounded-lg text-[13px] font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+              title={`${railTitle(volume, index)} · ${state.text}`}
+              className={`relative flex h-8 w-8 flex-none items-center justify-center rounded-lg text-[13px] font-bold transition ${
                 active ? "bg-main-soft text-ink" : state.complete ? "text-ok hover:bg-sunk" : "text-ink2 hover:bg-sunk"
               }`}
             >
               {shortMark(volume, index)}
-              {(state.running || state.failed > 0) && (
+              {(state.running || state.queued || state.failed > 0) && (
                 <span
                   className={`absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full ${
-                    state.running ? (runningPaused ? "bg-warn" : "animate-pulse bg-main") : "bg-accent"
+                    state.running ? (state.paused ? "bg-warn" : "animate-pulse bg-main") : state.queued ? "bg-queue" : "bg-accent"
                   }`}
                 />
               )}
@@ -408,9 +427,10 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
         <button
           type="button"
           onClick={onAppend}
+          disabled={locked}
           title={l("追加卷", "Add volumes")}
           aria-label={l("追加卷", "Add volumes")}
-          className="mt-1 flex h-8 w-8 flex-none items-center justify-center rounded-lg text-main hover:bg-sunk"
+          className="mt-1 flex h-8 w-8 flex-none items-center justify-center rounded-lg text-main hover:bg-sunk disabled:cursor-not-allowed disabled:opacity-50"
         >
           ＋
         </button>
@@ -428,7 +448,12 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
       <div className="flex items-center justify-between px-5 pb-1.5 pt-4">
         <span className="text-sm font-bold text-ink2">{l("卷", "Volumes")}</span>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={onAppend} className="whitespace-nowrap rounded px-1 text-sm font-bold text-main hover:underline">
+          <button
+            type="button"
+            onClick={onAppend}
+            disabled={locked}
+            className="whitespace-nowrap rounded px-1 text-sm font-bold text-main hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
+          >
             {l("＋ 追加", "+ Add")}
           </button>
           <button
@@ -448,7 +473,6 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
           const active = volume.id === activeVolumeId;
           const state = stateOf(volume);
           const title = railTitle(volume, index);
-          const canSwitch = !(locked && !active);
           return (
             <div
               key={volume.id}
@@ -490,16 +514,15 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                   role="button"
                   tabIndex={0}
                   aria-current={active ? "true" : undefined}
-                  aria-disabled={!canSwitch || undefined}
                   onPointerDown={(event) => {
                     hideHover();
                     startReorder(event, volume.id);
                   }}
                   onMouseEnter={(event) => !drag && !menu && showHover(volume.id, event.currentTarget)}
                   onMouseLeave={hideHover}
-                  onClick={() => !suppressClick.current && canSwitch && !active && onSelect(volume.id)}
+                  onClick={() => !suppressClick.current && !active && onSelect(volume.id)}
                   onKeyDown={(event) => {
-                    if ((event.key === "Enter" || event.key === " ") && canSwitch && !active) {
+                    if ((event.key === "Enter" || event.key === " ") && !active) {
                       event.preventDefault();
                       onSelect(volume.id);
                     }
@@ -510,7 +533,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                     setMenu({ volumeId: volume.id, x: event.clientX, y: event.clientY });
                   }}
                   className={`group my-0.5 flex items-start gap-1.5 rounded-[10px] py-2.5 pl-1.5 pr-2.5 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-main ${
-                    active ? "bg-main-soft" : canSwitch ? `${locked ? "cursor-pointer" : ""} hover:bg-sunk` : "cursor-not-allowed opacity-60"
+                    active ? "bg-main-soft" : `${locked ? "cursor-pointer" : ""} hover:bg-sunk`
                   } ${
                     drag?.id === volume.id
                       ? `${active ? "" : "bg-panel"} ${
@@ -532,7 +555,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                     <span className={`truncate text-[13px] ${state.tone}`}>{state.text}</span>
                     <span className="h-1 overflow-hidden rounded-full bg-sunk">
                       <span
-                        className={`block h-full rounded-full bg-ok ${state.running && !runningPaused ? "animate-pulse" : ""}`}
+                        className={`block h-full rounded-full bg-ok ${state.running && !state.paused ? "animate-pulse" : ""}`}
                         style={{ width: `${state.pct}%` }}
                       />
                     </span>
@@ -542,9 +565,20 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
             </div>
           );
         })}
+        {(waiting.length > 1 || (locked && waiting.length > 0)) && (
+          <button
+            type="button"
+            disabled={!canTranslate}
+            onClick={() => onEnqueue(waiting.map((volume) => volume.id))}
+            title={l("按列表顺序一卷接一卷翻译，已完成的页不会重翻", "Translates them one after another in this order. Finished pages are left alone.")}
+            className="mt-3 rounded-lg border border-line px-2 py-1.5 text-[13px] font-bold text-main hover:bg-sunk disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {l("排队翻译 {n} 卷", waiting.length === 1 ? "Queue 1 volume" : "Queue {n} volumes", { n: waiting.length })}
+          </button>
+        )}
         <p className="mt-3 px-2 text-[13px] leading-relaxed text-ink2">
           {locked
-            ? l("翻译进行中，结束后才能调整卷。", "Translation in progress — volumes are locked until it finishes.")
+            ? l("可以随意打开其他卷。翻译结束后才能移动和删除。", "Open any volume you like. Moving and deleting wait until translation ends.")
             : l("拖动排序，右键改名或删除。", "Drag to reorder. Right-click to rename or delete.")}
         </p>
       </div>
@@ -570,7 +604,6 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
           const volume = volumes[index];
           if (!volume) return null;
           const state = stateOf(volume);
-          const blocked = locked && volume.id !== activeVolumeId;
           return (
             <div
               role="tooltip"
@@ -581,7 +614,7 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
               <span className="break-all text-sm font-bold leading-snug">{volume.name}</span>
               <span className={`text-[13px] ${state.tone}`}>{state.text}</span>
               <span className="text-xs text-ink2">
-                {blocked ? lockHint : l("右键可以改名、移动或删除", "Right-click to rename, move, or delete")}
+                {locked ? lockHint : l("右键可以改名、移动或删除", "Right-click to rename, move, or delete")}
               </span>
             </div>
           );
@@ -602,6 +635,14 @@ export const VolumeRail: React.FC<VolumeRailProps> = ({
                 disabled: false,
                 run: () => startRename(menuVolume),
               },
+              marks.get(menuVolume.id)?.state === "queued"
+                ? { key: "dequeue", label: l("移出队列", "Leave queue"), disabled: false, run: () => onDequeue(menuVolume.id) }
+                : {
+                    key: "enqueue",
+                    label: locked ? l("排队翻译", "Add to queue") : l("翻译未完成的页", "Translate unfinished pages"),
+                    disabled: !canTranslate || !waiting.includes(menuVolume),
+                    run: () => onEnqueue([menuVolume.id]),
+                  },
               { key: "up", label: l("上移", "Move up"), disabled: locked || menuIndex <= 0, run: () => onReorder(menuVolume.id, menuIndex - 1) },
               {
                 key: "down",

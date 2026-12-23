@@ -77,6 +77,7 @@ export function useTranslationTask({
   const backendRef = useRef(backend);
   backendRef.current = backend;
   const pageLoadRequestRef = useRef<number>(0);
+  const loadedKeyRef = useRef<string | null>(null);
   const cancelRequestedRef = useRef(false);
   const pauseRequestedRef = useRef(false);
   const pausePromiseRef = useRef<Promise<void> | null>(null);
@@ -273,7 +274,8 @@ export function useTranslationTask({
       }
       cancelRequestedRef.current = false;
       pauseRequestedRef.current = job.state === "paused" || job.state === "pausing";
-      setTaskState(pauseRequestedRef.current ? "paused" : "running");
+      const attachedQueued = job.state === "queued";
+      setTaskState(pauseRequestedRef.current ? "paused" : attachedQueued ? "queued" : "running");
 
       let terminal: string | null = null;
       const resultHydrations = new Set<Promise<void>>();
@@ -297,7 +299,13 @@ export function useTranslationTask({
           setTaskState("paused");
           return;
         }
+        if (event.phase === "queued" && event.pageId === null) {
+          // Replayed for a job whose turn has long come: nothing to show.
+          if (attachedQueued) setTaskState("queued");
+          return;
+        }
         if (event.phase === "running" && event.pageId === null) {
+          if (attachedQueued) batchStartTimeRef.current = event.at ?? Date.now();
           pauseRequestedRef.current = false;
           setTaskState("running");
           return;
@@ -400,6 +408,14 @@ export function useTranslationTask({
       // volume/project cannot bleed into the newly opened workspace.
       detachActiveStreams();
       setIsLoadingPages(true);
+      const loadKey = `${projectId}:${volumeId ?? ""}`;
+      if (loadedKeyRef.current !== loadKey) {
+        // The task on screen belonged to the volume being left; whether this
+        // one has a task is found out below.
+        loadedKeyRef.current = loadKey;
+        setTaskState("idle");
+        setBatchTiming(null);
+      }
       setActiveProjectId(projectId);
       setActiveVolumeIdInTask(volumeId);
       resultsRef.current.clear();
@@ -475,6 +491,7 @@ export function useTranslationTask({
         // navigating away or reloading the webview), re-attach instead of
         // falsely declaring it interrupted and spawning a duplicate job.
         const currentBackend = backendRef.current;
+        let busyElsewhere = false;
         if (currentBackend.status === "ready" && loadedFiles.length > 0) {
           try {
             const activeJobs = await listProjectJobs(currentBackend, projectId, true);
@@ -483,6 +500,7 @@ export function useTranslationTask({
             const matchingJob = activeJobs.find((job) =>
               job.pages.some((p) => loadedIdSet.has(p.pageId))
             );
+            busyElsewhere = !matchingJob && activeJobs.length > 0;
             if (matchingJob) {
               const jobPageIds = new Set(matchingJob.pages.map((p) => p.pageId));
               const trackedFiles = loadedFiles.filter((f) => jobPageIds.has(f.id));
@@ -494,7 +512,7 @@ export function useTranslationTask({
                 if (!completedPageIdsRef.current.delete(id)) continue;
                 queueStatusUpdate(id, { status: "pending", progress: null }, true);
               }
-              batchStartTimeRef.current = Date.now();
+              batchStartTimeRef.current = Date.now() - (matchingJob.activeDurationMs ?? 0);
               batchTotalCountRef.current = trackedFiles.length;
               batchFailedRef.current = new Set();
               batchFinishedCountRef.current = trackedFiles.filter((f) =>
@@ -511,10 +529,11 @@ export function useTranslationTask({
 
         // Detect interrupted crash / reload
         if (project) {
-          if (project.status === "translating" || hasInterrupted) {
+          // While another volume is translated, the work's status speaks of that one.
+          if ((project.status === "translating" && !busyElsewhere) || hasInterrupted) {
             // It was closed or reloaded mid-batch!
             setTaskState(hasUnfinished ? "interrupted" : "finished");
-          } else if (project.status === "paused") {
+          } else if (project.status === "paused" && !busyElsewhere) {
             setTaskState("paused");
           } else {
             setTaskState("idle");
@@ -557,6 +576,9 @@ export function useTranslationTask({
         credentialHandle: credentialHandle || undefined,
         ...(kind ? { kind } : {}),
       });
+      // Another volume was opened meanwhile: the job goes on in the engine and
+      // must not become the target of that volume's pause and stop buttons.
+      if (detachedStreamsRef.current.has(controller)) return;
       for (const { id } of queuedFiles) jobIdsRef.current.set(id, job.id);
       let terminal: string | null = null;
       const resultHydrations = new Set<Promise<void>>();
@@ -564,8 +586,21 @@ export function useTranslationTask({
         resultHydrations.add(task);
         void task.finally(() => resultHydrations.delete(task));
       };
+      let waiting = false;
       const handleEvent = (event: JobEvent) => {
         if (detachedStreamsRef.current.has(controller)) return;
+        if (event.pageId === null && event.phase === "queued") {
+          waiting = true;
+          if (!cancelRequestedRef.current) setTaskState("queued");
+          return;
+        }
+        if (event.pageId === null && event.phase === "running" && waiting) {
+          // Its turn has come: the time spent waiting is not part of the run.
+          waiting = false;
+          batchStartTimeRef.current = event.at ?? Date.now();
+          if (!cancelRequestedRef.current) setTaskState("running");
+          return;
+        }
         const queuedFile = event.pageId ? byId.get(event.pageId) : undefined;
         if (event.pageId && !queuedFile) return;
         // A reconnect may replay events: a finished page never moves back.
@@ -784,8 +819,9 @@ export function useTranslationTask({
   };
 
   const start = async (requestedFiles?: QueuedFile[]) => {
-    if (files.length === 0 || isProcessing) return;
+    if (files.length === 0 || isProcessing || isLoadingPages || taskState === "queued") return;
     if (!canStartTranslation) return;
+    const generation = pageLoadRequestRef.current;
 
     // Quick-verify the backend is still alive before starting.
     // The cached `backend` state may be stale if the server crashed after a previous cancel.
@@ -809,6 +845,8 @@ export function useTranslationTask({
       );
       targetFiles = uncompleted.length > 0 ? uncompleted : files;
     }
+    // Another volume was opened while the engine was being checked.
+    if (generation !== pageLoadRequestRef.current) return;
     resetFileStatuses(targetFiles);
     await processTranslation(targetFiles);
   };
@@ -905,9 +943,53 @@ export function useTranslationTask({
     });
   };
 
+  /**
+   * Put volumes in line without opening them: their pages that are not done
+   * yet, with the settings of this moment. Volumes with a job are left alone.
+   */
+  const enqueueVolumes = async (projectId: string, volumeIds: string[]) => {
+    const current = backendRef.current;
+    if (!canStartTranslation || current.status !== "ready") return;
+    const config = JSON.parse(buildTranslationConfig()) as Record<string, unknown>;
+    const busy = new Set((await listProjectJobs(current, projectId, true)).map((job) => job.volumeId));
+    let added = 0;
+    try {
+      for (const volumeId of volumeIds) {
+        if (busy.has(volumeId)) continue;
+        const pages = await loadProjectPagesDB(projectId, volumeId, { includeThumbnails: false });
+        const pageIds = pages.filter((page) => page.status !== "finished").map((page) => page.id);
+        if (pageIds.length === 0) continue;
+        await createTranslationJob(current, {
+          projectId,
+          pageIds,
+          config,
+          credentialHandle: credentialHandle || undefined,
+        });
+        added++;
+      }
+    } finally {
+      // The volume on screen by now may be one of them: follow its new job.
+      const onScreen = volumeIds.find((volumeId) => loadedKeyRef.current === `${projectId}:${volumeId}`);
+      if (added > 0 && onScreen) await loadPages(projectId, onScreen);
+    }
+  };
+
+  /** Take a volume out of the line. One whose turn has come meanwhile goes on. */
+  const dequeueVolume = async (projectId: string, volumeId: string) => {
+    const current = backendRef.current;
+    if (current.status !== "ready") return;
+    const waiting = (await listProjectJobs(current, projectId, true)).filter(
+      (job) => job.volumeId === volumeId && job.state === "queued",
+    );
+    for (const job of waiting) await commandJob(current, job.id, "cancel");
+    // Pages to be translated again show their present translation again.
+    if (loadedKeyRef.current === `${projectId}:${volumeId}`) await loadPages(projectId, volumeId);
+  };
+
   const retryFailed = async () => {
-    if (isProcessing) return;
+    if (isProcessing || isLoadingPages || taskState === "queued") return;
     if (!canStartTranslation) return;
+    const generation = pageLoadRequestRef.current;
     const failedFiles = files.filter((file) => fileStatuses.get(file.id)?.status === "error");
     if (failedFiles.length === 0) return;
 
@@ -922,6 +1004,7 @@ export function useTranslationTask({
       return;
     }
 
+    if (generation !== pageLoadRequestRef.current) return;
     resetFileStatuses(failedFiles);
     await processTranslation(failedFiles, "retry");
   };
@@ -946,7 +1029,7 @@ export function useTranslationTask({
   };
 
   const testSinglePage = async (queuedFile: QueuedFile) => {
-    if (isProcessing) return;
+    if (isProcessing || isLoadingPages || taskState === "queued") return;
     if (!canStartTranslation) return;
     if (backend.status !== "ready") {
       setBackend(await connectBackend());
@@ -973,6 +1056,8 @@ export function useTranslationTask({
     pause,
     resume,
     cancel,
+    enqueueVolumes,
+    dequeueVolume,
     retryFailed,
     recoverInterrupted,
     removeFile,

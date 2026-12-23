@@ -26,6 +26,8 @@ import { configureEngineRepository } from "@/utils/indexedDb";
 import type { ComicProject } from "@/types";
 import { forgetWorkSpot, recallWorkSpot, rememberWorkSpot } from "@/utils/workMemory";
 import { useBackgroundJobs } from "@/hooks/useBackgroundJobs";
+import { useProjectJobs } from "@/hooks/useProjectJobs";
+import { volumeLabel } from "@/utils/volumeLabel";
 import { loadRecentWorks, pickNavWorks, placeNavWork, removeRecentWork, touchRecentWork } from "@/utils/recentWorks";
 import type { NavWork } from "@/ui/SideNav";
 import type { ErrorRecoveryAction } from "@/utils/errorMessages";
@@ -138,6 +140,8 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
     pause,
     resume,
     cancel,
+    enqueueVolumes,
+    dequeueVolume,
     retryFailed,
     recoverInterrupted,
     removeFile,
@@ -278,6 +282,28 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
     }
     followedRef.current = { projectId: activeProjectIdInTask, volumeId: activeVolumeIdInTask, live: foregroundLive };
   }, [activeProjectIdInTask, activeVolumeIdInTask, foregroundLive, watchProject]);
+  // The open work's other volumes: one being translated, others waiting their turn.
+  const { jobs: volumeJobs, refresh: refreshVolumeJobs } = useProjectJobs(
+    backend,
+    activeProject?.id ?? null,
+    `${taskState}|${activeVolumeIdInTask}|${runsVersion}`,
+  );
+  const volumeJobsKey = volumeJobs.map((job) => `${job.id}:${job.state}:${job.done}:${job.failed}`).join("|");
+  const { refreshVolumeStats } = projectManager;
+  useEffect(() => {
+    if (!activeProject) return;
+    void refreshVolumeStats(activeProject.id).catch(() => {});
+    if (volumeJobs.some((job) => job.volumeId !== activeVolumeIdInTask)) watchProject(activeProject.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProject?.id, volumeJobsKey, activeVolumeIdInTask, watchProject, refreshVolumeStats]);
+  const changeQueue = (change: Promise<void>) =>
+    void change
+      .catch((error) => {
+        console.error("Unable to change the queue:", error);
+        setImportNotice(l("没能更新翻译队列，请再试一次。", "Couldn't update the queue. Please try again."));
+      })
+      .finally(() => void refreshVolumeJobs());
+
   // The open volume's own task, when it runs, is shown from the page events instead.
   const background = [...backgroundJobs.values()].filter((job) => !(foregroundLive && job.projectId === activeProjectIdInTask));
 
@@ -385,8 +411,9 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
           const job = background[0];
           const project = job && projects.find((p) => p.id === job.projectId);
           if (!job || !project) return null;
+          const at = project.id === activeProject?.id ? volumes.findIndex((v) => v.id === job.volumeId) : -1;
           return {
-            title: project.title,
+            title: at >= 0 && volumes.length > 1 ? `${project.title} · ${volumeLabel(volumes[at].name, at)}` : project.title,
             done: job.done,
             failed: job.failed,
             total: job.total,
@@ -546,6 +573,9 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                     taskState={activeProjectIdInTask === activeProject!.id ? taskState : "idle"}
                     isProcessing={isProcessing}
                     runningVolumeId={runningVolumeIdForProject}
+                    volumeJobs={volumeJobs}
+                    onEnqueueVolumes={(volumeIds) => changeQueue(enqueueVolumes(activeProject!.id, volumeIds))}
+                    onDequeueVolume={(volumeId) => changeQueue(dequeueVolume(activeProject!.id, volumeId))}
                     canStartTranslation={translationReadiness.canStart}
                     startBlockedReason={translationReadiness.blockedReason ?? null}
                     settingsSummary={summarizeSettings(currentSettings)}
@@ -582,8 +612,8 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
                     highlight={libraryHighlight}
                     projects={projects}
                     isLoading={isLoadingProjects}
-                    runningProjectId={isProcessing || taskState === "paused" ? activeProjectIdInTask : null}
-                    runningState={taskState === "paused" ? "paused" : isProcessing ? "running" : null}
+                    runningProjectId={runningProjectId}
+                    runningState={!runningProjectId ? null : (foregroundLive ? taskState === "paused" : background[0]?.paused) ? "paused" : "running"}
                     notice={importNotice}
                     onDismissNotice={() => setImportNotice(null)}
                     onOpenProject={(id) => void loadProjectHome(id)}
@@ -642,8 +672,12 @@ const AppContent: React.FC<AppContentProps> = ({ backend, setBackend }) => {
         onOpenTask={() => {
           if (!taskBarProjectId) return;
           setActiveTab("workspace");
+          const volumeId = foregroundLive ? null : (background[0]?.volumeId ?? null);
           if (viewMode === "dashboard" || activeProject?.id !== taskBarProjectId) {
+            if (volumeId) rememberWorkSpot(taskBarProjectId, { volumeId, pageId: null });
             void loadProjectHome(taskBarProjectId);
+          } else if (volumeId && volumeId !== activeVolumeId) {
+            void handleSelectVolume(volumeId);
           }
         }}
       />
